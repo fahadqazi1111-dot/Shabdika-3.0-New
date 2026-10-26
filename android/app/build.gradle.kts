@@ -47,19 +47,30 @@ android {
             storeFile = keyProperties["storeFile"]?.let { file(it as String) }
             storePassword = keyProperties["storePassword"] as String?
         }
+        // FIXED testing keystore committed to the (private) repo so every
+        // CI testing build signs with the SAME certificate — required for
+        // Google Sign-In (the SHA-1 below is registered in Firebase):
+        // SHA-1  3F:5F:7C:0A:45:93:37:4B:6A:D7:74:0A:73:FA:75:A3:E9:92:71:DB
+        // NEVER put the real release keystore in the repo.
+        create("testing") {
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+            storeFile = file("shabdika-testing.keystore")
+            storePassword = "android"
+        }
     }
 
     buildTypes {
         release {
             // Sign with the real release keystore when android/key.properties
-            // exists; otherwise fall back to debug signing so a testing APK
-            // can be built without the private keystore (which is never
-            // committed to the repo). Play Store builds MUST provide
-            // key.properties + the keystore file.
+            // exists; otherwise fall back to the COMMITTED fixed testing
+            // keystore so a testing APK can be built without the private
+            // keystore (which is never committed to the repo). Play Store
+            // builds MUST provide key.properties + the keystore file.
             signingConfig = if (keyPropertiesFile.exists())
                 signingConfigs.getByName("release")
             else
-                signingConfigs.getByName("debug")
+                signingConfigs.getByName("testing")
             // R8/minify DISABLED for CI testing builds — R8 with the zego +
             // ffmpeg-kit native SDKs is a common CI failure and a testing
             // APK does not need shrinking. Re-enable (with the kept

@@ -12,3 +12,6 @@ GeneratedPluginRegistrant.java
 key.properties
 **/*.keystore
 **/*.jks
+# EXCEPTION: the fixed TESTING keystore is committed on purpose so CI
+# builds always sign with the same SHA-1 (registered in Firebase).
+!app/shabdika-testing.keystore
