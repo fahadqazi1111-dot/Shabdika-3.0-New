@@ -15,6 +15,14 @@
       },
       "oauth_client": [
         {
+          "client_id": "908175592243-bceicelv6r9qidsbek6s5skfbntjl18n.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.shabdka_app",
+            "certificate_hash": "3f5f7c0a4593374b6ad7740a73fa75a3e99271db"
+          }
+        },
+        {
           "client_id": "908175592243-qmkim5rt0sr4du283ht3rnvf7fpabkdr.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {
@@ -66,6 +74,14 @@
         }
       },
       "oauth_client": [
+        {
+          "client_id": "908175592243-5v66e9gjtkohcpvm2ua9musgvhlja1d4.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.shabdika.app",
+            "certificate_hash": "3f5f7c0a4593374b6ad7740a73fa75a3e99271db"
+          }
+        },
         {
           "client_id": "908175592243-it8dhl4k1o9i1ft7f3ei2cg05aqiqrfe.apps.googleusercontent.com",
           "client_type": 3
