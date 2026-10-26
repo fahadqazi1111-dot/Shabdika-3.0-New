@@ -65,6 +65,11 @@ android {
             // APK does not need shrinking. Re-enable (with the kept
             // proguard-rules.pro) for Play Store release builds.
             isMinifyEnabled = false
+            // Flutter 3.38's Gradle plugin enables resource shrinking for
+            // release builds; AGP fails configuration when shrinking is on
+            // but minify is off ("Removing unused resources requires unused
+            // code shrinking to be turned on"). Turn it off explicitly.
+            isShrinkResources = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
@@ -83,4 +88,20 @@ dependencies {
 
 flutter {
     source = "../.."
+}
+
+// FINAL SAY on shrinking. The Flutter Gradle plugin configures the release
+// build type inside its own afterEvaluate (which runs before this one —
+// blocks execute in registration order and this file registers last).
+// Re-asserting here guarantees minify + resource shrinking stay OFF for
+// CI testing builds no matter what defaults the plugin applies.
+afterEvaluate {
+    android {
+        buildTypes {
+            getByName("release") {
+                isMinifyEnabled = false
+                isShrinkResources = false
+            }
+        }
+    }
 }
