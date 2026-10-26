@@ -1,0 +1,119 @@
+name: shabdka_app
+description: "जहाँ शब्द बनते हैं एहसास - Audio Writing App"
+publish_to: 'none'
+
+version: 1.1.0+23
+
+environment:
+  sdk: ">=3.0.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # UI & Fonts
+  google_fonts: ^8.0.2
+  cupertino_icons: ^1.0.8
+
+  # Supabase (Core Backend)
+  supabase_flutter: ^2.8.1
+
+
+  # Local Storage
+  shared_preferences: ^2.3.3
+
+  # Image Picker
+  image_picker: ^1.1.2
+
+  # State Management
+  provider: ^6.1.2
+
+  # Auth & Email
+  mailer: ^7.1.0
+  google_sign_in: ^6.2.0
+  sign_in_with_apple: ^6.1.0
+  googleapis_auth: ^2.3.0
+
+  # Permissions
+  permission_handler: ^12.0.1
+
+  # Audio
+  just_audio: ^0.10.5
+  just_audio_background: ^0.0.1-beta.17
+  audioplayers: ^5.2.1
+  record: ^6.2.0
+  audio_video_progress_bar: ^2.0.3
+  audio_session: ^0.2.3
+  ffmpeg_kit_flutter_new_audio: 2.0.0
+  speech_to_text: ^7.3.0
+
+  # UI Helpers
+  shimmer: ^3.0.0
+  cached_network_image: ^3.4.1
+  carousel_slider: ^5.1.2
+  flutter_svg: ^2.2.4
+  fl_chart: ^1.2.0
+
+  # Crypto (SHA-256 for Google Sign-In nonce)
+  crypto: ^3.0.3
+
+  # Utils
+  path_provider: ^2.1.5
+  intl: ^0.20.2
+  connectivity_plus: ^6.1.0
+  file_picker: ^10.3.8
+  share_plus: ^12.0.2
+  http: ^1.6.0
+  uuid: ^4.5.1
+
+  # Deep Links
+  app_links: ^7.0.0
+
+  # Push Notifications
+  firebase_messaging: ^15.2.5
+  firebase_core: ^3.12.1
+
+  # Notifications
+  flutter_local_notifications: ^21.0.0
+
+  # Live Audio Room
+  zego_uikit_prebuilt_live_audio_room: ^3.16.10
+  # Required for in-room signaling: seat-take, room properties,
+  # user attributes. Without it, every signaling call fails with
+  # "user is not logged in yet" and seats never render.
+  # Pinned to 2.8.21+ to use the new ZIM 2.28+ API surface (older 2.8.20
+  # references symbols that were renamed/restructured in newer ZIM SDKs).
+  zego_uikit_signaling_plugin: ^2.8.21
+
+  # Voice Calls (1:1, PRD §10) — zego_express_engine is ALREADY a transitive dep of
+  # zego_uikit (locked 3.23.0). Declaring it direct lets call screens import it;
+  # it resolves to the SAME locked version — zero new native code.
+  zego_express_engine: ^3.23.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  flutter_launcher_icons: ^0.14.4
+
+# ---- VERSION CONFLICT FIXES ----
+dependency_overrides:
+  # zego_zim is pinned to 2.28.0 — the version the signaling plugin 2.8.21
+  # was built against. Newer ZIM (2.29+) renamed `beCanceled` -> `beCancelled`
+  # and changed the ZIMMessageReactionsChanged callback signature, breaking
+  # the plugin's compile. Older ZIM (<=2.27) lacks the API surface 2.8.21 calls.
+  zego_zim: 2.28.0
+  audioplayers_web: 4.1.0
+  js: ^0.7.1
+  shared_preferences_android: 2.4.9
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "assets/images/logo.jpeg"
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/images/
+    - assets/sounds/

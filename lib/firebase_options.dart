@@ -1,0 +1,44 @@
+// Generated Firebase options — embeds config in Dart so no plist/json file
+// needs to be bundled by Xcode. Safe to commit (no private keys).
+// ignore_for_file: type=lint
+import 'package:firebase_core/firebase_core.dart' show FirebaseOptions;
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, kIsWeb, TargetPlatform;
+
+class DefaultFirebaseOptions {
+  static FirebaseOptions get currentPlatform {
+    if (kIsWeb) {
+      throw UnsupportedError('Web platform not configured.');
+    }
+    switch (defaultTargetPlatform) {
+      case TargetPlatform.android:
+        return android;
+      case TargetPlatform.iOS:
+        return ios;
+      default:
+        throw UnsupportedError(
+            'DefaultFirebaseOptions not configured for this platform.');
+    }
+  }
+
+  static const FirebaseOptions android = FirebaseOptions(
+    apiKey: 'AIzaSyBrYwEOBVJITO-wXsHemSX4_a10RuNeqQ4',
+    appId: '1:908175592243:android:22e0fc0c6f57b297940c46',
+    messagingSenderId: '908175592243',
+    projectId: 'shabkda-4a767',
+    databaseURL: 'https://shabkda-4a767-default-rtdb.firebaseio.com',
+    storageBucket: 'shabkda-4a767.firebasestorage.app',
+  );
+
+  static const FirebaseOptions ios = FirebaseOptions(
+    apiKey: 'AIzaSyBbV-ID3v7fsqs1DBv-67rM1YhIAtP3VGw',
+    appId: '1:908175592243:ios:2cc65b00f15d409f940c46',
+    messagingSenderId: '908175592243',
+    projectId: 'shabkda-4a767',
+    databaseURL: 'https://shabkda-4a767-default-rtdb.firebaseio.com',
+    storageBucket: 'shabkda-4a767.firebasestorage.app',
+    iosClientId:
+        '908175592243-nj8gu25hapep86anfciv7sjkbm9ommja.apps.googleusercontent.com',
+    iosBundleId: 'com.shabdika.app',
+  );
+}

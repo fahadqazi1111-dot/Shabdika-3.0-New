@@ -1,0 +1,58 @@
+workflows:
+  ios-release:
+    name: Shabdika iOS App Store Release
+    max_build_duration: 120
+    integrations:
+      app_store_connect: Shabdika App Key
+    environment:
+      flutter: stable
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Set up keychain
+        script: keychain initialize
+      - name: Fetch App Store signing files
+        script: |
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          openssl genrsa -out /tmp/cert_key.pem 2048
+          app-store-connect fetch-signing-files \
+            com.shabdika.app \
+            --type IOS_APP_STORE \
+            --certificate-key "@file:/tmp/cert_key.pem" \
+            --profiles-dir ~/Library/MobileDevice/Provisioning\ Profiles \
+            --create
+      - name: Add certificates to keychain
+        script: keychain add-certificates
+      - name: Get Flutter packages
+        script: flutter pub get
+      - name: Configure Xcode code signing
+        script: xcode-project use-profiles
+      - name: Build iOS IPA
+        # xcode-project use-profiles generates $HOME/export_options.plist
+        # with the correct team ID + profile mapping for WHICHEVER Apple
+        # account is connected — no hardcoded team ID in the repo.
+        script: flutter build ipa --release --export-options-plist=$HOME/export_options.plist
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true
+        submit_to_app_store: false
+
+  android-apk:
+    name: Shabdika Android APK (Testing)
+    max_build_duration: 120
+    environment:
+      flutter: stable
+      java: 17
+    scripts:
+      - name: Get Flutter packages
+        script: flutter pub get
+      - name: Build release APK
+        # Without android/key.properties the gradle fallback signs the APK
+        # with the debug key — perfect for direct-install testing builds.
+        script: flutter build apk --release
+    artifacts:
+      - build/app/outputs/flutter-apk/*.apk

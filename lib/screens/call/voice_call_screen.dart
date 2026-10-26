@@ -1,0 +1,1074 @@
+// ignore_for_file: deprecated_member_use, use_build_context_synchronously
+
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show RealtimeChannel;
+import 'package:zego_express_engine/zego_express_engine.dart';
+
+import '../../services/voice_call_service.dart';
+import '../../utils/constants.dart';
+import '../../utils/time_util.dart';
+import '../../widgets/user_avatar.dart';
+import '../audio/live_room_screen.dart' show ZegoConfig;
+
+/// ─────────────────────────────────────────────────────────────────────────
+/// SHABDIKA 2.0 — 1:1 voice call screen (Phase 4, PRD §10).
+///
+///   • Fullscreen, dark ink/gold gradient — the app's own palette
+///   • RINGING (caller: pulse + cancel + 45s auto-miss | callee: accept/decline)
+///   • CONNECTING → Zego engine start (both sides join AFTER the accept)
+///   • CONNECTED → mute / speaker / end + live quota ring (server quota)
+///   • Signaling: Supabase realtime UPDATEs on the voice_calls row
+///   • Media: zego_express_engine (same app credentials as the live room;
+///     deterministic stream ids 'voice_<uid-without-dashes>')
+///
+/// Ticking UI lives in two tiny StatefulWidgets (_RingCountdownPill and
+/// _AvatarWithQuota) — the same pattern as the live-room elapsed pill
+/// (Task 13): a 1Hz Timer must never setState the whole scaffold, so only
+/// the pill/ring rebuilds every second.
+/// ─────────────────────────────────────────────────────────────────────────
+
+enum CallUiState { ringing, connecting, connected, ended }
+
+/// ZIM/Zego user ids are capped at 32 chars — strip Supabase UUID dashes,
+/// the exact convention live_room_screen.dart uses for room participants.
+String _zegoUid(String supabaseUid) => supabaseUid.replaceAll('-', '');
+
+class VoiceCallScreen extends StatefulWidget {
+  final VoiceCallModel call;
+  final String myUid;
+  final bool isCaller;
+
+  const VoiceCallScreen({
+    super.key,
+    required this.call,
+    required this.myUid,
+    required this.isCaller,
+  });
+
+  @override
+  State<VoiceCallScreen> createState() => _VoiceCallScreenState();
+}
+
+class _VoiceCallScreenState extends State<VoiceCallScreen>
+    with SingleTickerProviderStateMixin {
+  static const _autoPopDelay = Duration(milliseconds: 1600);
+
+  late CallUiState _state;
+  late VoiceCallModel _call;
+
+  bool _muted = false;
+  bool _speakerOn = true;
+  String? _statusLine; // inline status/error text (no ScaffoldMessenger here)
+  String _endText = 'Call ended'; // big text on the ENDED overlay
+
+  // Server row anchor for the quota ring (refreshed from realtime payloads).
+  DateTime? _startedAt;
+
+  // Guards so terminal transitions / end RPCs fire exactly once.
+  bool _finished = false;
+  bool _endCallSent = false;
+  bool _connecting = false;
+
+  // ── Zego engine state ──────────────────────────────────────────────────
+  bool _engineStarted = false;
+  String? _myStreamId;
+  String? _peerStreamId;
+  String? _playingStreamId;
+  RealtimeChannel? _callChannel;
+
+  // RINGING pulse/glow loop (1.6s repeat-reverse, per spec).
+  late final AnimationController _pulse;
+
+  String get _otherUid => _call.otherUid(widget.myUid);
+  String get _peerName => _call.otherName(widget.myUid);
+  String get _peerImage => _call.otherImage(widget.myUid) ?? '';
+  bool get _iAmCaller => _call.iAmCaller(widget.myUid);
+
+  String get _myName {
+    final n = _iAmCaller ? _call.callerName : _call.calleeName;
+    return (n.isEmpty) ? 'Writer' : n;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _call = widget.call;
+    _startedAt = _call.startedAt;
+    _state = _call.isAccepted ? CallUiState.connected : CallUiState.ringing;
+
+    _pulse = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1600),
+      lowerBound: 0.0,
+      upperBound: 1.0,
+    );
+    if (_state == CallUiState.ringing) _pulse.repeat(reverse: true);
+
+    _callChannel = VoiceCallService.instance.subscribeCallChanges(
+      callId: _call.id,
+      onUpdated: _onRowUpdated,
+      onError: () {},
+    );
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_call.isAccepted) {
+        // Restored onto an already-live call (e.g. notification tap after
+        // accepting on the Activities screen) — join it now.
+        _beginConnect();
+      } else if (!_call.isActive) {
+        // Defensive: row already finished before we subscribed (stale tap).
+        _finish(_call.status);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    if (_callChannel != null) {
+      VoiceCallService.unsubscribe(_callChannel!);
+      _callChannel = null;
+    }
+    _teardown();
+    super.dispose();
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // REALTIME SIGNALING
+  // ═════════════════════════════════════════════════════════════════════════
+
+  void _onRowUpdated(Map<String, dynamic> row) {
+    if (!mounted || _finished) return;
+    final status = row['status']?.toString() ?? '';
+    if (row['started_at'] != null) {
+      _startedAt = TimeUtil.parseSupabaseTs(row['started_at']);
+    }
+
+    switch (_state) {
+      case CallUiState.ringing:
+      case CallUiState.connecting:
+        if (status == 'accepted') {
+          // Caller (or callee on another device): the call is live — join.
+          if (_state == CallUiState.ringing) _beginConnect();
+        } else if (_isTerminal(status)) {
+          _finish(status);
+        }
+        break;
+      case CallUiState.connected:
+        if (_isTerminal(status)) _finish(status);
+        break;
+      case CallUiState.ended:
+        break;
+    }
+  }
+
+  bool _isTerminal(String status) =>
+      status == 'declined' ||
+      status == 'cancelled' ||
+      status == 'missed' ||
+      status == 'ended';
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // ACTIONS
+  // ═════════════════════════════════════════════════════════════════════════
+
+  /// Best-effort, exactly-once server end (idempotent server-side anyway).
+  Future<void> _endCallOnServer(String reason) async {
+    if (_endCallSent) return;
+    _endCallSent = true;
+    try {
+      await VoiceCallService.instance.endCall(_call.id, reason: reason);
+    } catch (e) {
+      debugPrint('endCall(${_call.id}): $e');
+    }
+  }
+
+  /// Callee ACCEPT → server accept → connect → start engine.
+  Future<void> _accept() async {
+    if (_state != CallUiState.ringing) return;
+    try {
+      await VoiceCallService.instance.answerCall(_call.id);
+    } on VoiceCallException catch (e) {
+      _endCallSent = true; // the call is gone — nothing to end later
+      _finishWithText(e.message);
+      return;
+    } catch (e) {
+      debugPrint('accept: $e');
+      _endCallSent = true;
+      _finishWithText('Something went wrong. Please try again.');
+      return;
+    }
+    _beginConnect();
+  }
+
+  /// Callee DECLINE → record reason → leave immediately (per spec).
+  Future<void> _decline() async {
+    await _endCallOnServer(VoiceCallService.reasonDeclined);
+    if (mounted) Navigator.pop(context);
+  }
+
+  /// Caller CANCEL while ringing.
+  Future<void> _cancel() async {
+    await _endCallOnServer(VoiceCallService.reasonCancelled);
+    _finish(VoiceCallService.reasonCancelled);
+  }
+
+  void _beginConnect() {
+    if (_connecting || _finished || !mounted) return;
+    _connecting = true;
+    setState(() {
+      _state = CallUiState.connecting;
+      _statusLine = null;
+    });
+    _pulse.stop();
+    _startEngine().then((_) {
+      if (!mounted || _finished) return;
+      setState(() {
+        _state = CallUiState.connected;
+        _connecting = false;
+      });
+      if (_startedAt == null) _startedAt = DateTime.now().toUtc();
+    }).catchError((e) {
+      debugPrint('startEngine: $e');
+      if (!mounted || _finished) return;
+      setState(() {
+        _statusLine = 'Call connect nahi ho payi. Dobara try karein.';
+        _connecting = false;
+      });
+      _endCallOnServer(VoiceCallService.reasonEnded);
+      _finishWithText('Connection failed');
+    });
+  }
+
+  /// Caller ring timeout — driven by _RingCountdownPill.onTimeout.
+  Future<void> _onRingTimeout() async {
+    if (_finished || _state != CallUiState.ringing) return;
+    await _endCallOnServer(VoiceCallService.reasonMissed);
+    _finish(VoiceCallService.reasonMissed);
+  }
+
+  /// Quota exhausted — driven by _AvatarWithQuota.onQuotaReached.
+  Future<void> _onQuotaReached() async {
+    if (_finished || _state != CallUiState.connected) return;
+    await _endCallOnServer(VoiceCallService.reasonEnded);
+    _finish('time_limit');
+  }
+
+  Future<void> _hangUp() async {
+    await _endCallOnServer(VoiceCallService.reasonEnded);
+    _finish(VoiceCallService.reasonEnded);
+  }
+
+  /// Terminal transition: show the ENDED overlay, then auto-pop.
+  void _finish(String reason) {
+    if (_finished || !mounted) return;
+    _finished = true;
+    setState(() {
+      _state = CallUiState.ended;
+      _endText = _textForReason(reason);
+    });
+    _pulse.stop();
+    Future.delayed(_autoPopDelay, () {
+      if (mounted) Navigator.pop(context);
+    });
+  }
+
+  void _finishWithText(String text) {
+    if (_finished || !mounted) return;
+    _finished = true;
+    setState(() {
+      _state = CallUiState.ended;
+      _endText = text;
+    });
+    _pulse.stop();
+    Future.delayed(_autoPopDelay, () {
+      if (mounted) Navigator.pop(context);
+    });
+  }
+
+  String _textForReason(String reason) {
+    switch (reason) {
+      case 'declined':
+        return 'Call declined';
+      case 'cancelled':
+        return 'Call cancelled';
+      case 'missed':
+        return 'No response';
+      case 'time_limit':
+        return 'Time limit reached';
+      default:
+        return 'Call ended';
+    }
+  }
+
+  Future<bool> _onWillPop() async {
+    if (_finished) return true;
+    // Back button = hang up with the right reason for this state.
+    if (_state == CallUiState.connected || _state == CallUiState.connecting) {
+      await _endCallOnServer(VoiceCallService.reasonEnded);
+    } else {
+      await _endCallOnServer(_iAmCaller
+          ? VoiceCallService.reasonCancelled
+          : VoiceCallService.reasonDeclined);
+    }
+    return true;
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // ZEGO ENGINE (audio-only)
+  // ═════════════════════════════════════════════════════════════════════════
+
+  Future<void> _startEngine() async {
+    if (_engineStarted) return;
+    _engineStarted = true;
+
+    final myZegoId = _zegoUid(widget.myUid);
+    final peerZegoId = _zegoUid(_otherUid);
+    _myStreamId = 'voice_$myZegoId';
+    _peerStreamId = 'voice_$peerZegoId';
+
+    try {
+      await ZegoExpressEngine.createEngineWithProfile(ZegoEngineProfile(
+        ZegoConfig.appId,
+        ZegoScenario.StandardVoiceCall,
+        appSign: ZegoConfig.appSign,
+      ));
+    } catch (e) {
+      // The SDK keeps one engine singleton — an exception here usually means
+      // an engine already exists (e.g. created by a live room). Login on the
+      // existing engine instead; ZegoExpressEngine.instance is the same
+      // singleton either way.
+      debugPrint('createEngine (continuing on existing engine): $e');
+    }
+
+    _assignZegoHandlers();
+
+    final login = await ZegoExpressEngine.instance.loginRoom(
+      _call.roomId,
+      ZegoUser(myZegoId, _myName),
+      config: ZegoRoomConfig.defaultConfig(), // isUserStatusNotify = false
+    );
+    if (login.errorCode != 0) {
+      throw Exception('loginRoom failed: ${login.errorCode}');
+    }
+
+    // Voice-call audio preprocessing + routing (AEC/AGC/ANS on).
+    await ZegoExpressEngine.instance.setAudioConfig(
+        ZegoAudioConfig.preset(ZegoAudioConfigPreset.StandardQuality));
+    await ZegoExpressEngine.instance.enableAEC(true);
+    await ZegoExpressEngine.instance.enableAGC(true);
+    await ZegoExpressEngine.instance.enableANS(true);
+    await ZegoExpressEngine.instance.setAudioRouteToSpeaker(_speakerOn);
+
+    // Publish mine; play the peer's deterministic stream. The realtime ADD
+    // handler below is the double-guard if the peer publishes later.
+    await ZegoExpressEngine.instance
+        .startPublishingStream(_myStreamId!, channel: ZegoPublishChannel.Main);
+    await _playPeerStream(_peerStreamId!);
+  }
+
+  Future<void> _playPeerStream(String streamId) async {
+    if (_playingStreamId == streamId) return;
+    try {
+      await ZegoExpressEngine.instance.startPlayingStream(streamId);
+      _playingStreamId = streamId;
+    } catch (e) {
+      debugPrint('startPlayingStream($streamId): $e');
+    }
+  }
+
+  void _assignZegoHandlers() {
+    // Static singletons — cleared in _teardown so nothing leaks into the
+    // live room's own handler set.
+    ZegoExpressEngine.onRoomStateChanged = _onZegoRoomStateChanged;
+    ZegoExpressEngine.onRoomStreamUpdate = _onZegoRoomStreamUpdate;
+    ZegoExpressEngine.onPublisherStateUpdate =
+        (String streamID, ZegoPublisherState state, int errorCode,
+            Map<String, dynamic> extendedData) {
+      if (errorCode != 0) debugPrint('Zego publisher $streamID err $errorCode');
+    };
+    ZegoExpressEngine.onPlayerStateUpdate =
+        (String streamID, ZegoPlayerState state, int errorCode,
+            Map<String, dynamic> extendedData) {
+      if (errorCode != 0) debugPrint('Zego player $streamID err $errorCode');
+    };
+  }
+
+  void _onZegoRoomStateChanged(String roomID, ZegoRoomStateChangedReason reason,
+      int errorCode, Map<String, dynamic> extendedData) {
+    if (roomID != _call.roomId) return;
+    if (_state == CallUiState.connecting &&
+        reason == ZegoRoomStateChangedReason.LoginFailed) {
+      if (mounted && !_finished) {
+        setState(() {
+          _statusLine = 'Call connect nahi ho payi. Dobara try karein.';
+          _connecting = false;
+        });
+        _endCallOnServer(VoiceCallService.reasonEnded);
+        _finishWithText('Connection failed');
+      }
+    }
+    // Logined / Reconnecting / Reconnected etc. are handled by Zego's own
+    // retry machinery — no UI churn needed.
+  }
+
+  void _onZegoRoomStreamUpdate(String roomID, ZegoUpdateType updateType,
+      List<ZegoStream> streamList, Map<String, dynamic> extendedData) {
+    if (roomID != _call.roomId || _peerStreamId == null) return;
+    if (updateType == ZegoUpdateType.Add) {
+      // Double-guard: play the peer's stream if we somehow skipped it.
+      for (final s in streamList) {
+        if (s.streamID == _peerStreamId &&
+            _playingStreamId == null &&
+            !_finished &&
+            (_state == CallUiState.connecting ||
+                _state == CallUiState.connected)) {
+          _playPeerStream(s.streamID);
+        }
+      }
+    } else if (updateType == ZegoUpdateType.Delete) {
+      // Peer stopped publishing (left the room / force-quit the app) while
+      // we are live — end the call so rows never stay stuck on 'accepted'.
+      for (final s in streamList) {
+        if (s.streamID == _peerStreamId &&
+            _playingStreamId != null &&
+            !_finished &&
+            (_state == CallUiState.connected ||
+                _state == CallUiState.connecting)) {
+          _playingStreamId = null;
+          _endCallOnServer(VoiceCallService.reasonEnded);
+          _finish(VoiceCallService.reasonEnded);
+        }
+      }
+    }
+  }
+
+  void _teardown() {
+    _clearZegoHandlers();
+    final engine = ZegoExpressEngine.instance;
+    Future<void>(() async {
+      try {
+        if (_myStreamId != null) {
+          await engine.stopPublishingStream(channel: ZegoPublishChannel.Main);
+        }
+      } catch (_) {}
+      try {
+        if (_playingStreamId != null) {
+          await engine.stopPlayingStream(_playingStreamId!);
+        }
+      } catch (_) {}
+      try {
+        await engine.logoutRoom();
+      } catch (_) {}
+      try {
+        await ZegoExpressEngine.destroyEngine();
+      } catch (_) {}
+    });
+  }
+
+  void _clearZegoHandlers() {
+    ZegoExpressEngine.onRoomStateChanged = null;
+    ZegoExpressEngine.onRoomStreamUpdate = null;
+    ZegoExpressEngine.onPublisherStateUpdate = null;
+    ZegoExpressEngine.onPlayerStateUpdate = null;
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // CONTROLS
+  // ═════════════════════════════════════════════════════════════════════════
+
+  Future<void> _toggleMute() async {
+    setState(() => _muted = !_muted);
+    try {
+      await ZegoExpressEngine.instance.enableMicrophone(!_muted);
+    } catch (e) {
+      debugPrint('enableMicrophone: $e');
+      if (mounted) setState(() => _muted = !_muted);
+    }
+  }
+
+  Future<void> _toggleSpeaker() async {
+    setState(() => _speakerOn = !_speakerOn);
+    try {
+      await ZegoExpressEngine.instance.setAudioRouteToSpeaker(_speakerOn);
+    } catch (e) {
+      debugPrint('setAudioRouteToSpeaker: $e');
+      if (mounted) setState(() => _speakerOn = !_speakerOn);
+    }
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // UI
+  // ═════════════════════════════════════════════════════════════════════════
+
+  @override
+  Widget build(BuildContext context) {
+    return WillPopScope(
+      onWillPop: _onWillPop,
+      child: Scaffold(
+        body: Container(
+          width: double.infinity,
+          height: double.infinity,
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                AppConstants.ink2Color,
+                AppConstants.inkColor,
+                Colors.black,
+              ],
+            ),
+          ),
+          child: SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+              child: Column(
+                children: [
+                  Align(alignment: Alignment.topCenter, child: _headerPill()),
+                  const Spacer(),
+                  _centerStage(),
+                  const Spacer(),
+                  _bottomControls(),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Top status pill — state label only. The 1Hz countdown/duration live in
+  /// the ticker widgets below; this never rebuilds per second on its own.
+  Widget _headerPill() {
+    final label = _state == CallUiState.ringing
+        ? (_iAmCaller ? 'Ringing…' : 'Incoming call')
+        : _state == CallUiState.connecting
+            ? 'Connecting…'
+            : _state == CallUiState.connected
+                ? 'Connected'
+                : 'Call ended';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Text(
+        label,
+        style: GoogleFonts.dmSans(
+          fontSize: 12,
+          fontWeight: FontWeight.bold,
+          letterSpacing: 1.2,
+          color: Colors.white70,
+        ),
+      ),
+    );
+  }
+
+  Widget _centerStage() {
+    if (_state == CallUiState.ended) return _endedStage();
+
+    final Widget avatar;
+    if (_state == CallUiState.connected) {
+      // Quota ring + duration live INSIDE this ticker widget.
+      avatar = _AvatarWithQuota(
+        name: _peerName,
+        imageUrl: _peerImage,
+        maxSeconds: _call.maxSeconds,
+        startedAt: _startedAt,
+        onQuotaReached: _onQuotaReached,
+      );
+    } else {
+      avatar = _PulsingAvatar(
+        name: _peerName,
+        imageUrl: _peerImage,
+        pulse: _pulse,
+      );
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        avatar,
+        const SizedBox(height: 28),
+        Text(
+          _peerName.isEmpty ? 'Writer' : _peerName,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
+          style: GoogleFonts.playfairDisplay(
+            fontSize: 26,
+            fontWeight: FontWeight.bold,
+            color: Colors.white,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Text(
+          _state == CallUiState.ringing
+              ? (_iAmCaller ? 'Calling $_peerName…' : '$_peerName is calling…')
+              : _state == CallUiState.connecting
+                  ? 'Connecting…'
+                  : 'Awaaz ke saath, dil se baat karein',
+          textAlign: TextAlign.center,
+          style: GoogleFonts.dmSans(fontSize: 14.5, color: Colors.white70),
+        ),
+        const SizedBox(height: 18),
+        // Caller-only auto-miss countdown (appears after 30s of ringing).
+        if (_state == CallUiState.ringing && _iAmCaller)
+          _RingCountdownPill(
+            totalSeconds: VoiceCallService.ringingTimeoutSeconds,
+            onTimeout: _onRingTimeout,
+          ),
+      ],
+    );
+  }
+
+  Widget _endedStage() {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 108,
+          height: 108,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: Colors.white.withValues(alpha: 0.06),
+            border: Border.all(color: Colors.white24, width: 2),
+          ),
+          child: const Icon(Icons.call_end_rounded,
+              color: Colors.white70, size: 46),
+        ),
+        const SizedBox(height: 28),
+        Text(
+          _endText,
+          textAlign: TextAlign.center,
+          style: GoogleFonts.playfairDisplay(
+            fontSize: 22,
+            fontWeight: FontWeight.bold,
+            color: Colors.white,
+          ),
+        ),
+        const SizedBox(height: 12),
+        if (_statusLine != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: Text(
+              _statusLine!,
+              textAlign: TextAlign.center,
+              style: GoogleFonts.dmSans(
+                  fontSize: 13, color: AppConstants.gold2Color),
+            ),
+          ),
+        const SizedBox(height: 24),
+        OutlinedButton(
+          onPressed: () => Navigator.pop(context),
+          style: OutlinedButton.styleFrom(
+            foregroundColor: Colors.white,
+            side: const BorderSide(color: Colors.white38),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            minimumSize: const Size(140, 44),
+          ),
+          child: Text('Close',
+              style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
+        ),
+      ],
+    );
+  }
+
+  Widget _bottomControls() {
+    if (_state == CallUiState.ended) {
+      return const SizedBox(height: 96);
+    }
+
+    if (_state == CallUiState.ringing && !_iAmCaller) {
+      // Incoming: DECLINE (red) + ACCEPT (gold) — 72px round targets.
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 28),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+          children: [
+            _roundButton(
+              icon: Icons.call_end_rounded,
+              color: Colors.redAccent,
+              label: 'Decline',
+              size: 72,
+              onTap: _decline,
+            ),
+            _roundButton(
+              icon: Icons.call_rounded,
+              color: AppConstants.goldColor,
+              label: 'Accept',
+              size: 72,
+              onTap: _accept,
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (_state == CallUiState.ringing && _iAmCaller) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 28),
+        child: _roundButton(
+          icon: Icons.call_end_rounded,
+          color: Colors.redAccent,
+          label: 'Cancel',
+          size: 68,
+          onTap: _cancel,
+        ),
+      );
+    }
+
+    if (_state == CallUiState.connecting) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 28),
+        child: _roundButton(
+          icon: Icons.call_end_rounded,
+          color: Colors.redAccent,
+          label: 'End',
+          size: 68,
+          onTap: _hangUp,
+        ),
+      );
+    }
+
+    // CONNECTED: mute / speaker / end — all ≥ 56px touch targets.
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 20),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (_statusLine != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Text(
+                _statusLine!,
+                textAlign: TextAlign.center,
+                style: GoogleFonts.dmSans(
+                    fontSize: 12.5, color: AppConstants.gold2Color),
+              ),
+            ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: [
+              _roundButton(
+                icon: _muted ? Icons.mic_off_rounded : Icons.mic_rounded,
+                color:
+                    _muted ? Colors.white24 : Colors.white.withValues(alpha: 0.14),
+                iconColor: _muted ? Colors.white60 : Colors.white,
+                label: _muted ? 'Unmute' : 'Mute',
+                size: 60,
+                onTap: _toggleMute,
+              ),
+              _roundButton(
+                icon: _speakerOn
+                    ? Icons.volume_up_rounded
+                    : Icons.volume_off_rounded,
+                color: _speakerOn
+                    ? Colors.white.withValues(alpha: 0.14)
+                    : Colors.white24,
+                iconColor: _speakerOn ? Colors.white : Colors.white60,
+                label: _speakerOn ? 'Speaker' : 'Earpiece',
+                size: 60,
+                onTap: _toggleSpeaker,
+              ),
+              _roundButton(
+                icon: Icons.call_end_rounded,
+                color: Colors.redAccent,
+                label: 'End',
+                size: 68,
+                onTap: _hangUp,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _roundButton({
+    required IconData icon,
+    required Color color,
+    Color iconColor = Colors.white,
+    required String label,
+    required double size,
+    required VoidCallback onTap,
+  }) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        InkResponse(
+          onTap: onTap,
+          radius: size * 0.8,
+          child: Container(
+            width: size,
+            height: size,
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+            child: Icon(icon, color: iconColor, size: size * 0.42),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(label,
+            style: GoogleFonts.dmSans(fontSize: 12, color: Colors.white70)),
+      ],
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// TICKERS — the 1Hz Timers are owned by these tiny widgets so ONLY the pill
+// / ring rebuilds every second (never the whole scaffold). Same reasoning as
+// the Task-13 _RoomElapsedTimer in the live room.
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// Caller ring countdown — the pill appears after 30s of ringing and fires
+/// [onTimeout] exactly once at 0 (auto-miss, server reason 'missed').
+class _RingCountdownPill extends StatefulWidget {
+  final int totalSeconds;
+  final Future<void> Function() onTimeout;
+
+  const _RingCountdownPill({
+    required this.totalSeconds,
+    required this.onTimeout,
+  });
+
+  @override
+  State<_RingCountdownPill> createState() => _RingCountdownPillState();
+}
+
+class _RingCountdownPillState extends State<_RingCountdownPill> {
+  Timer? _timer;
+  int _elapsed = 0;
+  bool _fired = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      setState(() => _elapsed += 1);
+      final remaining = widget.totalSeconds - _elapsed;
+      if (remaining <= 0 && !_fired) {
+        _fired = true;
+        _timer?.cancel();
+        widget.onTimeout();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final remaining = widget.totalSeconds - _elapsed;
+    // Per spec: the countdown pill only appears after 30s of ringing.
+    if (remaining > widget.totalSeconds - 30) return const SizedBox.shrink();
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Text(
+        'Koi jawab nahi — $remaining s me call cut ho jayegi',
+        style: GoogleFonts.dmSans(fontSize: 12.5, color: Colors.white70),
+      ),
+    );
+  }
+}
+
+/// CONNECTED stage: avatar wrapped in a thin CircularProgressIndicator ring
+/// that depletes with the server quota (remaining/max), plus the live
+/// duration text (MM:SS → H:MM:SS past 1h). Owns the 1s Timer; fires
+/// [onQuotaReached] exactly once when the quota is exhausted.
+class _AvatarWithQuota extends StatefulWidget {
+  final String name;
+  final String imageUrl;
+  final int maxSeconds;
+  final DateTime? startedAt;
+  final Future<void> Function() onQuotaReached;
+
+  const _AvatarWithQuota({
+    required this.name,
+    required this.imageUrl,
+    required this.maxSeconds,
+    required this.startedAt,
+    required this.onQuotaReached,
+  });
+
+  @override
+  State<_AvatarWithQuota> createState() => _AvatarWithQuotaState();
+}
+
+class _AvatarWithQuotaState extends State<_AvatarWithQuota> {
+  Timer? _timer;
+  int _fallbackTicks = 0;
+  bool _fired = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      setState(() => _fallbackTicks += 1);
+      if (!_fired && elapsedSeconds >= widget.maxSeconds) {
+        _fired = true;
+        _timer?.cancel();
+        widget.onQuotaReached();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  int get elapsedSeconds {
+    final started = widget.startedAt;
+    if (started == null) return _fallbackTicks;
+    // Server clock vs device clock — clamp any negative skew to 0.
+    final e = DateTime.now().toUtc().difference(started).inSeconds;
+    return e < 0 ? 0 : e;
+  }
+
+  String get _durationText {
+    final s = elapsedSeconds;
+    final h = s ~/ 3600;
+    final m = (s % 3600) ~/ 60;
+    final sec = s % 60;
+    String two(int v) => v.toString().padLeft(2, '0');
+    return h > 0 ? '$h:${two(m)}:${two(sec)}' : '${two(m)}:${two(sec)}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final max = widget.maxSeconds <= 0 ? 1 : widget.maxSeconds;
+    final remainingRatio = (1.0 - elapsedSeconds / max).clamp(0.0, 1.0);
+    const size = 168.0;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          width: size,
+          height: size,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              // Thin depleting ring: remaining / max quota.
+              SizedBox(
+                width: size,
+                height: size,
+                child: CircularProgressIndicator(
+                  value: remainingRatio,
+                  strokeWidth: 3,
+                  strokeCap: StrokeCap.round,
+                  backgroundColor: Colors.white.withValues(alpha: 0.12),
+                  valueColor: const AlwaysStoppedAnimation<Color>(
+                      AppConstants.goldColor),
+                ),
+              ),
+              Container(
+                width: size - 18,
+                height: size - 18,
+                decoration: const BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: Colors.black,
+                ),
+                padding: const EdgeInsets.all(3),
+                child: UserAvatar(
+                  name: widget.name.isEmpty ? 'Writer' : widget.name,
+                  imageUrl: widget.imageUrl,
+                  radius: (size - 24) / 2,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        Text(
+          _durationText,
+          style: GoogleFonts.dmSans(
+            fontSize: 15,
+            fontWeight: FontWeight.bold,
+            letterSpacing: 1.5,
+            color: Colors.white,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// RINGING/CONNECTING avatar with the looping scale+glow animation driven by
+/// the screen's shared 1.6s [pulse] controller.
+class _PulsingAvatar extends StatelessWidget {
+  final String name;
+  final String imageUrl;
+  final Animation<double> pulse;
+
+  const _PulsingAvatar({
+    required this.name,
+    required this.imageUrl,
+    required this.pulse,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    const size = 168.0;
+    return AnimatedBuilder(
+      animation: pulse,
+      builder: (context, child) {
+        final t = Curves.easeInOut.transform(pulse.value);
+        final scale = 1.0 + 0.06 * t;
+        return Transform.scale(
+          scale: scale,
+          child: Container(
+            width: size,
+            height: size,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              boxShadow: [
+                BoxShadow(
+                  color: AppConstants.goldColor.withValues(alpha: 0.35 * t),
+                  blurRadius: 40 + 30 * t,
+                  spreadRadius: 4 + 8 * t,
+                ),
+              ],
+            ),
+            child: child,
+          ),
+        );
+      },
+      child: Container(
+        padding: const EdgeInsets.all(6),
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: Colors.black.withValues(alpha: 0.5),
+          border: Border.all(
+            color: AppConstants.goldColor.withValues(alpha: 0.55),
+            width: 2,
+          ),
+        ),
+        child: UserAvatar(
+          name: name.isEmpty ? 'Writer' : name,
+          imageUrl: imageUrl,
+          radius: (size - 18) / 2,
+        ),
+      ),
+    );
+  }
+}

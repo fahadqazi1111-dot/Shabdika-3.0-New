@@ -1,0 +1,169 @@
+import 'package:mailer/mailer.dart';
+import 'package:mailer/smtp_server.dart';
+import 'package:flutter/foundation.dart';
+import '../utils/constants.dart';
+
+class EmailService {
+  static final EmailService instance = EmailService._();
+  EmailService._();
+
+  // Credentials pulled from AppConstants for easy configuration
+  static const String _senderEmail = AppConstants.smtpEmail; 
+  static const String _appPassword = AppConstants.smtpAppPassword; 
+
+  /// Sends a professional email using Gmail SMTP and an App Password.
+  Future<bool> sendEmail({
+    required String recipientEmail,
+    required String subject,
+    required String body,
+    bool isHtml = true,
+  }) async {
+    // Create the SMTP server using Google's settings
+    final smtpServer = gmail(_senderEmail, _appPassword);
+
+    // Create the message
+    final message = Message()
+      ..from = const Address(_senderEmail, 'Shabdika')
+      ..recipients.add(recipientEmail)
+      ..subject = subject;
+
+    if (isHtml) {
+      message.html = body;
+    } else {
+      message.text = body;
+    }
+
+    try {
+      final sendReport = await send(message, smtpServer);
+      debugPrint('Message sent: $sendReport');
+      return true;
+    } on MailerException catch (e) {
+      debugPrint('Message not sent. \n${e.toString()}');
+      for (var p in e.problems) {
+        debugPrint('Problem: ${p.code}: ${p.msg}');
+      }
+      return false;
+    } catch (e) {
+      debugPrint('Unexpected error while sending email: $e');
+      return false;
+    }
+  }
+
+  /// Sends a branded welcome email to a newly-registered member.
+  Future<bool> sendWelcomeEmail(String email, String name) async {
+    final htmlContent = '''
+<!DOCTYPE html>
+<html lang="en">
+<body style="margin:0;padding:0;background:#FDF8F2;font-family:'DM Sans',Arial,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#FDF8F2;padding:40px 0;">
+    <tr>
+      <td align="center">
+        <table width="600" cellpadding="0" cellspacing="0" style="background:#FFFFFF;border-radius:20px;overflow:hidden;box-shadow:0 4px 24px rgba(106,13,173,0.08);">
+          <!-- Header -->
+          <tr>
+            <td style="background:linear-gradient(135deg,#6A0DAD 0%,#9B30D0 100%);padding:40px 32px;text-align:center;">
+              <h1 style="margin:0;font-size:40px;color:#FFFFFF;letter-spacing:2px;">शब्दिका</h1>
+              <p style="margin:8px 0 0;color:#E8D5F5;font-size:14px;letter-spacing:1px;">जहां शब्द बनते हैं एहसास</p>
+            </td>
+          </tr>
+          <!-- Body -->
+          <tr>
+            <td style="padding:40px 40px 32px;">
+              <h2 style="margin:0 0 16px;color:#1A0533;font-size:24px;font-weight:700;">Welcome, $name! 🎉</h2>
+              <p style="margin:0 0 20px;color:#4B5563;font-size:16px;line-height:1.7;">
+                Your creative journey on <strong style="color:#6A0DAD;">शब्दिका</strong> begins today.
+                This is a space built for poets, storytellers, and writers who believe that words carry souls.
+              </p>
+              <p style="margin:0 0 24px;color:#4B5563;font-size:16px;line-height:1.7;">
+                Here's what you can do right now:
+              </p>
+              <!-- Feature list -->
+              <table width="100%" cellpadding="0" cellspacing="0">
+                <tr>
+                  <td style="padding:12px 0;border-bottom:1px solid #F3EEF9;">
+                    <span style="color:#6A0DAD;font-size:20px;">✍️</span>
+                    <span style="margin-left:12px;color:#1A0533;font-size:15px;font-weight:600;">Write &amp; publish your poetry, ghazals, and stories</span>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding:12px 0;border-bottom:1px solid #F3EEF9;">
+                    <span style="color:#6A0DAD;font-size:20px;">🎙️</span>
+                    <span style="margin-left:12px;color:#1A0533;font-size:15px;font-weight:600;">Join live audio mushaira rooms</span>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding:12px 0;border-bottom:1px solid #F3EEF9;">
+                    <span style="color:#6A0DAD;font-size:20px;">🤝</span>
+                    <span style="margin-left:12px;color:#1A0533;font-size:15px;font-weight:600;">Follow writers and build your community</span>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding:12px 0;">
+                    <span style="color:#6A0DAD;font-size:20px;">🏆</span>
+                    <span style="margin-left:12px;color:#1A0533;font-size:15px;font-weight:600;">Participate in writing challenges</span>
+                  </td>
+                </tr>
+              </table>
+              <!-- CTA -->
+              <div style="text-align:center;margin-top:36px;">
+                <p style="margin:0 0 8px;color:#9CA3AF;font-size:13px;">Open the app to start writing</p>
+                <div style="display:inline-block;background:linear-gradient(135deg,#6A0DAD,#9B30D0);padding:14px 36px;border-radius:50px;">
+                  <span style="color:#FFFFFF;font-size:16px;font-weight:700;letter-spacing:0.5px;">Start Writing</span>
+                </div>
+              </div>
+            </td>
+          </tr>
+          <!-- Footer -->
+          <tr>
+            <td style="background:#F9F5FF;padding:24px 40px;text-align:center;border-top:1px solid #EDE7F6;">
+              <p style="margin:0;color:#9CA3AF;font-size:12px;line-height:1.6;">
+                &copy; 2026 शब्दिका. All rights reserved.<br/>
+                You received this email because you signed up for a शब्दिका account.
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+''';
+
+    return await sendEmail(
+      recipientEmail: email,
+      subject: 'Welcome to शब्दिका, $name! ✨',
+      body: htmlContent,
+    );
+  }
+
+  /// Sends a 6-digit OTP code to the user for manual verification.
+  /// Use this if Supabase Auth's built-in email service is not desired.
+  Future<bool> sendOtpCode(String email, String code) async {
+    final htmlContent = '''
+      <div style="font-family: 'DM Sans', sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e5e0d8; border-radius: 16px;">
+        <div style="text-align: center; margin-bottom: 30px;">
+          <h1 style="color: #6A0DAD; margin-bottom: 10px;">शब्दिका</h1>
+          <p style="color: #6B7280; font-size: 14px;">जहां शब्द बनते हैं एहसास</p>
+        </div>
+        <div style="background-color: #FFF8F0; padding: 30px; border-radius: 12px; text-align: center;">
+          <h2 style="color: #6A0DAD; margin-bottom: 20px;">Verify your email</h2>
+          <p style="color: #4B5563; font-size: 16px; margin-bottom: 30px;">Use the following 6-digit code to complete your registration.</p>
+          <div style="background-color: #FFFFFF; border: 2px solid #D4AF37; padding: 15px; border-radius: 8px; display: inline-block;">
+            <span style="font-size: 32px; font-weight: bold; letter-spacing: 5px; color: #6A0DAD;">$code</span>
+          </div>
+          <p style="color: #9CA3AF; font-size: 12px; margin-top: 30px;">This code will expire in 10 minutes.</p>
+        </div>
+        <div style="text-align: center; margin-top: 40px; color: #9CA3AF; font-size: 12px;">
+          <p>&copy; 2026 शब्दika. All rights reserved.</p>
+        </div>
+      </div>
+    ''';
+
+    return await sendEmail(
+      recipientEmail: email,
+      subject: 'Your शब्दिका Verification Code: $code',
+      body: htmlContent,
+    );
+  }
+}

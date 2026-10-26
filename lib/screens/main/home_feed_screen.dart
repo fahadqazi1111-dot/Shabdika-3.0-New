@@ -1,0 +1,1806 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:google_fonts/google_fonts.dart';
+import '../../utils/constants.dart';
+import '../../utils/app_theme.dart';
+import '../../models/admin_models.dart';
+import '../../widgets/skeleton_loading.dart';
+import '../../services/supabase_service.dart';
+import '../../services/auth_service.dart';
+import '../../services/connectivity_service.dart';
+import '../../models/post_model.dart';
+import 'notifications_screen.dart';
+import '../../utils/image_util.dart';
+import '../../models/user_model.dart';
+import '../../widgets/soulful_audio_player_widget.dart';
+import 'package:share_plus/share_plus.dart';
+import '../../utils/format_util.dart';
+import '../home_screen.dart';
+import '../../widgets/comments_bottom_sheet.dart';
+import '../../utils/sound_util.dart';
+import '../profile/user_list_screen.dart';
+import '../post_detail_screen.dart';
+import '../audio/live_explore_screen.dart';
+import 'user_search_screen.dart';
+import '../edit_post_screen.dart';
+import '../../widgets/badge_icon.dart';
+import '../../widgets/clickable_caption.dart';
+import '../../widgets/relative_time_text.dart';
+import '../../widgets/post_options_sheet.dart';
+import '../../widgets/story_tray.dart'; // Shabdika 2.0 Phase 3: stories rail
+
+class HomeFeedScreen extends StatefulWidget {
+  const HomeFeedScreen({super.key});
+
+  // Global static notifier to track background uploads seamlessly across screens
+  static final ValueNotifier<PostModel?> pendingUpload = ValueNotifier(null);
+
+  @override
+  State<HomeFeedScreen> createState() => _HomeFeedScreenState();
+}
+
+class _HomeFeedScreenState extends State<HomeFeedScreen> {
+  final SupabaseService _supabaseService = SupabaseService.instance;
+  final List<String> _categories = ["For You", "Suggested", "Poetry & Ghazal", "Story", "Audio"];
+  int _selectedCategoryIndex = 0;
+
+  // Shabdika 2.0 Phase 3: stories rail handle — pull-to-refresh also refreshes stories.
+  final GlobalKey<StoryTrayState> _storyTrayKey = GlobalKey<StoryTrayState>();
+  final ScrollController _scrollController = ScrollController();
+  int _newPostsCount = 0;
+  List<PostModel> _lastKnownPosts = [];
+  bool _showNewPostsBanner = false;
+  final Set<String> _hiddenPostIds = {};
+  CommunityChallenge? _activeChallenge;
+  StreamSubscription<CommunityChallenge?>? _activeChallengeSubscription;
+  List<PostModel> _suggestedPosts = [];
+  StreamSubscription<List<PostModel>>? _suggestedSubscription;
+
+  // Optimistic local overrides — updated instantly on tap, cleared by stream
+  final Map<String, PostModel> _localPostUpdates = {};
+
+  // Posts created this session — prepended to the feed before the next poll picks them up.
+  final List<PostModel> _localNewPosts = [];
+  // Per-post local social state overrides (null = batch-loaded map)
+  final Map<String, bool> _localLiked = {};
+  final Map<String, bool> _localReposted = {};
+  final Map<String, bool> _localSaved = {};
+
+  // Batch-loaded social state — filled once per new set of post IDs.
+  // Eliminates 3× per-post stream subscriptions (30+ DB connections for 10 posts).
+  final Map<String, bool> _likedMap = {};
+  final Map<String, bool> _repostedMap = {};
+  final Map<String, bool> _savedMap = {};
+  final Set<String> _loadedSocialIds = {};
+  // Populated after each successful batch fetch — gates user interaction until
+  // social state is known, preventing double-like / double-unlike bugs.
+  final Set<String> _confirmedSocialIds = {};
+
+  // Main feed stream — cached per category so it never resets on parent rebuild
+  final Map<String, Stream<List<PostModel>>> _feedStreamCache = {};
+
+  // ── Shabdika 2.0: infinite scroll state ──────────────────────────────
+  // The polled stream provides the first 50 posts; _pagedExtraPosts holds
+  // pages beyond that, loaded as the user scrolls (cursor = offset).
+  final List<PostModel> _pagedExtraPosts = [];
+  bool _isLoadingMore = false;
+  bool _hasMorePosts = true;
+  int _nextPageOffset = 50; // the base stream already covers the first 50
+  static const int _feedPageSize = 20;
+
+  // After 30 s with no data, show a retry button instead of endless skeleton.
+  Timer? _feedSlowTimer;
+  bool _feedSlowLoad = false;
+
+  // Periodic timer that forces a rebuild every 60 s so relative time labels
+  // (e.g. "5m", "2h") stay current between stream poll cycles.
+  Timer? _timeRefreshTimer;
+
+
+
+  // Suggested writers cached so category switches don't re-query
+  Future<List<Map<String, dynamic>>>? _suggestedWritersFuture;
+
+  // Following list — subscribed ONCE at feed level, shared across all post cards
+  List<UserModel> _myFollowing = [];
+  StreamSubscription<List<UserModel>>? _followingSubscription;
+
+  bool _isFollowing(String uid) => _myFollowing.any((u) => u.uid == uid);
+
+
+  void _loadSocialState(List<PostModel> posts) {
+    final targetIds = posts
+        .map((p) => p.originalPostId ?? p.id)
+        .where((id) => !_loadedSocialIds.contains(id))
+        .toList();
+    if (targetIds.isEmpty) return;
+    _loadedSocialIds.addAll(targetIds);
+    _supabaseService.getBatchSocialState(targetIds).then((state) {
+      if (!mounted) return;
+      setState(() {
+        _confirmedSocialIds.addAll(targetIds);
+        _likedMap.addAll(state['liked'] ?? {});
+        _repostedMap.addAll(state['reposted'] ?? {});
+        _savedMap.addAll(state['saved'] ?? {});
+      });
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    // Shabdika 2.0: infinite scroll — load the next page as the user nears
+    // the bottom of the feed.
+    _scrollController.addListener(_onFeedScroll);
+    _activeChallengeSubscription = _supabaseService.getActiveChallengeStream().listen((c) {
+      if (mounted && c?.id != _activeChallenge?.id) {
+        setState(() => _activeChallenge = c);
+      }
+    });
+    _suggestedSubscription = _supabaseService.getEvergreenPostsStream().listen((posts) {
+      if (mounted) setState(() => _suggestedPosts = posts);
+    });
+
+    final uid = AuthService.instance.currentUid;
+    if (uid != null) {
+      _followingSubscription = _supabaseService.getFollowingStream(uid).listen((list) {
+        if (mounted) setState(() => _myFollowing = list);
+      });
+    }
+    _startSlowLoadTimer();
+
+    // Refresh time labels every 60 s so "5m ago" etc. stay current between polls.
+    _timeRefreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted) setState(() {});
+    });
+
+    // Listen for post edits, new posts, deletions, privacy changes, and blocks — applied instantly.
+    SupabaseService.postUpdatedNotifier.addListener(_onPostUpdated);
+    SupabaseService.newPostNotifier.addListener(_onNewPost);
+    SupabaseService.postDeletedNotifier.addListener(_onPostDeleted);
+    SupabaseService.postMadePrivateNotifier.addListener(_onPostMadePrivate);
+    SupabaseService.userBlockedNotifier.addListener(_onUserBlocked);
+  }
+
+  /// Shabdika 2.0 — infinite scroll trigger: when the user is within 800 px
+  /// of the bottom, fetch the next page of feed posts.
+  void _onFeedScroll() {
+    if (!_scrollController.hasClients) return;
+    if (_isLoadingMore || !_hasMorePosts) return;
+    final position = _scrollController.position;
+    if (position.pixels >= position.maxScrollExtent - 800) {
+      _loadMoreFeedPosts();
+    }
+  }
+
+  Future<void> _loadMoreFeedPosts() async {
+    final category = _categories[_selectedCategoryIndex];
+    if (category == 'Suggested') return; // curated feed — no extra pages
+    if (_isLoadingMore || !_hasMorePosts) return;
+    _isLoadingMore = true;
+    if (mounted) setState(() {});
+    try {
+      final page = await _supabaseService.fetchFeedPage(
+        category: (category == 'For You') ? null : category,
+        offset: _nextPageOffset,
+        limit: _feedPageSize,
+      );
+      if (!mounted) return;
+      setState(() {
+        if (page.length < _feedPageSize) _hasMorePosts = false;
+        final existingIds = _pagedExtraPosts.map((p) => p.id).toSet();
+        for (final p in page) {
+          if (!existingIds.contains(p.id)) _pagedExtraPosts.add(p);
+        }
+        _nextPageOffset += _feedPageSize;
+        _isLoadingMore = false;
+      });
+      // Batch-load social state for newly appended posts.
+      _loadSocialState(page);
+    } catch (_) {
+      if (mounted) setState(() => _isLoadingMore = false);
+    }
+  }
+
+  void _resetFeedPagination() {
+    _pagedExtraPosts.clear();
+    _nextPageOffset = 50;
+    _hasMorePosts = true;
+    _isLoadingMore = false;
+  }
+
+  void _onPostUpdated() {
+    final post = SupabaseService.postUpdatedNotifier.value;
+    if (post != null && mounted) {
+      setState(() => _localPostUpdates[post.id] = post);
+    }
+  }
+
+  void _onNewPost() {
+    final post = SupabaseService.newPostNotifier.value;
+    if (post != null && mounted) {
+      setState(() {
+        _localNewPosts.removeWhere((p) => p.id == post.id);
+        _localNewPosts.insert(0, post);
+      });
+    }
+  }
+
+  void _onPostDeleted() {
+    final postId = SupabaseService.postDeletedNotifier.value;
+    if (postId != null && mounted) {
+      setState(() {
+        _hiddenPostIds.add(postId);
+        _localNewPosts.removeWhere((p) => p.id == postId);
+      });
+    }
+  }
+
+  void _onPostMadePrivate() {
+    final postId = SupabaseService.postMadePrivateNotifier.value;
+    if (postId != null && mounted) {
+      setState(() {
+        _hiddenPostIds.add(postId);
+        _localNewPosts.removeWhere((p) => p.id == postId);
+      });
+    }
+  }
+
+  void _onUserBlocked() {
+    final blockedUid = SupabaseService.userBlockedNotifier.value;
+    if (blockedUid == null || !mounted) return;
+    setState(() {
+      // Instantly hide posts from the blocked author in local lists.
+      for (final p in _localNewPosts) {
+        if (p.authorUid == blockedUid) _hiddenPostIds.add(p.id);
+      }
+      _localNewPosts.removeWhere((p) => p.authorUid == blockedUid);
+      // Also sweep stream-cached posts across all category caches.
+      for (final key in List.of(_feedStreamCache.keys)) {
+        final cached = SupabaseService.instance.getCachedFeedPosts(category: key) ?? [];
+        for (final p in cached) {
+          if (p.authorUid == blockedUid) _hiddenPostIds.add(p.id);
+        }
+      }
+      // Remove from suggested posts section.
+      _suggestedPosts.removeWhere((p) => p.authorUid == blockedUid);
+      // Force suggested writers to re-fetch without the blocked user.
+      _suggestedWritersFuture = null;
+    });
+  }
+
+  void _startSlowLoadTimer() {
+    _feedSlowTimer?.cancel();
+    _feedSlowLoad = false;
+    _feedSlowTimer = Timer(const Duration(seconds: 30), () {
+      if (mounted) setState(() => _feedSlowLoad = true);
+    });
+  }
+
+  @override
+  void dispose() {
+    SupabaseService.postUpdatedNotifier.removeListener(_onPostUpdated);
+    SupabaseService.newPostNotifier.removeListener(_onNewPost);
+    SupabaseService.postDeletedNotifier.removeListener(_onPostDeleted);
+    SupabaseService.postMadePrivateNotifier.removeListener(_onPostMadePrivate);
+    SupabaseService.userBlockedNotifier.removeListener(_onUserBlocked);
+    _scrollController.removeListener(_onFeedScroll);
+    _feedSlowTimer?.cancel();
+    _timeRefreshTimer?.cancel();
+    _activeChallengeSubscription?.cancel();
+    _followingSubscription?.cancel();
+    _suggestedSubscription?.cancel();
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppColors.of(context).bg,
+      body: NestedScrollView(
+        headerSliverBuilder: (context, innerBoxIsScrolled) => [
+          _buildSliverAppBar(),
+          SliverToBoxAdapter(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _buildDynamicUploadBanner(),
+                const SizedBox(height: 8), // Ensure space below AppBar
+                _buildLiveRoomsBanner(),
+                const SizedBox(height: 8),
+                _buildCategoryBar(),
+                const Divider(thickness: 1, height: 1),
+              ],
+            ),
+          ),
+        ],
+        body: _buildMainFeed(),
+      ),
+    );
+  }
+
+  Widget _buildDynamicUploadBanner() {
+    return ValueListenableBuilder<PostModel?>(
+      valueListenable: HomeFeedScreen.pendingUpload,
+      builder: (context, pendingPost, child) {
+        if (pendingPost == null) return const SizedBox.shrink();
+        
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          decoration: BoxDecoration(
+            color: AppColors.of(context).surface,
+            border: Border(bottom: BorderSide(color: AppColors.of(context).border)),
+          ),
+          child: Row(
+            children: [
+              const SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2, color: AppConstants.goldColor),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text("Posting...", style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 13, color: AppColors.of(context).text)),
+                    Text(pendingPost.title ?? "A soulful piece", style: GoogleFonts.dmSans(fontSize: 12, color: AppColors.of(context).muted)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildLiveRoomsBanner() {
+    return GestureDetector(
+      onTap: _showLiveRoomsOptions,
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 16),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            colors: [Color(0xFF4A145C), Color(0xFF6A0DAD)],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+          borderRadius: BorderRadius.circular(16),
+          boxShadow: [
+            BoxShadow(
+              color: AppConstants.inkColor.withValues(alpha: 0.2),
+              blurRadius: 12,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: Colors.white.withValues(alpha: 0.15),
+              ),
+              child: const Icon(Icons.podcasts_rounded, color: Colors.white, size: 24),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    "Join Live Rooms",
+                    style: GoogleFonts.dmSans(
+                      fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white,
+                    ),
+                  ),
+                  Text(
+                    "Voices in real-time. Pour your soul.",
+                    style: GoogleFonts.dmSans(fontSize: 12, color: Colors.white70),
+                  ),
+                ],
+              ),
+            ),
+            const Icon(Icons.chevron_right_rounded, color: Colors.white, size: 28),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showLiveRoomsOptions() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (context) => Container(
+        decoration: BoxDecoration(
+          color: AppColors.of(context).surface,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        ),
+        padding: const EdgeInsets.fromLTRB(24, 16, 24, 40),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 40, height: 4,
+                decoration: BoxDecoration(color: AppColors.of(context).border, borderRadius: BorderRadius.circular(2)),
+              ),
+            ),
+            const SizedBox(height: 20),
+            Text(
+              "Live Rooms",
+              style: GoogleFonts.playfairDisplay(fontSize: 22, fontWeight: FontWeight.bold, color: AppColors.of(context).text),
+            ),
+            const SizedBox(height: 20),
+            _buildRoomOption(
+              icon: Icons.cell_tower_rounded,
+              color: Colors.redAccent,
+              label: "Live Rooms",
+              subtitle: "Join rooms that are live right now",
+              onTap: () {
+                Navigator.pop(context);
+                Navigator.push(context, MaterialPageRoute(builder: (_) => const LiveExploreScreen()));
+              },
+            ),
+            const SizedBox(height: 14),
+            _buildRoomOption(
+              icon: Icons.grid_view_rounded,
+              color: AppConstants.inkColor,
+              label: "All Rooms",
+              subtitle: "Browse all available live rooms",
+              onTap: () {
+                Navigator.pop(context);
+                Navigator.push(context, MaterialPageRoute(builder: (_) => const LiveExploreScreen(allRooms: true)));
+              },
+            ),
+            const SizedBox(height: 14),
+            _buildRoomOption(
+              icon: Icons.mic_rounded,
+              color: AppConstants.goldColor,
+              label: "My Rooms",
+              subtitle: "Rooms you host or participate in",
+              onTap: () {
+                Navigator.pop(context);
+                Navigator.push(context, MaterialPageRoute(builder: (_) => const LiveExploreScreen(myRoomsOnly: true)));
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRoomOption({
+    required IconData icon,
+    required Color color,
+    required String label,
+    required String subtitle,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.05),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: color.withValues(alpha: 0.15)),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 44, height: 44,
+              decoration: BoxDecoration(color: color.withValues(alpha: 0.1), shape: BoxShape.circle),
+              child: Icon(icon, color: color, size: 22),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(label, style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 15, color: AppColors.of(context).text)),
+                  Text(subtitle, style: GoogleFonts.dmSans(fontSize: 12, color: AppColors.of(context).muted)),
+                ],
+              ),
+            ),
+            Icon(Icons.arrow_forward_ios_rounded, size: 14, color: AppColors.of(context).muted),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSliverAppBar() {
+    return SliverAppBar(
+      floating: true,
+      pinned: true,
+      backgroundColor: AppColors.of(context).surface,
+      elevation: 0,
+      automaticallyImplyLeading: false,
+      centerTitle: false,
+      title: Row(
+        children: [
+          Container(
+            height: 32,
+            width: 32,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: AppConstants.goldColor.withValues(alpha: 0.5), width: 1),
+              image: const DecorationImage(
+                image: AssetImage('assets/images/logo.jpeg'),
+                fit: BoxFit.cover,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Text(
+            AppConstants.appName,
+            style: GoogleFonts.yatraOne(
+              fontSize: 28,
+              color: const Color(0xFF4A145C),
+              height: 1.0,
+            ),
+          ),
+          const SizedBox(width: 8),
+          // Subtle indicator if we are likely in offline/stale mode
+          ValueListenableBuilder<bool>(
+            valueListenable: ValueNotifier(false), // TODO: Connect to a real offline notifier if available
+            builder: (context, isOffline, _) {
+              if (ConnectivityService.isOffline) {
+                return Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(color: Colors.orange.withOpacity(0.1), borderRadius: BorderRadius.circular(4)),
+                  child: Text("Offline", style: GoogleFonts.dmSans(fontSize: 8, fontWeight: FontWeight.bold, color: Colors.orange.shade900)),
+                );
+              }
+              return const SizedBox.shrink();
+            },
+          ),
+        ],
+      ),
+      actions: [
+        IconButton(
+          onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const UserSearchScreen())),
+          icon: const Icon(Icons.search_rounded, color: AppConstants.inkColor),
+        ),
+        StreamBuilder<int>(
+          stream: _supabaseService.getUnreadNotificationCount(),
+          builder: (context, snap) {
+            final count = snap.data ?? 0;
+            return Stack(
+              clipBehavior: Clip.none,
+              children: [
+                IconButton(
+                  onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (context) => NotificationsScreen())),
+                  icon: const Icon(Icons.notifications_none_rounded, color: AppConstants.inkColor),
+                ),
+                if (count > 0)
+                  Positioned(
+                    top: 8,
+                    right: 8,
+                    child: Container(
+                      width: 16,
+                      height: 16,
+                      decoration: const BoxDecoration(color: Colors.red, shape: BoxShape.circle),
+                      child: Center(
+                        child: Text(
+                          count > 99 ? "99+" : count.toString(),
+                          style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+        const SizedBox(width: 8),
+      ],
+    );
+  }
+
+  Widget _buildCategoryBar() {
+    return SizedBox(
+      height: 60,
+      child: ListView.builder(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        itemCount: _categories.length,
+        itemBuilder: (context, index) {
+          final isSelected = _selectedCategoryIndex == index;
+          return Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: FilterChip(
+              selected: isSelected,
+              label: Text(_categories[index]),
+              onSelected: (val) {
+                setState(() {
+                  _selectedCategoryIndex = index;
+                  _resetFeedPagination(); // Shabdika 2.0: fresh pages per category
+                });
+              },
+              labelStyle: GoogleFonts.dmSans(
+                fontSize: 13,
+                fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                color: isSelected ? Colors.white : AppConstants.mutedColor,
+              ),
+              backgroundColor: AppColors.of(context).surface,
+              selectedColor: AppColors.of(context).ink,
+              checkmarkColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+                side: BorderSide(color: isSelected ? AppConstants.inkColor : AppConstants.borderColor),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+
+
+  Widget _buildSectionHeader(String title) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+      child: Text(
+        title,
+        style: GoogleFonts.playfairDisplay(fontSize: 18, fontWeight: FontWeight.w600, color: AppColors.of(context).text),
+      ),
+    );
+  }
+
+  Widget _buildSuggestedWriters() {
+    return FutureBuilder<List<Map<String, dynamic>>>(
+      future: _suggestedWritersFuture ??= _supabaseService.getSuggestedWriters(),
+      builder: (context, snapshot) {
+        if (!snapshot.hasData) {
+          return SizedBox(
+            height: 110,
+            child: ListView.builder(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.only(left: 24),
+              itemCount: 4,
+              itemBuilder: (context, index) => const Padding(
+                padding: EdgeInsets.only(right: 16),
+                child: SkeletonLoading(width: 80, height: 110, borderRadius: 16),
+              ),
+            ),
+          );
+        }
+
+        final writers = (snapshot.data ?? []).take(7).toList();
+        return SizedBox(
+          height: 110,
+          child: ListView.builder(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.only(left: 24),
+            itemCount: writers.length + 1,
+            itemBuilder: (context, index) {
+              if (index < writers.length) {
+                return _buildWriterAvatar(writers[index]);
+              } else {
+                return _buildSeeAllWriters();
+              }
+            },
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildSeeAllWriters() {
+    return GestureDetector(
+      onTap: () {
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (context) => UserListScreen(
+              title: "Discover Writers",
+              userStream: _supabaseService.getUsersStream(searchQuery: ''),
+            ),
+          ),
+        );
+      },
+      child: Padding(
+        padding: const EdgeInsets.only(right: 24),
+        child: Column(
+          children: [
+            Container(
+              width: 64,
+              height: 64,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(color: AppConstants.goldColor),
+                color: AppConstants.goldColor.withValues(alpha: 0.05),
+              ),
+              child: const Icon(Icons.arrow_forward_rounded, color: AppConstants.goldColor),
+            ),
+            const SizedBox(height: 8),
+            Text("See All", style: GoogleFonts.dmSans(fontSize: 12, fontWeight: FontWeight.bold, color: AppConstants.goldColor)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWriterAvatar(Map<String, dynamic> writer) {
+    final name = (writer['display_name'] ?? writer['name'])?.toString() ?? "Writer";
+    final imageUrl = (writer['photo_url'] ?? writer['profileImageUrl'])?.toString();
+    final uid = writer['uid']?.toString();
+
+    return Padding(
+      padding: const EdgeInsets.only(right: 16),
+      child: Column(
+        children: [
+          UserAvatar(
+            name: name,
+            imageUrl: imageUrl,
+            radius: 32,
+            onTap: uid != null ? () => Navigator.push(context, MaterialPageRoute(builder: (context) => ProfileScreen(uid: uid))) : null,
+          ),
+          const SizedBox(height: 8),
+          Text(name.split(" ")[0], style: GoogleFonts.dmSans(fontSize: 12, fontWeight: FontWeight.w600)),
+        ],
+      ),
+    );
+  }
+
+  String _normalizeCategory(String? cat) {
+    if (cat == null) return "POETRY";
+    final c = cat.toUpperCase();
+    if (c == "GHAZAL" || c == "STORY" || c == "AUDIO") return c;
+    return "POETRY"; // Default professional category
+  }
+
+  Widget _buildMainFeed() {
+    final category = _categories[_selectedCategoryIndex];
+
+    // Suggested tab: show evergreen posts directly from pre-subscribed state
+    if (category == "Suggested") {
+      if (_suggestedPosts.isEmpty) {
+        final col = AppColors.of(context);
+        return Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.auto_awesome_outlined, size: 56, color: col.muted.withValues(alpha: 0.4)),
+              const SizedBox(height: 16),
+              Text("No suggested posts yet.", style: GoogleFonts.dmSans(color: col.muted, fontSize: 15)),
+              const SizedBox(height: 8),
+              Text("Check back soon — curated posts will appear here.", textAlign: TextAlign.center, style: GoogleFonts.dmSans(color: col.muted.withValues(alpha: 0.7), fontSize: 13)),
+            ],
+          ),
+        );
+      }
+      return _buildFeedListView(_suggestedPosts, isSuggestedFeed: true);
+    }
+
+    final feedStream = _feedStreamCache.putIfAbsent(
+      category,
+      () => SupabaseService.instance.getPostsStream(category: category),
+    );
+    // Grab already-cached posts so StreamBuilder shows real data on frame 0 — no skeleton flash.
+    final initialPosts = SupabaseService.instance.getCachedFeedPosts(category: category);
+    return StreamBuilder<List<PostModel>>(
+      stream: feedStream,
+      initialData: initialPosts,
+      builder: (context, snapshot) {
+        // Always prefer cached data over any loading/error state.
+        final cached = (snapshot.data ?? <PostModel>[])
+            .where((p) => !_hiddenPostIds.contains(p.id))
+            .toList();
+
+        if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
+          if (cached.isNotEmpty) {
+            _feedSlowTimer?.cancel();
+            return _buildFeedListView(cached);
+          }
+          if (_feedSlowLoad) return _buildSlowLoadState();
+          return ListView.builder(
+            padding: EdgeInsets.zero,
+            itemCount: 5,
+            itemBuilder: (_, __) => const SkeletonPostCard(),
+          );
+        }
+
+        if (snapshot.hasError) {
+          final error = snapshot.error.toString();
+          if (error.contains('RESOURCE_EXHAUSTED') || error.contains('unavailable')) {
+            debugPrint("🚀 [OFFLINE MODE] Showing cached posts due to Quota/Network error.");
+          } else {
+            debugPrint("⚠️ [Firestore] Home feed error: $error");
+          }
+          if (cached.isNotEmpty) {
+            _feedSlowTimer?.cancel();
+            return _buildFeedListView(cached);
+          }
+          if (_feedSlowLoad) return _buildSlowLoadState();
+          return ListView.builder(
+            padding: EdgeInsets.zero,
+            itemCount: 5,
+            itemBuilder: (_, __) => const SkeletonPostCard(),
+          );
+        }
+
+        if ((!snapshot.hasData || snapshot.data!.isEmpty) && !ConnectivityService.isOffline) {
+          if (cached.isNotEmpty) return _buildFeedListView(cached);
+          // Don't show "no posts" until the first real network poll has returned.
+          // While the poll is in flight, keep showing skeleton so the user never sees blank.
+          if (snapshot.connectionState != ConnectionState.active) {
+            return ListView.builder(
+              padding: EdgeInsets.zero,
+              itemCount: 5,
+              itemBuilder: (_, __) => const SkeletonPostCard(),
+            );
+          }
+          return _buildEmptyState();
+        }
+
+        // Data arrived — cancel the slow-load timer.
+        _feedSlowTimer?.cancel();
+
+        final posts = (snapshot.data ?? []).where((p) => !_hiddenPostIds.contains(p.id)).toList();
+
+        if (_lastKnownPosts.isNotEmpty && posts.isNotEmpty) {
+          final newCount = posts.where((p) => !_lastKnownPosts.any((old) => old.id == p.id)).length;
+          if (newCount > 0 && !_showNewPostsBanner) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) setState(() { _newPostsCount = newCount; _showNewPostsBanner = true; });
+            });
+          }
+        }
+        if (_lastKnownPosts.isEmpty) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) setState(() { _lastKnownPosts = List.from(posts); });
+          });
+        }
+
+        return _buildFeedListView(posts);
+      },
+    );
+  }
+
+  Widget _buildFeedListView(List<PostModel> rawPosts, {bool isSuggestedFeed = false}) {
+    // Batch-load liked/reposted/saved state for any new post IDs in this render.
+    _loadSocialState(rawPosts);
+    // Prepend posts created this session (not on suggested feed — suggested is curated).
+    final streamIds = {for (final p in rawPosts) p.id};
+    final extraPosts = isSuggestedFeed
+        ? <PostModel>[]
+        : _localNewPosts
+            .where((p) => !streamIds.contains(p.id) && !_hiddenPostIds.contains(p.id))
+            .toList();
+    // Shabdika 2.0: append infinite-scroll pages beyond the polled first 50,
+    // deduped against stream + session posts.
+    final knownIds = {...streamIds, ...extraPosts.map((e) => e.id)};
+    final pagedExtra = isSuggestedFeed
+        ? <PostModel>[]
+        : _pagedExtraPosts
+            .where((p) => !knownIds.contains(p.id) && !_hiddenPostIds.contains(p.id))
+            .toList();
+    _loadSocialState(pagedExtra);
+    final allRawPosts = [...extraPosts, ...rawPosts, ...pagedExtra];
+
+    final Map<String, List<PostModel>> repostGroups = {};
+    final List<PostModel> feedPosts = [];
+    for (final post in allRawPosts) {
+      if (!post.isOriginal && post.originalPostId != null) {
+        repostGroups[post.originalPostId!] ??= [];
+        repostGroups[post.originalPostId!]!.add(post);
+      } else {
+        feedPosts.add(post);
+      }
+    }
+    for (final entry in repostGroups.entries) {
+      if (!feedPosts.any((p) => p.id == entry.key)) feedPosts.add(entry.value.first);
+    }
+    feedPosts.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+
+    return Stack(
+      children: [
+        RefreshIndicator(
+          color: AppConstants.inkColor,
+          onRefresh: () async {
+            _resetFeedPagination(); // Shabdika 2.0: pull-to-refresh reloads pages
+            setState(() {
+              _showNewPostsBanner = false;
+              _newPostsCount = 0;
+              _lastKnownPosts = List.from(rawPosts);
+            });
+            if (_scrollController.hasClients) {
+              _scrollController.animateTo(0, duration: const Duration(milliseconds: 300), curve: Curves.easeOut);
+            }
+            // Shabdika 2.0 Phase 3: refresh the stories rail too (silent on error).
+            _storyTrayKey.currentState?.refresh();
+          },
+          child: ListView.builder(
+            controller: _scrollController,
+            padding: EdgeInsets.zero,
+            cacheExtent: 1200,
+            itemCount: 1 +
+                feedPosts.length +
+                (_isLoadingMore && !isSuggestedFeed && feedPosts.isNotEmpty ? 1 : 0) +
+                (ConnectivityService.isOffline ? 2 : 0),
+            itemBuilder: (context, index) {
+              // Shabdika 2.0 Phase 3: stories rail sits above the feed list,
+              // scrolls with the content and is covered by the pull-to-refresh.
+              if (index == 0) {
+                return RepaintBoundary(child: StoryTray(key: _storyTrayKey));
+              }
+              final postIndex = index - 1;
+              if (postIndex >= feedPosts.length) {
+                // Shabdika 2.0: bottom spinner row while the next page loads.
+                if (postIndex == feedPosts.length && _isLoadingMore && !isSuggestedFeed) {
+                  return const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 24),
+                    child: Center(
+                      child: SizedBox(
+                        width: 26, height: 26,
+                        child: CircularProgressIndicator(strokeWidth: 2.5),
+                      ),
+                    ),
+                  );
+                }
+                return const Padding(padding: EdgeInsets.only(top: 8.0), child: SkeletonPostCard());
+              }
+              final isWritersPoint = postIndex == 1;
+              // Show suggested posts section after the 4th post in For You feed
+              final isSuggestedSection = !isSuggestedFeed && postIndex == 4 && _suggestedPosts.isNotEmpty;
+              final reposters = repostGroups[feedPosts[postIndex].originalPostId ?? feedPosts[postIndex].id] ?? [];
+              return RepaintBoundary(
+                child: Column(
+                  children: [
+                    _buildPostCard(
+                      feedPosts[postIndex],
+                      key: ValueKey(feedPosts[postIndex].id),
+                      reposters: reposters,
+                      showSuggestedBadge: isSuggestedFeed,
+                    ),
+                    if (isWritersPoint) ...[
+                      const Divider(thickness: 6, color: Color(0xFFF3F4F6)),
+                      _buildSectionHeader("Suggested Writers"),
+                      _buildSuggestedWriters(),
+                      const Divider(thickness: 6, color: Color(0xFFF3F4F6)),
+                    ] else if (isSuggestedSection) ...[
+                      const Divider(thickness: 6, color: Color(0xFFF3F4F6)),
+                      _buildSuggestedPostsSection(),
+                      const Divider(thickness: 6, color: Color(0xFFF3F4F6)),
+                    ] else ...[
+                      const Divider(thickness: 6, color: Color(0xFFF3F4F6)),
+                    ],
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+        if (_showNewPostsBanner)
+          Positioned(
+            top: 12, left: 0, right: 0,
+            child: Center(
+              child: GestureDetector(
+                onTap: () {
+                  setState(() { _showNewPostsBanner = false; _newPostsCount = 0; _lastKnownPosts = List.from(rawPosts); });
+                  if (_scrollController.hasClients) {
+                    _scrollController.animateTo(0, duration: const Duration(milliseconds: 400), curve: Curves.easeOut);
+                  }
+                },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 300),
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: AppConstants.inkColor,
+                    borderRadius: BorderRadius.circular(24),
+                    boxShadow: [BoxShadow(color: AppConstants.inkColor.withValues(alpha: 0.3), blurRadius: 12, offset: const Offset(0, 4))],
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.arrow_upward_rounded, color: Colors.white, size: 16),
+                      const SizedBox(width: 8),
+                      Text(
+                        "$_newPostsCount new post${_newPostsCount > 1 ? 's' : ''}",
+                        style: GoogleFonts.dmSans(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildSuggestedPostsSection() {
+    final posts = _suggestedPosts.take(3).toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 16, 24, 4),
+          child: Row(
+            children: [
+              const Icon(Icons.auto_awesome_rounded, color: AppConstants.goldColor, size: 16),
+              const SizedBox(width: 8),
+              Text("Suggested Posts", style: GoogleFonts.playfairDisplay(fontSize: 17, fontWeight: FontWeight.w600, color: AppColors.of(context).text)),
+              const Spacer(),
+              GestureDetector(
+                onTap: () => setState(() => _selectedCategoryIndex = 1),
+                child: Text("See all", style: GoogleFonts.dmSans(fontSize: 12, color: AppConstants.goldColor, fontWeight: FontWeight.bold)),
+              ),
+            ],
+          ),
+        ),
+        ...posts.map((p) => Column(
+          children: [
+            _buildPostCard(p, key: ValueKey('suggested_${p.id}'), showSuggestedBadge: true),
+            const Divider(thickness: 1, height: 1, color: Color(0xFFF3F4F6)),
+          ],
+        )),
+      ],
+    );
+  }
+
+  Widget _buildPostCard(PostModel rawPost, {Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}) {
+    // Merge any locally-applied overrides (edits, comment count deltas) so the
+    // card reflects changes instantly without waiting for the stream to re-poll.
+    final post = _localPostUpdates[rawPost.id] ?? rawPost;
+    // Guard: never render a visually empty post card
+    final bool isAudio = post.type == 'audio';
+    final hasImage = post.coverImageUrl != null && post.coverImageUrl!.isNotEmpty;
+    final bool isRepost = post.repostedByUid != null;
+    final bool hasContent = isAudio
+        ? (post.audioUrl != null && post.audioUrl!.isNotEmpty)
+        : (hasImage || (post.content != null && post.content!.trim().isNotEmpty) || (post.title != null && post.title!.trim().isNotEmpty));
+    if (!hasContent) return const SizedBox.shrink();
+
+    return Container(
+      color: AppColors.of(context).surface,
+      padding: const EdgeInsets.symmetric(vertical: 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Aggregated Repost Header
+          if (isRepost || reposters.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+              child: Row(
+                children: [
+                  // Reposters avatars (up to 3)
+                  ...(() {
+                    final allReposters = isRepost ? [post, ...reposters] : reposters;
+                    return allReposters.take(3).map((r) => Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: CircleAvatar(
+                        radius: 8,
+                        backgroundColor: AppConstants.goldColor.withValues(alpha: 0.1),
+                        backgroundImage: (r.repostedByImage != null && r.repostedByImage!.isNotEmpty)
+                            ? ImageUtil.getImageProvider(r.repostedByImage!)
+                            : null,
+                        child: (r.repostedByImage == null || r.repostedByImage!.isEmpty)
+                            ? const Icon(Icons.person, size: 8, color: AppConstants.goldColor)
+                            : null,
+                      ),
+                    )).toList();
+                  })(),
+                  const SizedBox(width: 6),
+                  Icon(Icons.repeat_rounded, size: 13, color: AppColors.of(context).muted),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text(
+                      _buildRepostLabel(post, reposters),
+                      style: GoogleFonts.dmSans(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.of(context).muted),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+          // 2. Author Header
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                UserAvatar(
+                  name: post.authorName,
+                  // For the current user's own posts, always use the live profile pic
+                  // so edits to the profile photo show immediately without waiting for
+                  // the post record's author_image field to be refreshed by a poll.
+                  imageUrl: (post.authorUid == _supabaseService.currentUid)
+                      ? (AuthService.instance.currentProfile?.profileImageUrl ?? post.authorImage)
+                      : post.authorImage,
+                  radius: 18,
+                  onTap: () => Navigator.push(context, MaterialPageRoute(builder: (context) => ProfileScreen(uid: post.authorUid))),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          GestureDetector(
+                            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (context) => ProfileScreen(uid: post.authorUid))),
+                            child: Text(post.authorName, style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 14, color: AppColors.of(context).text)),
+                          ),
+                          if (post.authorIsVerified || post.authorIsAdmin)
+                            const Padding(padding: EdgeInsets.only(left: 3), child: Icon(Icons.verified, color: Colors.blue, size: 13)),
+                          if (post.authorIsAdmin)
+                            const Padding(padding: EdgeInsets.only(left: 4), child: BadgeIcon(badgeId: 'admin', size: 14)),
+                          if (showSuggestedBadge) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: AppConstants.goldColor.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: AppConstants.goldColor.withValues(alpha: 0.4)),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.auto_awesome_rounded, size: 9, color: AppConstants.goldColor),
+                                  const SizedBox(width: 3),
+                                  Text("Suggested", style: GoogleFonts.dmSans(fontSize: 9, fontWeight: FontWeight.bold, color: AppConstants.goldColor)),
+                                ],
+                              ),
+                            ),
+                          ],
+                          const SizedBox(width: 4),
+                          if (post.authorUid != _supabaseService.currentUid && !_isFollowing(post.authorUid))
+                            GestureDetector(
+                              onTap: () {
+                                // Optimistic local update for instant feedback
+                                setState(() {
+                                  _myFollowing.add(UserModel(
+                                    uid: post.authorUid,
+                                    name: post.authorName,
+                                    username: post.authorUsername ?? '',
+                                    email: '', // Not needed for local UI
+                                    categories: [], // Not needed for local UI
+                                    profileImageUrl: post.authorImage,
+                                    followersCount: 0,
+                                    followingCount: 0,
+                                    isVerified: post.authorIsVerified,
+                                    badges: post.authorIsAdmin ? ['admin'] : [],
+                                    createdAt: DateTime.now(),
+                                  ));
+                                });
+                                // Quietly follow in the background
+                                _supabaseService.followUser(post.authorUid);
+                              },
+                              child: Text(
+                                "• Follow",
+                                style: GoogleFonts.dmSans(
+                                  color: AppConstants.inkColor,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      if (post.formattedAuthorUsername.isNotEmpty)
+                        Text(
+                          post.formattedAuthorUsername,
+                          style: GoogleFonts.dmSans(fontSize: 11, color: AppConstants.goldColor, fontWeight: FontWeight.w600),
+                        ),
+                        Row(
+                          children: [
+                            RelativeTimeText(
+                              dateTime: post.createdAt,
+                              style: GoogleFonts.dmSans(fontSize: 11, color: AppColors.of(context).muted),
+                            ),
+                            Text(
+                              " • ${_normalizeCategory(post.category)}",
+                              style: GoogleFonts.dmSans(fontSize: 11, color: AppColors.of(context).muted),
+                            ),
+                          ],
+                        ),
+                    ],
+                  ),
+                ),
+                GestureDetector(
+                  onTap: () => _showPostOptions(post),
+                  child: Icon(Icons.more_horiz, color: AppColors.of(context).muted),
+                ),
+              ],
+            ),
+          ),
+          
+          // 3. Media Content
+          GestureDetector(
+            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (context) => PostDetailScreen(post: post))),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (isAudio) ...[
+                  AspectRatio(
+                    aspectRatio: 1.5,
+                    child: hasImage
+                        ? Image(image: ImageUtil.getImageProvider(post.coverImageUrl!), fit: BoxFit.cover)
+                        : Container(color: AppConstants.inkColor.withValues(alpha: 0.05), child: const Icon(Icons.music_note, size: 64, color: AppConstants.goldColor)),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: SoulfulAudioPlayer(post: post),
+                  ),
+                ] else ...[
+                  // Large Poetry Impact Card (Instagram style)
+                  AspectRatio(
+                    aspectRatio: 1.0, // Square
+                    child: Container(
+                      width: double.infinity,
+                      decoration: BoxDecoration(
+                        color: _parsePostBgColor(post.backgroundColor),
+                        image: hasImage ? DecorationImage(image: ImageUtil.getImageProvider(post.coverImageUrl!), fit: BoxFit.cover) : null,
+                      ),
+                      child: Stack(
+                        children: [
+                          Container(
+                            color: hasImage ? Colors.black.withValues(alpha: 0.35) : Colors.transparent,
+                            padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 60),
+                            child: Center(
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  if (post.title != null && post.title!.isNotEmpty) ...[
+                                    Text(
+                                      post.title!.toUpperCase(),
+                                      textAlign: TextAlign.center,
+                                      style: _getPostStyle(post).copyWith(
+                                        fontSize: 18,
+                                        fontWeight: FontWeight.bold,
+                                        color: _resolvePostTextColor(post, hasImage),
+                                        letterSpacing: 2,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 24),
+                                    Container(width: 40, height: 1, color: _resolvePostTextColor(post, hasImage).withValues(alpha: 0.3)),
+                                    const SizedBox(height: 24),
+                                  ],
+                                  Expanded(
+                                    child: Center(
+                                      child: (post.content?.length ?? 0) > 200
+                                          ? Text(
+                                              "${post.content!.substring(0, 200)}...",
+                                              textAlign: TextAlign.center,
+                                              style: _getPostStyle(post).copyWith(
+                                                color: _resolvePostTextColor(post, hasImage),
+                                                fontSize: 16,
+                                                height: 1.8,
+                                              ),
+                                            )
+                                          : Text(
+                                              post.content ?? "",
+                                              textAlign: TextAlign.center,
+                                              style: _getPostStyle(post).copyWith(
+                                                color: _resolvePostTextColor(post, hasImage),
+                                                fontSize: 16,
+                                                height: 1.8,
+                                              ),
+                                            ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          // Branding Watermark (Bottom Left)
+                          Positioned(
+                            bottom: 12,
+                            left: 14,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.auto_awesome, size: 10, color: _resolvePostTextColor(post, hasImage).withValues(alpha: 0.3)),
+                                const SizedBox(width: 4),
+                                Text(
+                                  "शब्दिका",
+                                  style: GoogleFonts.dmSans(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                    letterSpacing: 2,
+                                    color: _resolvePostTextColor(post, hasImage).withValues(alpha: 0.3),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          // Abs bottom indicator
+                          if ((post.content?.length ?? 0) > 200)
+                            Positioned(
+                              bottom: 10,
+                              left: 0,
+                              right: 0,
+                              child: Center(
+                                child: TextButton.icon(
+                                  onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => PostDetailScreen(post: post))),
+                                  icon: Icon(Icons.arrow_forward_rounded, size: 14, color: AppConstants.goldColor.withValues(alpha: 0.8)),
+                                  label: Text("READ MORE", style: GoogleFonts.dmSans(fontSize: 11, fontWeight: FontWeight.bold, color: AppConstants.goldColor.withValues(alpha: 0.8))),
+                                  style: TextButton.styleFrom(
+                                    backgroundColor: _resolvePostTextColor(post, hasImage).withValues(alpha: 0.12),
+                                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          // Author credit watermark
+                          if (post.authorUsername != null && post.authorUsername!.isNotEmpty)
+                            Positioned(
+                              bottom: 12,
+                              right: 14,
+                              child: Text(
+                                "— ${post.authorUsername}",
+                                style: GoogleFonts.dmSans(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: _resolvePostTextColor(post, hasImage).withValues(alpha: 0.65),
+                                  letterSpacing: 0.3,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+
+          // 4. Action Row — social state from batch-loaded maps, no per-post streams.
+          _buildActionRow(post),
+                if (_activeChallenge != null && _postMatchesChallenge(post, _activeChallenge!))
+                  _buildVoteButton(post, _activeChallenge!),
+                const SizedBox(height: 6),
+                if (post.caption != null && post.caption!.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+                    child: ClickableCaption(
+                      authorName: post.authorName,
+                      authorUid: post.authorUid,
+                      text: post.caption!,
+                      style: GoogleFonts.dmSans(fontSize: 14, color: AppColors.of(context).text),
+                    ),
+                  ),
+                if ((_localPostUpdates[post.id] ?? post).commentsCount > 0)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+                    child: GestureDetector(
+                      onTap: () {
+                        showModalBottomSheet(
+                          context: context,
+                          isScrollControlled: true,
+                          backgroundColor: Colors.transparent,
+                          builder: (context) => CommentsBottomSheet(postId: post.originalPostId ?? post.id),
+                        );
+                      },
+                      child: Text(
+                        "View all ${(_localPostUpdates[post.id] ?? post).commentsCount} comments",
+                        style: GoogleFonts.dmSans(fontSize: 13, color: AppColors.of(context).muted),
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 14),
+              ],
+            ),
+          );
+  }
+
+  Widget _buildActionRow(PostModel post) {
+    final targetId = post.originalPostId ?? post.id;
+    final isLikedEff    = _localLiked[post.id]    ?? _likedMap[targetId]    ?? false;
+    final isRepostedEff = _localReposted[post.id] ?? _repostedMap[targetId] ?? false;
+    final isSavedEff    = _localSaved[post.id]    ?? _savedMap[targetId]    ?? false;
+    // Block interaction until we've confirmed social state from DB for this post.
+    // Prevents double-like: if user already liked a post, tapping before state loads
+    // would call toggleLike which finds the existing like and removes it (wrong).
+    final canInteract = _confirmedSocialIds.contains(targetId) ||
+        _localLiked.containsKey(post.id) ||
+        _localReposted.containsKey(post.id) ||
+        _localSaved.containsKey(post.id);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Row(
+            children: [
+              _buildActionIcon(
+                icon: isLikedEff ? Icons.favorite : Icons.favorite_border,
+                color: isLikedEff ? AppConstants.roseColor : AppConstants.inkColor,
+                count: (_localPostUpdates[post.id] ?? post).likesCount,
+                onTap: canInteract ? () => _optimisticToggleLike(post, isLikedEff) : null,
+              ),
+              const SizedBox(width: 16),
+              _buildActionIcon(
+                icon: Icons.chat_bubble_outline,
+                count: (_localPostUpdates[post.id] ?? post).commentsCount,
+                onTap: () {
+                  showModalBottomSheet(
+                    context: context,
+                    isScrollControlled: true,
+                    backgroundColor: Colors.transparent,
+                    builder: (context) => CommentsBottomSheet(postId: targetId),
+                  );
+                },
+              ),
+              const SizedBox(width: 16),
+              _buildActionIcon(
+                icon: Icons.repeat_rounded,
+                color: isRepostedEff ? const Color(0xFF00BA7C) : AppConstants.inkColor,
+                count: (_localPostUpdates[post.id] ?? post).repostsCount,
+                onTap: canInteract ? () => _optimisticToggleRepost(post, isRepostedEff) : null,
+              ),
+              const SizedBox(width: 16),
+              _buildActionIcon(
+                icon: Icons.send_rounded,
+                count: (_localPostUpdates[post.id] ?? post).sharesCount,
+                onTap: () async {
+                  final postId = post.originalPostId ?? post.id;
+                  final effective = _localPostUpdates[post.id] ?? post;
+                  setState(() {
+                    _localPostUpdates[post.id] = effective.copyWith(sharesCount: effective.sharesCount + 1);
+                  });
+                  await SharePlus.instance.share(ShareParams(
+                    text: 'https://shabkda-4a767.web.app/post/$postId',
+                  ));
+                  _supabaseService.incrementShareCount(postId);
+                },
+                isShare: true,
+              ),
+              const Spacer(),
+              IconButton(
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(),
+                icon: Icon(isSavedEff ? Icons.bookmark : Icons.bookmark_border, size: 28,
+                    color: isSavedEff ? AppConstants.goldColor : AppConstants.inkColor),
+                onPressed: canInteract ? () => _optimisticToggleSave(post, isSavedEff) : null,
+              ),
+            ],
+          ),
+        ),
+        if ((_localPostUpdates[post.id] ?? post).likesCount > 0)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            child: GestureDetector(
+              onTap: () => Navigator.push(context, MaterialPageRoute(
+                  builder: (context) => UserListScreen(title: "Likes", userStream: _supabaseService.getPostLikesStream(targetId)))),
+              child: Row(
+                children: [
+                  _buildRecentLikesStack(post.recentLikes),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      FormatUtil.formatLikeString(
+                        likesCount: (_localPostUpdates[post.id] ?? post).likesCount,
+                        isLikedByMe: isLikedEff,
+                        followedUserWhoLiked: () {
+                          for (final likerUid in post.recentLikes) {
+                            final f = _myFollowing.where((u) => u.uid == likerUid).firstOrNull;
+                            if (f != null) return f.name.split(' ').first;
+                          }
+                          return null;
+                        }(),
+                      ),
+                      style: GoogleFonts.dmSans(fontSize: 13, fontWeight: FontWeight.bold, color: AppColors.of(context).text),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  String _buildRepostLabel(PostModel post, List<PostModel> reposters) {
+    final all = <String>[];
+    if (post.repostedByName != null) all.add(post.repostedByName!);
+    for (final r in reposters) {
+      if (r.repostedByName != null && !all.contains(r.repostedByName!)) {
+        all.add(r.repostedByName!);
+      }
+    }
+    if (all.isEmpty) return "reposted";
+    if (all.length == 1) return "${all[0]} reposted";
+    if (all.length == 2) return "${all[0]} and ${all[1]} reposted";
+    return "${all[0]} and ${all.length - 1} others reposted";
+  }
+
+  Widget _buildRecentLikesStack(List<String> userIds) {
+    if (userIds.isEmpty) return const SizedBox.shrink();
+    final top3 = userIds.take(3).toList();
+    // Static colored circles — no per-post network streams (performance)
+    final colors = [AppConstants.roseColor, AppConstants.goldColor, AppConstants.inkColor];
+    return SizedBox(
+      height: 24,
+      width: 20.0 + (top3.length - 1) * 12.0,
+      child: Stack(
+        children: List.generate(top3.length, (index) {
+          return Positioned(
+            left: index * 12.0,
+            child: Container(
+              width: 20,
+              height: 20,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: colors[index % colors.length].withValues(alpha: 0.8),
+                border: Border.all(color: Colors.white, width: 1.5),
+              ),
+              child: const Icon(Icons.favorite, size: 10, color: Colors.white),
+            ),
+          );
+        }),
+      ),
+    );
+  }
+
+  TextStyle _getPostStyle(PostModel post) {
+    const double height = 1.8;
+    switch (post.fontStyle) {
+      case 'Playfair Display': return GoogleFonts.playfairDisplay(fontSize: 18+2, color: AppConstants.inkColor, height: height, fontWeight: FontWeight.w500);
+      case 'Roboto': return GoogleFonts.roboto(fontSize: 16, color: AppConstants.inkColor, height: 1.6);
+      case 'Lora': return GoogleFonts.lora(fontSize: 17, color: AppConstants.inkColor, height: height);
+      case 'Oswald': return GoogleFonts.oswald(fontSize: 16, color: AppConstants.inkColor, height: 1.5);
+      default: return GoogleFonts.dmSans(fontSize: 16, color: AppConstants.inkColor, height: height);
+    }
+  }
+
+  Color _parsePostBgColor(String? value) {
+    if (value == null || value.isEmpty) return AppConstants.inkColor;
+    try {
+      final s = value.trim();
+      // Integer stored as string (e.g. "4278190080")
+      final asInt = int.tryParse(s);
+      if (asInt != null) return Color(asInt);
+      // Hex with or without #
+      final hex = s.startsWith('#') ? s : '#$s';
+      final parsed = hex.length == 7
+          ? '0xFF${hex.substring(1)}'
+          : hex.replaceAll('#', '0xFF');
+      return Color(int.parse(parsed));
+    } catch (_) {
+      return AppConstants.inkColor;
+    }
+  }
+
+  bool _isColorDark(String? value) {
+    if (value == null || value.isEmpty) return true;
+    try {
+      return _parsePostBgColor(value).computeLuminance() < 0.5;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  // Saved textColor wins; otherwise luminance-computed from bg.
+  Color _resolvePostTextColor(PostModel post, bool hasImage) {
+    if (hasImage) return Colors.white;
+    if (post.textColor != null && post.textColor!.isNotEmpty) {
+      try { return _parsePostBgColor(post.textColor); } catch (_) {}
+    }
+    return _isColorDark(post.backgroundColor) ? Colors.white : AppConstants.inkColor;
+  }
+
+
+  bool _postMatchesChallenge(PostModel post, CommunityChallenge challenge) {
+    final postCat = post.category.toUpperCase();
+    final challengeCat = challenge.category.toUpperCase();
+    if (challengeCat.contains('AUDIO')) return postCat == 'AUDIO';
+    if (challengeCat.contains('STORY')) return postCat == 'STORY';
+    if (challengeCat.contains('GHAZAL') || challengeCat.contains('POETRY')) {
+      return postCat == 'POETRY' || postCat == 'GHAZAL';
+    }
+    if (challengeCat.contains('SHAYARI')) return postCat == 'SHAYARI' || postCat == 'POETRY';
+    return false;
+  }
+
+  Widget _buildVoteButton(PostModel post, CommunityChallenge challenge) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+      child: StreamBuilder<String?>(
+        stream: _supabaseService.getUserVoteStream(challenge.id),
+        builder: (context, snap) {
+          final myVotedPostId = snap.data;
+          final isMyVote = myVotedPostId == post.id;
+          final alreadyVotedElsewhere = myVotedPostId != null && myVotedPostId != post.id;
+          return GestureDetector(
+            onTap: () => _supabaseService.voteForPost(
+              challengeId: challenge.id,
+              postId: post.id,
+              authorUid: post.authorUid,
+              authorName: post.authorName,
+            ),
+            child: Container(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              decoration: BoxDecoration(
+                color: isMyVote ? Colors.blue : Colors.blue.withValues(alpha: 0.06),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.blue.withOpacity(isMyVote ? 1 : 0.2)),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(isMyVote ? Icons.how_to_vote_rounded : Icons.how_to_vote_outlined, size: 16, color: isMyVote ? Colors.white : Colors.blue),
+                  const SizedBox(width: 8),
+                  Text(
+                    isMyVote ? "✓ Your Vote" : alreadyVotedElsewhere ? "Change Vote Here" : "Vote · ${challenge.category}",
+                    style: GoogleFonts.dmSans(fontSize: 13, fontWeight: FontWeight.bold, color: isMyVote ? Colors.white : Colors.blue),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildActionIcon({required IconData icon, required int count, VoidCallback? onTap, Color? color, bool isShare = false}) {
+    final iconColor = color ?? AppColors.of(context).ink;
+    return GestureDetector(
+      onTap: onTap,
+      child: Row(
+        children: [
+          isShare
+              ? Transform.rotate(angle: -0.4, child: Icon(icon, size: 26, color: iconColor))
+              : Icon(icon, size: 26, color: iconColor),
+          const SizedBox(width: 4),
+          Text(
+            FormatUtil.formatCount(count),
+            style: GoogleFonts.dmSans(fontSize: 13, fontWeight: FontWeight.w600, color: iconColor),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildConnectionErrorState() {
+    final col = AppColors.of(context);
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.auto_awesome_rounded, size: 48, color: AppConstants.goldColor.withValues(alpha: 0.3)),
+          const SizedBox(height: 16),
+          Text("Welcome to शब्दिका", style: GoogleFonts.playfairDisplay(fontSize: 18, fontWeight: FontWeight.bold, color: col.text)),
+          const SizedBox(height: 8),
+          Text("Your soulful feed is preparing...", style: GoogleFonts.dmSans(fontSize: 14, color: col.muted)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmptyState() {
+    final col = AppColors.of(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(40),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.edit_note_rounded, size: 48, color: AppConstants.goldColor.withValues(alpha: 0.3)),
+            const SizedBox(height: 16),
+            Text("No Soulful Ink Yet", style: GoogleFonts.playfairDisplay(fontSize: 16, fontWeight: FontWeight.bold, color: col.text)),
+            const SizedBox(height: 8),
+            Text("Be the first to share your thoughts in this category.", textAlign: TextAlign.center, style: GoogleFonts.dmSans(fontSize: 13, color: col.muted)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSlowLoadState() {
+    final col = AppColors.of(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(40),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.hourglass_empty_rounded, size: 48, color: AppConstants.goldColor.withValues(alpha: 0.3)),
+            const SizedBox(height: 24),
+            Text("Taking longer than usual...", style: GoogleFonts.playfairDisplay(fontSize: 18, fontWeight: FontWeight.bold, color: col.text)),
+            const SizedBox(height: 12),
+            Text("We're having trouble reaching the inkwell. This usually happens during high traffic or low signal.", textAlign: TextAlign.center, style: GoogleFonts.dmSans(fontSize: 14, color: col.muted)),
+            const SizedBox(height: 32),
+            ElevatedButton.icon(
+              onPressed: _retryFeed,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text("Retry Connection"),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppConstants.inkColor,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(30)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _retryFeed() {
+    setState(() {
+      _feedSlowLoad = false;
+      _feedSlowTimer?.cancel();
+      _startSlowLoadTimer();
+      _feedStreamCache.clear();
+      _loadedSocialIds.clear();
+      _confirmedSocialIds.clear();
+    });
+  }
+
+  void _optimisticToggleLike(PostModel post, bool isCurrentlyLiked) {
+    final effective = _localPostUpdates[post.id] ?? post;
+    final delta = isCurrentlyLiked ? -1 : 1;
+    setState(() {
+      _localLiked[post.id] = !isCurrentlyLiked;
+      _localPostUpdates[post.id] = effective.copyWith(
+        likesCount: (effective.likesCount + delta).clamp(0, 9999999),
+      );
+    });
+    if (!isCurrentlyLiked) SoundUtil.playLikeSound();
+    _supabaseService.toggleLike(post.id, originalPostId: post.originalPostId);
+  }
+
+  void _optimisticToggleRepost(PostModel post, bool isCurrentlyReposted) {
+    final effective = _localPostUpdates[post.id] ?? post;
+    final delta = isCurrentlyReposted ? -1 : 1;
+    setState(() {
+      _localReposted[post.id] = !isCurrentlyReposted;
+      _localPostUpdates[post.id] = effective.copyWith(
+        repostsCount: (effective.repostsCount + delta).clamp(0, 9999999),
+      );
+    });
+    HapticFeedback.lightImpact();
+    _supabaseService.toggleRepost(post);
+  }
+
+  void _optimisticToggleSave(PostModel post, bool isCurrentlySaved) {
+    setState(() => _localSaved[post.id] = !isCurrentlySaved);
+    HapticFeedback.selectionClick();
+    final targetId = post.originalPostId ?? post.id;
+    _supabaseService.toggleSavePost(targetId);
+  }
+
+  void _showPostOptions(PostModel post) {
+    PostOptionsSheet.show(
+      context: context,
+      post: post,
+      onHide: () => setState(() => _hiddenPostIds.add(post.id)),
+      onDeleted: (id) => setState(() {
+        _hiddenPostIds.add(id);
+        _localNewPosts.removeWhere((p) => p.id == id);
+      }),
+      onBlocked: (uid) {
+        if (!mounted) return;
+        setState(() {
+          _hiddenPostIds.addAll(
+            _localNewPosts.where((p) => p.authorUid == uid).map((p) => p.id),
+          );
+        });
+      },
+    );
+  }
+}

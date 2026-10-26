@@ -1,0 +1,781 @@
+// ignore_for_file: deprecated_member_use
+
+import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+
+import '../../models/post_model.dart';
+import '../../services/stories_service.dart';
+import '../../services/supabase_service.dart';
+import '../../utils/app_theme.dart';
+import '../../utils/constants.dart';
+import 'story_backgrounds.dart';
+
+/// ─────────────────────────────────────────────────────────────────────────
+/// SHABDIKA 2.0 — Phase 3: compose a 24-hour text story.
+///
+///   • story text (max 500 chars, live counter)
+///   • 8 themed gradient backgrounds with a live preview
+///   • optional link to one of the caller's published posts
+///   • Share → StoriesService.createStory → success snackbar → pop(true)
+///
+/// All authorization lives server-side; failures surface as friendly
+/// StoriesException messages (service handles the mapping).
+/// ─────────────────────────────────────────────────────────────────────────
+class CreateStoryScreen extends StatefulWidget {
+  const CreateStoryScreen({super.key});
+
+  @override
+  State<CreateStoryScreen> createState() => _CreateStoryScreenState();
+}
+
+class _CreateStoryScreenState extends State<CreateStoryScreen> {
+  final TextEditingController _textController = TextEditingController();
+  final FocusNode _textFocus = FocusNode();
+  String _backgroundKey = 'midnight';
+  PostModel? _linkedPost;
+  bool _sharing = false;
+
+  bool get _canShare => _textController.text.trim().isNotEmpty && !_sharing;
+
+  @override
+  void initState() {
+    super.initState();
+    // Live counter + Share-button state.
+    _textController.addListener(() {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _textController.dispose();
+    _textFocus.dispose();
+    super.dispose();
+  }
+
+  void _snack(String message, {bool error = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message, style: GoogleFonts.dmSans()),
+        backgroundColor: error ? Colors.redAccent : AppConstants.inkColor,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+    );
+  }
+
+  // ── Share ───────────────────────────────────────────────────────────────
+
+  Future<void> _share() async {
+    if (_sharing) return;
+    final content = _textController.text.trim();
+    if (content.isEmpty) {
+      _snack('Write something first — a story cannot be empty.', error: true);
+      return;
+    }
+    setState(() => _sharing = true);
+    try {
+      await StoriesService.instance.createStory(
+        content: content,
+        backgroundKey: _backgroundKey,
+        linkPostId: _linkedPost?.id,
+      );
+      if (!mounted) return;
+      _snack('Story shared! It will disappear after 24 hours.');
+      Navigator.of(context).pop(true);
+    } on StoriesException catch (e) {
+      if (!mounted) return;
+      setState(() => _sharing = false);
+      _snack(e.message, error: true);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _sharing = false);
+      _snack('Something went wrong. Please try again.', error: true);
+    }
+  }
+
+  // ── Link a post ─────────────────────────────────────────────────────────
+
+  Future<void> _pickLinkedPost() async {
+    _textFocus.unfocus();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _PostLinkSheet(
+        currentLinkedId: _linkedPost?.id,
+        onPicked: (post) => setState(() => _linkedPost = post),
+        onCleared: () => setState(() => _linkedPost = null),
+      ),
+    );
+  }
+
+  String get _linkedPreviewLabel {
+    final post = _linkedPost;
+    if (post == null) return '';
+    final title = post.title?.trim();
+    if (title != null && title.isNotEmpty) return title;
+    final content = post.content?.trim();
+    if (content != null && content.isNotEmpty) {
+      return content.length > 48 ? '${content.substring(0, 48)}…' : content;
+    }
+    return post.type == 'audio' ? 'Audio post' : 'Untitled post';
+  }
+
+  // ── Build ───────────────────────────────────────────────────────────────
+
+  @override
+  Widget build(BuildContext context) {
+    final col = AppColors.of(context);
+    final charCount = _textController.text.length;
+
+    return Scaffold(
+      backgroundColor: col.bg,
+      appBar: AppBar(
+        title: Text('New Story'),
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _buildPreview(),
+            const SizedBox(height: 20),
+            _buildTextField(col, charCount),
+            const SizedBox(height: 20),
+            _buildBackgroundPicker(col),
+            const SizedBox(height: 20),
+            _buildLinkRow(col),
+            const SizedBox(height: 28),
+            _buildShareButton(),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // Preview — renders the story exactly as the viewer will (same gradient
+  // mapping, same display font, link chip at the bottom).
+  Widget _buildPreview() {
+    final hasText = _textController.text.trim().isNotEmpty;
+    return AspectRatio(
+      aspectRatio: 0.82,
+      child: Container(
+        decoration: BoxDecoration(
+          gradient: StoryBackgrounds.gradient(_backgroundKey),
+          borderRadius: BorderRadius.circular(20),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.25),
+              blurRadius: 14,
+              offset: const Offset(0, 6),
+            ),
+          ],
+        ),
+        child: Stack(
+          children: [
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 28),
+                child: Text(
+                  hasText
+                      ? _textController.text.trim()
+                      : 'Your words will appear here…',
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.playfairDisplay(
+                    fontSize: 24,
+                    fontWeight: FontWeight.w600,
+                    height: 1.7,
+                    fontStyle:
+                        hasText ? FontStyle.normal : FontStyle.italic,
+                    color: hasText ? Colors.white : Colors.white54,
+                  ),
+                ),
+              ),
+            ),
+            if (_linkedPost != null)
+              Positioned(
+                left: 16,
+                right: 16,
+                bottom: 14,
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 8),
+                    constraints: const BoxConstraints(maxWidth: 280),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.15),
+                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.3),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.link_rounded,
+                            size: 14, color: Colors.white),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            _linkedPreviewLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.dmSans(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            // Branding watermark — mirrors the poetry cards on the feed.
+            Positioned(
+              bottom: 12,
+              left: 14,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.auto_awesome,
+                      size: 10, color: Colors.white.withValues(alpha: 0.35)),
+                  const SizedBox(width: 4),
+                  Text(
+                    'शब्दिका',
+                    style: GoogleFonts.dmSans(
+                      fontSize: 9,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 2,
+                      color: Colors.white.withValues(alpha: 0.35),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTextField(AppColors col, int charCount) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        TextField(
+          controller: _textController,
+          focusNode: _textFocus,
+          maxLength: StoriesService.maxContentLength,
+          minLines: 3,
+          maxLines: 6,
+          textInputAction: TextInputAction.newline,
+          style: GoogleFonts.dmSans(fontSize: 15, color: col.text, height: 1.5),
+          decoration: InputDecoration(
+            counterText: '',
+            hintText: 'Likho jo mehsoos kiya…',
+            hintStyle:
+                GoogleFonts.dmSans(fontSize: 14, color: col.subtext),
+            filled: true,
+            fillColor: col.inputFill,
+            contentPadding: const EdgeInsets.all(16),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(14),
+              borderSide: BorderSide(color: col.border),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(14),
+              borderSide:
+                  const BorderSide(color: AppConstants.inkColor, width: 1.5),
+            ),
+          ),
+        ),
+        const SizedBox(height: 6),
+        Align(
+          alignment: Alignment.centerRight,
+          child: Text(
+            '$charCount / ${StoriesService.maxContentLength}',
+            style: GoogleFonts.dmSans(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: charCount >= StoriesService.maxContentLength
+                  ? Colors.redAccent
+                  : col.subtext,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildBackgroundPicker(AppColors col) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'BACKGROUND',
+          style: GoogleFonts.dmSans(
+            fontSize: 11,
+            fontWeight: FontWeight.bold,
+            letterSpacing: 1,
+            color: col.subtext,
+          ),
+        ),
+        const SizedBox(height: 10),
+        SizedBox(
+          height: 78,
+          child: ListView.builder(
+            scrollDirection: Axis.horizontal,
+            padding: EdgeInsets.zero,
+            itemCount: StoriesService.backgroundKeys.length,
+            itemBuilder: (context, index) {
+              final key = StoriesService.backgroundKeys[index];
+              final selected = key == _backgroundKey;
+              return Padding(
+                padding: EdgeInsets.only(
+                    right: index == StoriesService.backgroundKeys.length - 1
+                        ? 0
+                        : 12),
+                child: GestureDetector(
+                  onTap: () => setState(() => _backgroundKey = key),
+                  child: Column(
+                    children: [
+                      AnimatedContainer(
+                        duration: const Duration(milliseconds: 200),
+                        width: 46,
+                        height: 46,
+                        decoration: BoxDecoration(
+                          gradient: StoryBackgrounds.gradient(key),
+                          shape: BoxShape.circle,
+                          border: selected
+                              ? Border.all(
+                                  color: AppConstants.goldColor, width: 2.5)
+                              : Border.all(
+                                  color: col.border.withValues(alpha: 0.6),
+                                  width: 1),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.15),
+                              blurRadius: 6,
+                              offset: const Offset(0, 2),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 5),
+                      Text(
+                        StoryBackgrounds.label(key),
+                        style: GoogleFonts.dmSans(
+                          fontSize: 10,
+                          fontWeight: selected
+                              ? FontWeight.bold
+                              : FontWeight.normal,
+                          color:
+                              selected ? col.text : col.subtext,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildLinkRow(AppColors col) {
+    final linked = _linkedPost != null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'LINK A POST (OPTIONAL)',
+          style: GoogleFonts.dmSans(
+            fontSize: 11,
+            fontWeight: FontWeight.bold,
+            letterSpacing: 1,
+            color: col.subtext,
+          ),
+        ),
+        const SizedBox(height: 10),
+        GestureDetector(
+          onTap: _pickLinkedPost,
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              color: col.surface,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: col.border),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: (linked
+                            ? AppConstants.goldColor
+                            : AppConstants.inkColor)
+                        .withValues(alpha: 0.1),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    Icons.link_rounded,
+                    size: 19,
+                    color: linked
+                        ? AppConstants.goldColor
+                        : AppConstants.inkColor,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: linked
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Linked post',
+                              style: GoogleFonts.dmSans(
+                                  fontSize: 10.5, color: col.subtext),
+                            ),
+                            const SizedBox(height: 1),
+                            Text(
+                              _linkedPreviewLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.dmSans(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                color: col.text,
+                              ),
+                            ),
+                          ],
+                        )
+                      : Text(
+                          'Link one of your published posts',
+                          style: GoogleFonts.dmSans(
+                              fontSize: 13.5, color: col.text),
+                        ),
+                ),
+                if (linked)
+                  GestureDetector(
+                    onTap: () => setState(() => _linkedPost = null),
+                    child: Padding(
+                      padding: const EdgeInsets.all(6),
+                      child: Icon(Icons.close_rounded,
+                          size: 18, color: col.muted),
+                    ),
+                  ),
+                Icon(Icons.chevron_right_rounded,
+                    size: 18, color: col.muted),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildShareButton() {
+    return SizedBox(
+      width: double.infinity,
+      height: 52,
+      child: ElevatedButton(
+        onPressed: _canShare ? _share : null,
+        style: ElevatedButton.styleFrom(
+          backgroundColor: AppConstants.inkColor,
+          foregroundColor: Colors.white,
+          disabledBackgroundColor:
+              AppConstants.inkColor.withValues(alpha: 0.35),
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+        ),
+        child: _sharing
+            ? const SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(
+                    strokeWidth: 2.4, color: Colors.white),
+              )
+            : Text(
+                'Share Story',
+                style: GoogleFonts.dmSans(
+                    fontSize: 15, fontWeight: FontWeight.bold),
+              ),
+      ),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Post-link bottom sheet — the caller's recent published posts.
+// ═══════════════════════════════════════════════════════════════════════════
+
+class _PostLinkSheet extends StatefulWidget {
+  final String? currentLinkedId;
+  final ValueChanged<PostModel> onPicked;
+  final VoidCallback onCleared;
+
+  const _PostLinkSheet({
+    required this.currentLinkedId,
+    required this.onPicked,
+    required this.onCleared,
+  });
+
+  @override
+  State<_PostLinkSheet> createState() => _PostLinkSheetState();
+}
+
+class _PostLinkSheetState extends State<_PostLinkSheet> {
+  List<PostModel>? _posts;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final uid = SupabaseService.instance.currentUid;
+    if (uid == null) {
+      if (mounted) setState(() => _error = 'Please sign in to continue.');
+      return;
+    }
+    try {
+      // Same contract as the create_story RPC: published, not deleted.
+      final posts = await SupabaseService.instance.fetchUserPostsPage(
+        uid,
+        status: 'published',
+        limit: 30,
+      );
+      if (mounted) setState(() => _posts = posts);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Could not load your posts. Please try again.');
+      }
+    }
+  }
+
+  String _postTitle(PostModel post) {
+    final title = post.title?.trim();
+    if (title != null && title.isNotEmpty) return title;
+    final content = post.content?.trim();
+    if (content != null && content.isNotEmpty) {
+      return content.length > 52 ? '${content.substring(0, 52)}…' : content;
+    }
+    return post.type == 'audio' ? 'Audio post' : 'Untitled post';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final col = AppColors.of(context);
+    return Container(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.of(context).size.height * 0.75,
+      ),
+      decoration: BoxDecoration(
+        color: col.surface,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SizedBox(height: 14),
+          Center(
+            child: Container(
+              width: 40,
+              height: 4,
+              decoration: BoxDecoration(
+                color: col.border,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Link a post',
+                  style: GoogleFonts.playfairDisplay(
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                    color: col.text,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Pick one of your published posts — readers can jump to it from your story.',
+                  style: GoogleFonts.dmSans(
+                      fontSize: 12.5, color: col.subtext, height: 1.4),
+                ),
+              ],
+            ),
+          ),
+          if (widget.currentLinkedId != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 10, 24, 0),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () {
+                    widget.onCleared();
+                    Navigator.of(context).pop();
+                  },
+                  icon: const Icon(Icons.link_off_rounded,
+                      size: 16, color: Colors.redAccent),
+                  label: Text(
+                    'Remove current link',
+                    style: GoogleFonts.dmSans(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.redAccent,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          const SizedBox(height: 6),
+          Flexible(
+            child: _buildBody(col),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBody(AppColors col) {
+    if (_posts == null && _error == null) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(32),
+          child: SizedBox(
+            width: 26,
+            height: 26,
+            child: CircularProgressIndicator(strokeWidth: 2.5),
+          ),
+        ),
+      );
+    }
+    if (_error != null) {
+      return Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.cloud_off_rounded, size: 40, color: col.muted),
+            const SizedBox(height: 12),
+            Text(
+              _error!,
+              textAlign: TextAlign.center,
+              style: GoogleFonts.dmSans(fontSize: 13.5, color: col.subtext),
+            ),
+          ],
+        ),
+      );
+    }
+    if (_posts!.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.auto_stories_outlined, size: 40, color: col.muted),
+            const SizedBox(height: 12),
+            Text(
+              'No published posts yet',
+              style: GoogleFonts.playfairDisplay(
+                  fontSize: 16, fontWeight: FontWeight.bold, color: col.text),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Publish a post first, then link it to your story.',
+              style: GoogleFonts.dmSans(fontSize: 12.5, color: col.subtext),
+            ),
+          ],
+        ),
+      );
+    }
+    return ListView.builder(
+      shrinkWrap: true,
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+      itemCount: _posts!.length,
+      itemBuilder: (context, index) {
+        final post = _posts![index];
+        final selected = post.id == widget.currentLinkedId;
+        return InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: () {
+            widget.onPicked(post);
+            Navigator.of(context).pop();
+          },
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(color: col.border.withValues(alpha: 0.5)),
+              ),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: AppConstants.inkColor.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(
+                    post.type == 'audio'
+                        ? Icons.music_note_rounded
+                        : Icons.auto_stories_rounded,
+                    size: 20,
+                    color: AppConstants.inkColor,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _postTitle(post),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.dmSans(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: col.text,
+                        ),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        post.type == 'audio' ? 'Audio' : 'Text',
+                        style: GoogleFonts.dmSans(
+                            fontSize: 11, color: col.subtext),
+                      ),
+                    ],
+                  ),
+                ),
+                if (selected)
+                  const Icon(Icons.check_circle_rounded,
+                      size: 20, color: AppConstants.goldColor),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}

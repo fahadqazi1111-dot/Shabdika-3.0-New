@@ -1,0 +1,323 @@
+
+
+class PostModel {
+  final String id;
+  final String authorUid;
+  final String authorName;
+  final String? authorUsername;
+  final String? authorImage;
+  final String type; // 'poetry', 'audio'
+  final String? content; 
+  final String? audioUrl; 
+  final String? title;
+  final String category;
+  final List<String> tags;
+  final int likesCount;
+  final int commentsCount;
+  final int sharesCount;
+  final List<String> recentLikes;
+  final int reportCount;
+  final String status;
+  final bool isPublic;
+  final String? coverImageUrl;
+  final String? fontStyle;
+  final String? backgroundMusicUrl;
+  final bool isFeatured;
+  final bool isEvergreen;
+  final DateTime createdAt;
+  final String? originalPostId; 
+  final String? repostedByUid; 
+  final String? repostedByName; 
+  final String? repostedByImage; 
+  final bool isOriginal; 
+  final bool isDeleted;
+  final DateTime? originalCreatedAt;
+  final int repostsCount;
+  final String? backgroundColor;
+  final String? textColor;
+  final int? audioDurationSeconds;
+  final bool authorIsVerified;
+  final bool authorIsAdmin;
+  final String? caption;
+  final List<String> mentions;
+  final String? challengeId;
+
+  PostModel({
+    required this.id,
+    required this.authorUid,
+    required this.authorName,
+    this.authorUsername,
+    this.authorImage,
+    required this.type,
+    this.content,
+    this.audioUrl,
+    this.title,
+    required this.category,
+    this.tags = const [],
+    this.likesCount = 0,
+    this.commentsCount = 0,
+    this.sharesCount = 0,
+    this.recentLikes = const [],
+    this.reportCount = 0,
+    this.status = 'published',
+    this.isPublic = true,
+    this.coverImageUrl,
+    this.fontStyle,
+    this.backgroundMusicUrl,
+    this.isFeatured = false,
+    this.isEvergreen = false,
+    required this.createdAt,
+    this.originalPostId,
+    this.repostedByUid,
+    this.repostedByName,
+    this.repostedByImage,
+    this.isOriginal = true,
+    this.isDeleted = false,
+    this.originalCreatedAt,
+    this.repostsCount = 0,
+    this.backgroundColor,
+    this.textColor,
+    this.audioDurationSeconds,
+    this.authorIsVerified = false,
+    this.authorIsAdmin = false,
+    this.mentions = const [],
+    this.caption,
+    this.challengeId,
+  });
+
+  PostModel copyWith({
+    String? id,
+    String? authorUid,
+    String? authorName,
+    String? authorUsername,
+    String? authorImage,
+    String? type,
+    String? content,
+    String? audioUrl,
+    String? title,
+    String? category,
+    List<String>? tags,
+    int? likesCount,
+    int? commentsCount,
+    int? sharesCount,
+    List<String>? recentLikes,
+    int? reportCount,
+    String? status,
+    bool? isPublic,
+    String? coverImageUrl,
+    String? fontStyle,
+    String? backgroundMusicUrl,
+    bool? isFeatured,
+    bool? isEvergreen,
+    DateTime? createdAt,
+    String? originalPostId,
+    String? repostedByUid,
+    String? repostedByName,
+    String? repostedByImage,
+    bool? isOriginal,
+    bool? isDeleted,
+    DateTime? originalCreatedAt,
+    int? repostsCount,
+    String? backgroundColor,
+    String? textColor,
+    int? audioDurationSeconds,
+    bool? authorIsVerified,
+    bool? authorIsAdmin,
+    List<String>? mentions,
+    String? caption,
+    String? challengeId,
+  }) {
+    return PostModel(
+      id: id ?? this.id,
+      authorUid: authorUid ?? this.authorUid,
+      authorName: authorName ?? this.authorName,
+      authorUsername: authorUsername ?? this.authorUsername,
+      authorImage: authorImage ?? this.authorImage,
+      type: type ?? this.type,
+      content: content ?? this.content,
+      audioUrl: audioUrl ?? this.audioUrl,
+      title: title ?? this.title,
+      category: category ?? this.category,
+      tags: tags ?? this.tags,
+      likesCount: likesCount ?? this.likesCount,
+      commentsCount: commentsCount ?? this.commentsCount,
+      sharesCount: sharesCount ?? this.sharesCount,
+      recentLikes: recentLikes ?? this.recentLikes,
+      reportCount: reportCount ?? this.reportCount,
+      status: status ?? this.status,
+      isPublic: isPublic ?? this.isPublic,
+      coverImageUrl: coverImageUrl ?? this.coverImageUrl,
+      fontStyle: fontStyle ?? this.fontStyle,
+      backgroundMusicUrl: backgroundMusicUrl ?? this.backgroundMusicUrl,
+      isFeatured: isFeatured ?? this.isFeatured,
+      isEvergreen: isEvergreen ?? this.isEvergreen,
+      createdAt: createdAt ?? this.createdAt,
+      originalPostId: originalPostId ?? this.originalPostId,
+      repostedByUid: repostedByUid ?? this.repostedByUid,
+      repostedByName: repostedByName ?? this.repostedByName,
+      repostedByImage: repostedByImage ?? this.repostedByImage,
+      isOriginal: isOriginal ?? this.isOriginal,
+      isDeleted: isDeleted ?? this.isDeleted,
+      originalCreatedAt: originalCreatedAt ?? this.originalCreatedAt,
+      repostsCount: repostsCount ?? this.repostsCount,
+      backgroundColor: backgroundColor ?? this.backgroundColor,
+      textColor: textColor ?? this.textColor,
+      audioDurationSeconds: audioDurationSeconds ?? this.audioDurationSeconds,
+      authorIsVerified: authorIsVerified ?? this.authorIsVerified,
+      authorIsAdmin: authorIsAdmin ?? this.authorIsAdmin,
+      mentions: mentions ?? this.mentions,
+      caption: caption ?? this.caption,
+      challengeId: challengeId ?? this.challengeId,
+    );
+  }
+
+  factory PostModel.fromSupabase(Map<String, dynamic> data) {
+    return PostModel(
+      id: data['id']?.toString() ?? '',
+      authorUid: data['author_uid'] ?? '',
+      authorName: data['author_name'] ?? 'Writer',
+      authorUsername: data['author_username'],
+      authorImage: data['author_image'],
+      type: data['type'] ?? 'poetry',
+      content: data['content'],
+      audioUrl: data['audio_url'],
+      title: data['title'],
+      category: data['category'] ?? 'Poetry',
+      tags: List<String>.from(data['tags'] ?? []),
+      likesCount: data['likes_count'] ?? 0,
+      commentsCount: data['comments_count'] ?? 0,
+      sharesCount: data['shares_count'] ?? 0,
+      recentLikes: List<String>.from(data['recent_likes'] ?? []),
+      reportCount: data['report_count'] ?? 0,
+      status: data['status'] ?? 'published',
+      isPublic: data['is_public'] ?? true,
+      coverImageUrl: data['cover_image_url'] ?? data['image_url'],
+      fontStyle: data['font_style'],
+      backgroundMusicUrl: data['background_music_url'],
+      isFeatured: data['is_featured'] ?? false,
+      isEvergreen: data['is_evergreen'] ?? false,
+      createdAt: data['created_at'] != null 
+          ? _parseUtc(data['created_at']) 
+          : DateTime.now(),
+      originalPostId: data['original_post_id'],
+      repostedByUid: data['reposted_by_uid'],
+      repostedByName: data['reposted_by_name'],
+      repostedByImage: data['reposted_by_image'],
+      isOriginal: data['is_original'] ?? true,
+      isDeleted: data['is_deleted'] ?? false,
+      originalCreatedAt: data['original_created_at'] != null ? _parseUtc(data['original_created_at']) : null,
+      repostsCount: data['reposts_count'] ?? 0,
+      backgroundColor: data['background_color'],
+      textColor: data['text_color'],
+      audioDurationSeconds: data['audio_duration_seconds'] as int?,
+      authorIsVerified: data['author_is_verified'] ?? false,
+      authorIsAdmin: data['author_is_admin'] ?? false,
+      mentions: List<String>.from(data['mentions'] ?? []),
+      caption: data['caption'],
+      challengeId: data['challenge_id']?.toString(),
+    );
+  }
+
+
+  Map<String, dynamic> toSupabase() {
+    return {
+      if (id.isNotEmpty) 'id': id,
+      'author_uid': authorUid,
+      'author_name': authorName,
+      'author_username': authorUsername,
+      'author_image': authorImage,
+      'type': type,
+      'content': content,
+      'audio_url': audioUrl,
+      'title': title,
+      'category': category,
+      'tags': tags,
+      'status': status,
+      'is_public': isPublic,
+      'cover_image_url': coverImageUrl,
+      'font_style': fontStyle,
+      'background_music_url': backgroundMusicUrl,
+      'is_featured': isFeatured,
+      'is_evergreen': isEvergreen,
+      'original_post_id': originalPostId,
+      'is_original': isOriginal,
+      'is_deleted': isDeleted,
+      'reposts_count': repostsCount,
+      'background_color': backgroundColor,
+      'text_color': textColor,
+      'audio_duration_seconds': audioDurationSeconds,
+      'author_is_verified': authorIsVerified,
+      'author_is_admin': authorIsAdmin,
+      'mentions': mentions,
+      'caption': caption,
+      'challenge_id': challengeId,
+    };
+  }
+
+  Map<String, dynamic> toMap() {
+    return {
+      'id': id,
+      'author_uid': authorUid,
+      'author_name': authorName,
+      'author_username': authorUsername,
+      'author_image': authorImage,
+      'type': type,
+      'content': content,
+      'audio_url': audioUrl,
+      'title': title,
+      'category': category,
+      'tags': tags,
+      'likes_count': likesCount,
+      'comments_count': commentsCount,
+      'shares_count': sharesCount,
+      'recent_likes': recentLikes,
+      'report_count': reportCount,
+      'status': status,
+      'is_public': isPublic,
+      'cover_image_url': coverImageUrl,
+      'font_style': fontStyle,
+      'background_music_url': backgroundMusicUrl,
+      'is_featured': isFeatured,
+      'is_evergreen': isEvergreen,
+      'created_at': createdAt.toIso8601String(),
+      'original_post_id': originalPostId,
+      'reposted_by_uid': repostedByUid,
+      'reposted_by_name': repostedByName,
+      'reposted_by_image': repostedByImage,
+      'is_original': isOriginal,
+      'is_deleted': isDeleted,
+      'original_created_at': originalCreatedAt?.toIso8601String(),
+      'reposts_count': repostsCount,
+      'background_color': backgroundColor,
+      'text_color': textColor,
+      'audio_duration_seconds': audioDurationSeconds,
+      'author_is_verified': authorIsVerified,
+      'author_is_admin': authorIsAdmin,
+      'mentions': mentions,
+      'caption': caption,
+      'challenge_id': challengeId,
+    };
+  }
+
+  String get formattedAuthorUsername {
+    if (authorUsername == null || authorUsername!.isEmpty) return "";
+    return authorUsername!.startsWith('@') ? authorUsername! : "@$authorUsername";
+  }
+
+  static DateTime _parseUtc(dynamic date) {
+    if (date == null) return DateTime.now().toUtc();
+    // Normalize space separator (Supabase sometimes returns "2024-01-01 10:00:00")
+    String dateStr = date.toString().replaceFirst(' ', 'T');
+    // Check for a timezone marker only in the TIME portion (after the date, position 10+).
+    // Dashes in the DATE part (2024-01-01) must not be mistaken for TZ offsets.
+    final timePart = dateStr.length > 10 ? dateStr.substring(10) : '';
+    final hasTz = timePart.contains('Z') || timePart.contains('+') || timePart.contains('-');
+    if (!hasTz) dateStr = '${dateStr}Z'; // stamp as UTC — Supabase stores UTC
+    try {
+      return DateTime.parse(dateStr).toUtc();
+    } catch (_) {
+      return DateTime.now().toUtc();
+    }
+  }
+}
+

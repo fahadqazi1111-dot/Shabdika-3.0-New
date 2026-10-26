@@ -1,0 +1,887 @@
+// ignore_for_file: deprecated_member_use, unused_element, use_super_parameters, await_only_futures
+
+import 'dart:async';
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:speech_to_text/speech_to_text.dart';
+import 'finalize_post_screen.dart';
+import '../../services/auth_service.dart';
+import '../../services/supabase_service.dart';
+import '../../models/post_model.dart';
+import '../../models/user_model.dart';
+import '../../widgets/badge_icon.dart';
+import '../../utils/constants.dart';
+import '../../utils/app_theme.dart';
+import '../../utils/image_util.dart';
+import '../../utils/transliteration_util.dart';
+
+class PoetryEditorScreen extends StatefulWidget {
+  final PostModel? draft;
+  final String? initialCategory;
+
+  const PoetryEditorScreen({
+    Key? key,
+    this.draft,
+    this.initialCategory,
+  }) : super(key: key);
+
+  @override
+  State<PoetryEditorScreen> createState() => _PoetryEditorScreenState();
+}
+
+class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
+  final TextEditingController _titleController = TextEditingController();
+  final TextEditingController _contentController = TextEditingController();
+  final SupabaseService _supabaseService = SupabaseService.instance;
+  final AuthService _auth = AuthService.instance;
+  final SpeechToText _speechToText = SpeechToText();
+
+  bool _isSaving = false;
+  bool _isListening = false;
+  bool _isHindiMode = false;
+  String _selectedFont = 'DM Sans';
+  late String _selectedCategory;
+  bool _isPublic = true;
+  Timer? _debounceTimer;
+  String? _postId;
+  String _authorName = "Writer";
+  String? _authorImage;
+  String? _authorUsername;
+  bool _isVerified = false;
+  bool _isAdmin = false;
+  String _backgroundColor = '#000000';
+  double _fontSize = 18.0;
+  File? _customBgImageFile;
+
+  // Text is always white — no per-user color selection
+
+  static const List<Color> _bgColors = [
+    Color(0xFF000000), // Black (default)
+    AppConstants.inkColor, // Deep Purple
+    Color(0xFF4A145C), // Rich Plum
+    Color(0xFF1A1A2E), // Midnight Navy
+    Color(0xFF2E4057), // Slate Blue
+    Color(0xFF1B4332), // Forest Green
+    Color(0xFF7B2D00), // Burnt Sienna
+    Color(0xFF0D1B2A), // Obsidian
+    Color(0xFF6D1B7B), // Violet
+    Color(0xFF880E4F), // Crimson Rose
+    Color(0xFF1C1C1E), // Charcoal
+    Color(0xFF2C2C2E), // Dark grey
+    Color(0xFF3A3A3C), // Medium grey
+    Color(0xFF1D3461), // Royal blue
+    Color(0xFF800000), // Maroon
+    Color(0xFF004D40), // Dark teal
+    Color(0xFF33691E), // Olive green
+    Color(0xFFB71C1C), // Deep red
+    Color(0xFF01579B), // Ocean blue
+    Color(0xFF4A4A4A), // Graphite
+  ];
+
+  final List<String> _fonts = ['DM Sans', 'Playfair Display', 'Roboto', 'Lora', 'Oswald'];
+  final List<String> _categories = AppConstants.categories.where((c) => c != 'Audio').toList();
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedCategory = widget.initialCategory ?? 'Poetry';
+    if (widget.draft != null) {
+      _postId = widget.draft!.id;
+      _titleController.text = widget.draft!.title ?? '';
+      _contentController.text = widget.draft!.content ?? '';
+      _selectedCategory = widget.draft!.category;
+      _selectedFont = widget.draft!.fontStyle ?? 'DM Sans';
+      _isPublic = widget.draft!.isPublic;
+    }
+    _initSpeech();
+    _loadAuthorInfo();
+  }
+
+  Future<void> _loadAuthorInfo() async {
+    final uid = _auth.currentUid;
+    if (uid == null) return;
+    try {
+      final profile = await _supabaseService.getUserProfile(uid);
+      if (profile != null && mounted) {
+        setState(() {
+          _authorName = profile.name.isNotEmpty ? profile.name : "Writer";
+          _authorImage = profile.profileImageUrl;
+          _authorUsername = profile.username.isNotEmpty ? profile.username : null;
+          _isVerified = profile.isVerified;
+          _isAdmin = profile.role == 'admin';
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _pickBackgroundImage() async {
+    final picked = await ImagePicker().pickImage(
+      source: ImageSource.gallery,
+      maxWidth: 1080,
+      maxHeight: 1080,
+      imageQuality: 90,
+    );
+    if (picked != null && mounted) {
+      setState(() => _customBgImageFile = File(picked.path));
+    }
+  }
+
+  void _initSpeech() async {
+    await _speechToText.initialize();
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _debounceTimer?.cancel();
+    _titleController.dispose();
+    _contentController.dispose();
+    super.dispose();
+  }
+
+  void _onContentChanged(String val) {
+    if (_isHindiMode) {
+      _transliterateActiveWord(_contentController);
+    }
+    setState(() {}); // refresh tag counts in bottom bar
+
+    // Removed auto-draft saving timer to prevent spam and ensure 
+    // only user-submitted drafts are saved.
+  }
+
+  void _transliterateActiveWord(TextEditingController controller) {
+    final text = controller.text;
+    final selection = controller.selection;
+    
+    if (selection.baseOffset <= 0) return;
+
+    // Find the word bounds around the cursor
+    int start = selection.baseOffset - 1;
+    while (start > 0 && !RegExp(r'\s').hasMatch(text[start - 1])) {
+      start--;
+    }
+    
+    int end = selection.baseOffset;
+    while (end < text.length && !RegExp(r'\s').hasMatch(text[end])) {
+      end++;
+    }
+
+    final word = text.substring(start, end);
+    
+    // Only transliterate if it contains English characters
+    if (RegExp(r'[a-zA-Z]').hasMatch(word)) {
+      final converted = TransliterationUtil.englishToHindi(word);
+      if (converted != word) {
+        final newText = text.replaceRange(start, end, converted);
+        final newOffset = start + converted.length;
+        
+        controller.value = TextEditingValue(
+          text: newText,
+          selection: TextSelection.collapsed(offset: newOffset),
+        );
+      }
+    }
+  }
+
+  Widget _buildOptionItem({required IconData icon, required String title, required String subtitle, required VoidCallback onTap}) {
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(color: AppConstants.goldColor.withOpacity(0.1), shape: BoxShape.circle),
+        child: Icon(icon, color: AppConstants.goldColor, size: 20),
+      ),
+      title: Text(title, style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 15)),
+      subtitle: Text(subtitle, style: GoogleFonts.dmSans(fontSize: 12, color: AppConstants.mutedColor)),
+      onTap: onTap,
+    );
+  }
+
+  Future<void> _goToFinalize() async {
+    final content = _contentController.text.trim();
+    if (content.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("A soul-stirring piece requires words.")),
+      );
+      return;
+    }
+
+    // Upload custom background image if the user picked one
+    String? bgImageUrl;
+    if (_customBgImageFile != null) {
+      setState(() => _isSaving = true);
+      try {
+        final uid = _auth.currentUid!;
+        bgImageUrl = await _supabaseService.uploadMedia(
+          file: _customBgImageFile!,
+          path: '$uid/post_bg/${DateTime.now().millisecondsSinceEpoch}',
+          bucket: 'post_media',
+        );
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text("Failed to upload background: $e")),
+          );
+          setState(() => _isSaving = false);
+        }
+        return;
+      }
+      if (mounted) setState(() => _isSaving = false);
+    }
+
+    final post = PostModel(
+      id: _postId ?? '',
+      authorUid: _auth.currentUid!,
+      authorName: _authorName,
+      authorUsername: _authorUsername,
+      authorImage: _authorImage,
+      type: 'poetry',
+      title: _titleController.text.trim(),
+      content: content,
+      category: _selectedCategory,
+      fontStyle: _selectedFont,
+      backgroundColor: _backgroundColor,
+      textColor: _textColorHex(),
+      coverImageUrl: bgImageUrl,
+      createdAt: DateTime.now(),
+      authorIsVerified: _isVerified,
+      authorIsAdmin: _isAdmin,
+    );
+
+    if (!mounted) return;
+    final finalizedPost = await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => FinalizePostScreen(
+          post: post,
+          authorName: _authorName,
+          authorImage: _authorImage,
+          authorUsername: _authorUsername,
+        ),
+      ),
+    );
+
+    if (finalizedPost != null && mounted) {
+      _showPreview(finalizedPost);
+    }
+  }
+
+  void _showPreview(PostModel finalPost) {
+    final bgColor = Color(int.parse(finalPost.backgroundColor?.replaceAll('#', '0xFF') ?? '0xFF000000'));
+    final textColor = Color(int.parse(finalPost.textColor?.replaceAll('#', '0xFF') ?? '0xFFFFFFFF'));
+    final hasBgImage = finalPost.coverImageUrl != null && finalPost.coverImageUrl!.isNotEmpty;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => DraggableScrollableSheet(
+        initialChildSize: 0.92,
+        minChildSize: 0.5,
+        maxChildSize: 0.95,
+        builder: (_, scrollCtrl) => Container(
+          decoration: BoxDecoration(
+            color: AppColors.of(ctx).surface,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          ),
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text("Final Preview", style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 16, color: AppColors.of(ctx).text)),
+                    TextButton(
+                      onPressed: () async {
+                        if (finalPost.challengeId != null && finalPost.status != 'draft') {
+                          final confirm = await showDialog<bool>(
+                            context: ctx,
+                            builder: (dctx) => AlertDialog(
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                              title: Row(
+                                children: [
+                                  const Icon(Icons.emoji_events_rounded, color: Colors.blue),
+                                  const SizedBox(width: 12),
+                                  Text("Submit Entry?", style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
+                                ],
+                              ),
+                              content: Text(
+                                "Would you like to officially submit this piece to the active challenge? Your entry will be visible to judges and voters.",
+                                style: GoogleFonts.dmSans(fontSize: 14),
+                              ),
+                              actions: [
+                                TextButton(
+                                  onPressed: () => Navigator.pop(dctx, false),
+                                  child: Text("CANCEL", style: GoogleFonts.dmSans(color: Colors.grey, fontWeight: FontWeight.bold)),
+                                ),
+                                ElevatedButton(
+                                  onPressed: () => Navigator.pop(dctx, true),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: Colors.blue,
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                  ),
+                                  child: Text("SUBMIT ENTRY", style: GoogleFonts.dmSans(color: Colors.white, fontWeight: FontWeight.bold)),
+                                ),
+                              ],
+                            ),
+                          );
+                          if (confirm != true) return;
+                        }
+                        
+                        // Close Bottom Sheet
+                        Navigator.pop(ctx);
+                        // Close Editor and return result
+                        Navigator.pop(context, finalPost);
+                      },
+                      child: Text(
+                        finalPost.status == 'draft' ? "SAVE DRAFT" : "PUBLISH",
+                        style: GoogleFonts.dmSans(
+                            fontWeight: FontWeight.bold,
+                            color: AppConstants.goldColor,
+                            letterSpacing: 1)),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              Expanded(
+                child: SingleChildScrollView(
+                  controller: scrollCtrl,
+                  child: Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Row(
+                          children: [
+                            Stack(
+                              children: [
+                                UserAvatar(name: finalPost.authorName, imageUrl: finalPost.authorImage, radius: 20),
+                                if (finalPost.authorIsVerified)
+                                  const Positioned(
+                                    right: 0,
+                                    bottom: 0,
+                                    child: Icon(Icons.verified, color: Colors.blue, size: 14),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(width: 12),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Text(finalPost.authorName, style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 14)),
+                                    if (finalPost.authorIsVerified) ...[
+                                      const SizedBox(width: 4),
+                                      const Icon(Icons.verified, color: Colors.blue, size: 14),
+                                    ],
+                                  ],
+                                ),
+                                if (finalPost.authorUsername != null)
+                                  Text(finalPost.authorUsername!.startsWith('@') ? finalPost.authorUsername! : "@${finalPost.authorUsername}", style: GoogleFonts.dmSans(fontSize: 11, color: AppConstants.goldColor, fontWeight: FontWeight.w600)),
+                                Text("Just now • ${finalPost.category}", style: GoogleFonts.dmSans(fontSize: 10, color: AppColors.of(ctx).muted)),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      AspectRatio(
+                        aspectRatio: 1.0,
+                        child: Container(
+                          width: double.infinity,
+                          decoration: hasBgImage
+                              ? BoxDecoration(
+                                  image: DecorationImage(
+                                    image: NetworkImage(finalPost.coverImageUrl!),
+                                    fit: BoxFit.cover,
+                                  ),
+                                )
+                              : BoxDecoration(color: bgColor),
+                          child: Container(
+                          decoration: hasBgImage
+                              ? BoxDecoration(color: Colors.black.withOpacity(0.35))
+                              : null,
+                          padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 60),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              if (finalPost.title != null && finalPost.title!.isNotEmpty) ...[
+                                Text(
+                                  finalPost.title!.toUpperCase(),
+                                  textAlign: TextAlign.center,
+                                  style: _getPostStyle(finalPost.fontStyle, true, textColor).copyWith(
+                                    fontSize: 22,
+                                    fontWeight: FontWeight.bold,
+                                    letterSpacing: 2,
+                                  ),
+                                ),
+                                const SizedBox(height: 24),
+                              ],
+                              Expanded(
+                                child: Center(
+                                  child: Text(
+                                    finalPost.content ?? "",
+                                    textAlign: TextAlign.center,
+                                    style: _getPostStyle(finalPost.fontStyle, false, textColor).copyWith(fontSize: 16, height: 1.8),
+                                  ),
+                                ),
+                              ),
+                              if (finalPost.authorUsername != null)
+                                Align(
+                                  alignment: Alignment.bottomRight,
+                                  child: Text(
+                                    "— ${finalPost.authorUsername!.startsWith('@') ? finalPost.authorUsername : '@${finalPost.authorUsername}'}",
+                                    style: GoogleFonts.dmSans(fontSize: 11, color: textColor.withOpacity(0.6), fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                            ],
+                          ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 24),
+                      if (finalPost.caption != null && finalPost.caption!.isNotEmpty) ...[
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: Text(finalPost.caption!, style: GoogleFonts.dmSans(fontSize: 14, color: AppColors.of(ctx).text)),
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                      ],
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: Text(
+                          "This is how your post will appear in the feed.",
+                          style: GoogleFonts.dmSans(fontSize: 13, color: AppColors.of(ctx).muted),
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                      const SizedBox(height: 32),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _startListening() async {
+    bool available = await _speechToText.initialize();
+    if (available) {
+      setState(() => _isListening = true);
+      _speechToText.listen(onResult: (result) {
+        setState(() {
+          if (result.finalResult) {
+            _contentController.text += " ${result.recognizedWords}";
+            _isListening = false;
+          }
+        });
+      });
+    }
+  }
+
+  Future<void> _stopListening() async {
+    await _speechToText.stop();
+    setState(() => _isListening = false);
+  }
+
+  Future<void> _applyTransliteration() async {
+    final text = _contentController.text;
+    if (text.isEmpty) return;
+
+    setState(() => _isSaving = true); // Using as processing indicator
+    try {
+      final converted = await TransliterationUtil.englishToHindi(text);
+      setState(() {
+        _contentController.text = converted;
+      });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("Conversion Error: $e")));
+      }
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
+  }
+
+  Future<void> _finalPublish(String status, bool isPublic) async {
+    Navigator.pop(context); // Close sheet
+
+    final uid = _auth.currentUid!;
+    final content = _contentController.text.trim();
+    final post = PostModel(
+      id: _postId ?? '',
+      authorUid: uid,
+      authorName: _authorName,
+      authorUsername: _authorUsername,
+      authorImage: _authorImage,
+      type: 'poetry',
+      title: _titleController.text.trim(),
+      content: content,
+      category: _selectedCategory,
+      fontStyle: _selectedFont,
+      status: status,
+      isPublic: isPublic,
+      createdAt: DateTime.now(),
+      backgroundColor: _backgroundColor,
+      textColor: _textColorHex(),
+      authorIsVerified: _isVerified,
+      authorIsAdmin: _isAdmin,
+      tags: _extractHashtags(_titleController.text),
+      mentions: _extractMentions(_titleController.text),
+    );
+
+    Navigator.pop(context, post); 
+  }
+
+  // Text is always white — user only picks background color.
+  String? _textColorHex() => '#FFFFFF';
+
+  Color _computeTextColor() => Colors.white;
+
+  TextStyle _getEditorStyle() {
+    final textColor = _computeTextColor();
+    switch (_selectedFont) {
+      case 'Playfair Display': return GoogleFonts.playfairDisplay(fontSize: _fontSize, color: textColor, height: 1.8);
+      case 'Roboto': return GoogleFonts.roboto(fontSize: _fontSize, color: textColor, height: 1.6);
+      case 'Lora': return GoogleFonts.lora(fontSize: _fontSize, color: textColor, height: 1.8);
+      case 'Oswald': return GoogleFonts.oswald(fontSize: _fontSize, color: textColor, height: 1.5);
+      default: return GoogleFonts.dmSans(fontSize: _fontSize, color: textColor, height: 1.8);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final col = AppColors.of(context);
+    return Scaffold(
+      backgroundColor: col.bg,
+      appBar: AppBar(
+        backgroundColor: col.surface,
+        elevation: 0,
+        leading: IconButton(
+          icon: Icon(Icons.close, color: col.ink),
+          onPressed: () => Navigator.pop(context),
+        ),
+        title: Text(
+          "Draft Mode",
+          style: GoogleFonts.dmSans(fontSize: 12, color: col.muted, fontWeight: FontWeight.bold)
+        ),
+        actions: [
+          TextButton(
+            onPressed: _isSaving ? null : _goToFinalize,
+            child: Text(
+              "NEXT",
+              style: GoogleFonts.dmSans(
+                fontWeight: FontWeight.bold,
+                color: AppConstants.goldColor,
+                letterSpacing: 1.5,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+        ],
+      ),
+      body: Column(
+        children: [
+          // Toolbar
+          Column(
+            children: [
+              Container(
+                height: 50,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                decoration: BoxDecoration(
+                  border: Border(bottom: BorderSide(color: col.border)),
+                ),
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  children: [
+                    _buildToolbarDropdown(_categories, _selectedCategory, (val) => setState(() => _selectedCategory = val!)),
+                    const SizedBox(width: 12),
+                    _buildToolbarDropdown(_fonts, _selectedFont, (val) => setState(() => _selectedFont = val!)),
+                    const SizedBox(width: 16),
+                    _buildFontSizePicker(),
+                  ],
+                ),
+              ),
+              Container(
+                height: 44,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                decoration: BoxDecoration(
+                  border: Border(bottom: BorderSide(color: col.border)),
+                ),
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: _bgColors.length + 1,
+                  separatorBuilder: (_, __) => const SizedBox(width: 8),
+                  itemBuilder: (context, index) {
+                    // index 0 = gallery photo picker
+                    if (index == 0) {
+                      final hasImage = _customBgImageFile != null;
+                      return GestureDetector(
+                        onTap: _pickBackgroundImage,
+                        child: hasImage
+                            ? Container(
+                                width: 28,
+                                height: 28,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  border: Border.all(color: AppConstants.goldColor, width: 2.5),
+                                  image: DecorationImage(
+                                    image: FileImage(_customBgImageFile!),
+                                    fit: BoxFit.cover,
+                                  ),
+                                  boxShadow: [BoxShadow(color: AppConstants.goldColor.withValues(alpha: 0.4), blurRadius: 6)],
+                                ),
+                              )
+                            : Container(
+                                width: 28,
+                                height: 28,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  border: Border.all(color: col.border, width: 1.5),
+                                  color: col.card,
+                                ),
+                                child: Icon(Icons.add_photo_alternate_outlined, size: 16, color: col.muted),
+                              ),
+                      );
+                    }
+                    final color = _bgColors[index - 1];
+                    final hexStr = '#${color.value.toRadixString(16).substring(2).toUpperCase()}';
+                    final isSelected = _customBgImageFile == null && _backgroundColor == hexStr;
+                    return GestureDetector(
+                      onTap: () => setState(() {
+                        _backgroundColor = hexStr;
+                        _customBgImageFile = null;
+                      }),
+                      child: Container(
+                        width: 28,
+                        height: 28,
+                        decoration: BoxDecoration(
+                          color: color,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: isSelected ? AppConstants.goldColor : col.border,
+                            width: isSelected ? 2.5 : 1,
+                          ),
+                          boxShadow: isSelected ? [BoxShadow(color: AppConstants.goldColor.withValues(alpha: 0.4), blurRadius: 6)] : null,
+                        ),
+                        child: isSelected ? const Icon(Icons.check, size: 14, color: Colors.white) : null,
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+          Expanded(
+            child: Container(
+              decoration: _customBgImageFile != null
+                  ? BoxDecoration(
+                      image: DecorationImage(
+                        image: FileImage(_customBgImageFile!),
+                        fit: BoxFit.cover,
+                      ),
+                    )
+                  : BoxDecoration(
+                      color: Color(int.parse(_backgroundColor.replaceAll('#', '0xFF'))),
+                    ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 24),
+                child: ListView(
+                  children: [
+                    SizedBox(height: 20),
+                    TextField(
+                      controller: _titleController,
+                      style: GoogleFonts.playfairDisplay(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        color: _computeTextColor(),
+                      ),
+                      onChanged: (val) => setState(() {}),
+                      decoration: InputDecoration(
+                        hintText: "Piece Title (Optional)",
+                        hintStyle: TextStyle(color: Colors.white.withOpacity(0.35), fontSize: 14),
+                        border: InputBorder.none,
+                        fillColor: Colors.transparent,
+                        filled: true,
+                      ),
+                    ),
+                    Divider(color: Colors.white.withOpacity(0.15)),
+                    TextField(
+                      controller: _contentController,
+                      maxLines: null,
+                      onChanged: _onContentChanged,
+                      keyboardType: TextInputType.multiline,
+                      style: _getEditorStyle(),
+                      decoration: InputDecoration(
+                        hintText: "Let the words flow like ink on paper...",
+                        hintStyle: TextStyle(color: Colors.white.withOpacity(0.4)),
+                        border: InputBorder.none,
+                        filled: true,
+                        fillColor: Colors.transparent,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+      bottomNavigationBar: Container(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
+        decoration: BoxDecoration(
+          color: col.surface,
+          border: Border(top: BorderSide(color: col.border)),
+          boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 10, offset: const Offset(0, -2))],
+        ),
+        child: Row(
+          children: [
+            _buildToolIcon(
+              icon: _isListening ? Icons.mic : Icons.mic_none,
+              label: "Dictate",
+              color: _isListening ? Colors.red : col.ink,
+              onTap: _isListening ? _stopListening : _startListening,
+            ),
+            const SizedBox(width: 20),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text("EN", style: GoogleFonts.dmSans(fontSize: 12, fontWeight: _isHindiMode ? FontWeight.normal : FontWeight.bold, color: _isHindiMode ? col.muted : col.ink)),
+                Switch(
+                  value: _isHindiMode,
+                  onChanged: (val) {
+                    setState(() {
+                      _isHindiMode = val;
+                      // Removed _applyTransliteration() to prevent converting existing text
+                    });
+                  },
+                  activeColor: AppConstants.goldColor,
+                ),
+                Text("HI", style: GoogleFonts.dmSans(fontSize: 12, fontWeight: _isHindiMode ? FontWeight.bold : FontWeight.normal, color: _isHindiMode ? col.ink : col.muted)),
+              ],
+            ),
+            const Spacer(),
+            Text(
+              "AUTOSAVED",
+              style: GoogleFonts.dmSans(fontSize: 10, color: Colors.green.withOpacity(0.5), fontWeight: FontWeight.bold),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+
+  Widget _buildToolIcon({required IconData icon, required String label, required Color color, required VoidCallback onTap}) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, color: color, size: 24),
+          const SizedBox(height: 2),
+          Text(label, style: GoogleFonts.dmSans(fontSize: 9, color: color, fontWeight: FontWeight.w600)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFontSizePicker() {
+    const sizes = <double>[14, 18, 22, 26];
+    const labels = <String>['S', 'M', 'L', 'XL'];
+    final col = AppColors.of(context);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: List.generate(sizes.length, (i) {
+        final selected = _fontSize == sizes[i];
+        return GestureDetector(
+          onTap: () => setState(() => _fontSize = sizes[i]),
+          child: Container(
+            margin: const EdgeInsets.only(right: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: selected ? AppConstants.goldColor.withValues(alpha: 0.12) : Colors.transparent,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: selected ? AppConstants.goldColor : col.border,
+                width: selected ? 1.5 : 1,
+              ),
+            ),
+            child: Text(
+              labels[i],
+              style: GoogleFonts.dmSans(
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+                color: selected ? AppConstants.goldColor : col.muted,
+              ),
+            ),
+          ),
+        );
+      }),
+    );
+  }
+
+  Widget _buildToolbarDropdown(List<String> items, String current, ValueChanged<String?> onChanged) {
+    final col = AppColors.of(context);
+    return DropdownButton<String>(
+      value: current,
+      underline: const SizedBox(),
+      icon: Icon(Icons.arrow_drop_down, size: 16, color: col.ink),
+      style: GoogleFonts.dmSans(fontSize: 12, color: col.ink, fontWeight: FontWeight.bold),
+      dropdownColor: col.surface,
+      items: items.map((e) => DropdownMenuItem(value: e, child: Text(e, style: GoogleFonts.dmSans(color: col.text)))).toList(),
+      onChanged: onChanged,
+    );
+  }
+
+  Widget _buildVisibilityToggle() {
+    return Row(
+      children: [
+        Icon(_isPublic ? Icons.public : Icons.lock_outline, size: 14, color: AppConstants.mutedColor),
+        const SizedBox(width: 4),
+        Switch(
+          value: _isPublic,
+          onChanged: (val) => setState(() => _isPublic = val),
+          activeColor: AppConstants.goldColor,
+        ),
+      ],
+    );
+  }
+
+  TextStyle _getPostStyle(String? font, bool isDetail, Color color) {
+    final double baseSize = isDetail ? 18 : 16;
+    const double height = 1.8;
+    switch (font) {
+      case 'Playfair Display':
+        return GoogleFonts.playfairDisplay(
+            fontSize: baseSize + 2,
+            color: color,
+            height: height,
+            fontWeight: FontWeight.w500);
+      case 'Roboto':
+        return GoogleFonts.roboto(fontSize: baseSize, color: color, height: height);
+      case 'Lora':
+        return GoogleFonts.lora(
+            fontSize: baseSize + 1, color: color, height: height);
+      case 'Oswald':
+        return GoogleFonts.oswald(fontSize: baseSize, color: color, height: height);
+      default:
+        return GoogleFonts.dmSans(fontSize: baseSize, color: color, height: height);
+    }
+  }
+
+  List<String> _extractHashtags(String text) =>
+      RegExp(r'#(\w+)').allMatches(text).map((m) => m.group(1)!.toLowerCase()).toSet().toList();
+
+  List<String> _extractMentions(String text) =>
+      RegExp(r'@(\w+)').allMatches(text).map((m) => m.group(1)!.toLowerCase()).toSet().toList();
+}

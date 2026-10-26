@@ -1,0 +1,736 @@
+// ignore_for_file: deprecated_member_use
+
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import '../../services/chat_service.dart';
+import '../../services/voice_call_service.dart';
+import '../../utils/app_theme.dart';
+import '../../utils/constants.dart';
+import '../../widgets/chat_bubble.dart';
+import '../../widgets/report_sheet.dart';
+import '../call/voice_call_screen.dart';
+
+/// ─────────────────────────────────────────────────────────────────────────
+/// SHABDIKA 2.0 — 1:1 direct message chat (Phase 2).
+///   • Pending: waiting state / accept-decline bar for the receiver
+///   • Active: realtime text chat + read receipts
+///   • Safety: block & report from the app bar
+/// ─────────────────────────────────────────────────────────────────────────
+
+class DmChatScreen extends StatefulWidget {
+  final DmConversation conversation;
+  final String peerName;
+  final String? peerPhoto;
+
+  const DmChatScreen({
+    super.key,
+    required this.conversation,
+    required this.peerName,
+    this.peerPhoto,
+  });
+
+  @override
+  State<DmChatScreen> createState() => _DmChatScreenState();
+}
+
+class _DmChatScreenState extends State<DmChatScreen> {
+  final ChatService _chat = ChatService.instance;
+  final ScrollController _scroll = ScrollController();
+  final TextEditingController _input = TextEditingController();
+
+  late DmConversation _conv;
+  List<DmMessage> _messages = []; // oldest → newest
+  final Set<String> _ids = {};
+  bool _loading = true;
+  bool _loadingOlder = false;
+  bool _hasMore = true;
+  bool _sending = false;
+  bool _iBlockedThem = false;
+  bool _theyBlockedMe = false;
+  StreamSubscription<DmMessage>? _sub;
+
+  String? get _peerName => _conv.otherName ?? widget.peerName;
+  bool get _isActive => _conv.isActive;
+  bool get _incomingPending => _conv.incomingPending;
+  bool get _outgoingPending => _conv.isPending && !_conv.incomingPending;
+  bool get _canSend => _isActive && !_sending && !_iBlockedThem && !_theyBlockedMe;
+
+  @override
+  void initState() {
+    super.initState();
+    _conv = widget.conversation;
+    _scroll.addListener(_onScroll);
+    _bootstrap();
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    _scroll.dispose();
+    _input.dispose();
+    super.dispose();
+  }
+
+  Future<void> _bootstrap() async {
+    final newest = await _chat.getDmMessages(_conv.id, limit: 50);
+    if (!mounted) return;
+    setState(() {
+      _messages = newest.reversed.toList();
+      _ids.addAll(_messages.map((m) => m.id));
+      _loading = false;
+      _hasMore = newest.length >= 50;
+    });
+    _jumpToBottom();
+    if (_conv.isActive) _chat.markDmRead(_conv.id);
+
+    final state = await _chat.getBlockState(_conv.otherUid);
+    if (mounted) {
+      setState(() {
+        _iBlockedThem = state.iBlockedThem;
+        _theyBlockedMe = state.theyBlockedMe;
+      });
+    }
+
+    _sub = _chat.watchDmMessages(_conv.id).listen(_onIncoming);
+  }
+
+  void _onIncoming(DmMessage msg) {
+    if (!mounted || _ids.contains(msg.id)) return;
+    setState(() {
+      _messages.add(msg);
+      _ids.add(msg.id);
+    });
+    _chat.markDmRead(_conv.id);
+    _scrollToBottom();
+  }
+
+  void _onScroll() {
+    if (_scroll.hasClients && _scroll.position.pixels <= 400) {
+      _loadOlder();
+    }
+  }
+
+  Future<void> _loadOlder() async {
+    if (_loadingOlder || !_hasMore || _messages.isEmpty) return;
+    setState(() => _loadingOlder = true);
+    final before =
+        _messages.first.createdAt.subtract(const Duration(milliseconds: 1));
+    final older = await _chat.getDmMessages(_conv.id, limit: 50, before: before);
+    if (!mounted) return;
+    setState(() {
+      final fresh =
+          older.reversed.where((m) => !_ids.contains(m.id)).toList();
+      _ids.addAll(fresh.map((m) => m.id));
+      _messages.insertAll(0, fresh);
+      _hasMore = older.length >= 50;
+      _loadingOlder = false;
+    });
+  }
+
+  void _jumpToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.maxScrollExtent);
+    });
+  }
+
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scroll.hasClients) return;
+      _scroll.animateTo(_scroll.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOut);
+    });
+  }
+
+  Future<void> _send() async {
+    final text = _input.text.trim();
+    if (text.isEmpty || !_canSend) return;
+    setState(() => _sending = true);
+    try {
+      final id = await _chat.sendDm(_conv.id, text);
+      _input.clear();
+      if (!mounted) return;
+      if (!_ids.contains(id)) {
+        setState(() {
+          _messages.add(DmMessage(
+            id: id,
+            conversationId: _conv.id,
+            senderUid: _chat.currentUid ?? '',
+            content: text,
+            createdAt: DateTime.now().toUtc(),
+            isRead: false,
+            isDeleted: false,
+          ));
+          _ids.add(id);
+        });
+        _scrollToBottom();
+      }
+    } on ChatException catch (e) {
+      if (mounted) {
+        _input.text = text;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+              content: Text(e.message, style: GoogleFonts.dmSans()),
+              backgroundColor: Colors.redAccent),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _accept() async {
+    try {
+      await _chat.acceptDm(_conv.id);
+      if (!mounted) return;
+      setState(() {
+        _conv = DmConversation(
+          id: _conv.id,
+          status: 'active',
+          requestedBy: _conv.requestedBy,
+          createdAt: _conv.createdAt,
+          lastMessageAt: _conv.lastMessageAt,
+          lastMessagePreview: _conv.lastMessagePreview,
+          lastSenderUid: _conv.lastSenderUid,
+          otherUid: _conv.otherUid,
+          otherName: _conv.otherName,
+          otherUsername: _conv.otherUsername,
+          otherPhoto: _conv.otherPhoto,
+          unreadCount: _conv.unreadCount,
+        );
+      });
+      _chat.markDmRead(_conv.id);
+    } on ChatException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+              content: Text(e.message, style: GoogleFonts.dmSans()),
+              backgroundColor: Colors.redAccent),
+        );
+      }
+    }
+  }
+
+  Future<void> _decline() async {
+    try {
+      await _chat.declineDm(_conv.id);
+      if (mounted) Navigator.pop(context);
+    } on ChatException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+              content: Text(e.message, style: GoogleFonts.dmSans()),
+              backgroundColor: Colors.redAccent),
+        );
+      }
+    }
+  }
+
+  Future<void> _toggleBlock() async {
+    if (_iBlockedThem) {
+      try {
+        await _chat.unblockUser(_conv.otherUid);
+        if (mounted) setState(() => _iBlockedThem = false);
+      } on ChatException catch (e) {
+        if (mounted) _toast(e.message, error: true);
+      }
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.of(ctx).surface,
+        title: Text('Block ${_peerName}?',
+            style: GoogleFonts.playfairDisplay(
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+                color: AppColors.of(ctx).text)),
+        content: Text(
+            'They will not be able to message you. You can unblock anytime from Messages → Blocked users.',
+            style: GoogleFonts.dmSans(
+                fontSize: 13.5, color: AppColors.of(ctx).subtext)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text('Cancel', style: GoogleFonts.dmSans())),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text('Block',
+                  style: GoogleFonts.dmSans(color: Colors.redAccent))),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    try {
+      await _chat.blockUser(_conv.otherUid);
+      if (mounted) {
+        setState(() => _iBlockedThem = true);
+        _toast('${_peerName} blocked');
+      }
+    } on ChatException catch (e) {
+      if (mounted) _toast(e.message, error: true);
+    }
+  }
+
+  void _toast(String msg, {bool error = false}) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg, style: GoogleFonts.dmSans()),
+        backgroundColor: error ? Colors.redAccent : AppConstants.inkColor,
+      ),
+    );
+  }
+
+  /// PRD §10 — start a 1:1 voice call from the chat app bar.
+  /// Server-side guards (mutual follow, blocks, busy, kill-switch) live in
+  /// start_voice_call; this only pre-checks the cheap ones for snappy UX.
+  Future<void> _startVoiceCall() async {
+    if (_iBlockedThem || _theyBlockedMe) {
+      _toast('Call not available');
+      return;
+    }
+    final uid = _chat.currentUid;
+    if (uid == null) return;
+
+    // Small loading dialog while the RPCs run.
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const Center(
+        child: CircularProgressIndicator(color: AppConstants.goldColor),
+      ),
+    );
+    try {
+      final limits = await VoiceCallService.instance.getLimits();
+      if (limits == null || limits['enabled'] != true) {
+        if (mounted) {
+          Navigator.pop(context);
+          _toast('Calls are temporarily off');
+        }
+        return;
+      }
+      final call = await VoiceCallService.instance.startCall(_conv.otherUid);
+      if (!mounted) return;
+      Navigator.pop(context);
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => VoiceCallScreen(call: call, myUid: uid, isCaller: true),
+        ),
+      );
+    } on VoiceCallException catch (e) {
+      if (mounted) {
+        Navigator.pop(context);
+        _toast(e.message, error: true);
+      }
+    } catch (e) {
+      debugPrint('startVoiceCall: $e');
+      if (mounted) {
+        Navigator.pop(context);
+        _toast('Call shuru nahi ho saka, thodi der baad try karein', error: true);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final col = AppColors.of(context);
+    return Scaffold(
+      backgroundColor: col.bg,
+      appBar: AppBar(
+        backgroundColor: col.surface,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        leading: IconButton(
+          icon: Icon(Icons.arrow_back_rounded, color: col.text),
+          onPressed: () => Navigator.pop(context),
+        ),
+        titleSpacing: 0,
+        title: Row(
+          children: [
+            _avatarCircle(),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(_peerName!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.dmSans(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w800,
+                          color: col.text)),
+                  Text(
+                    _outgoingPending
+                        ? 'Request pending'
+                        : _incomingPending
+                            ? 'Wants to chat with you'
+                            : (_theyBlockedMe
+                                ? 'Unavailable'
+                                : 'Active chat'),
+                    style: GoogleFonts.dmSans(
+                        fontSize: 11.5, color: col.subtext),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          IconButton(
+            icon: Icon(Icons.call_rounded, color: col.subtext),
+            tooltip: 'Voice call',
+            onPressed: _startVoiceCall,
+          ),
+          PopupMenuButton<String>(
+            icon: Icon(Icons.more_vert_rounded, color: col.text),
+            color: col.surface,
+            onSelected: (v) {
+              switch (v) {
+                case 'block':
+                  _toggleBlock();
+                  break;
+                case 'unblock':
+                  _toggleBlock();
+                  break;
+                case 'report':
+                  showReportSheet(context,
+                      targetType: 'user',
+                      targetId: _conv.otherUid,
+                      targetLabel: _peerName);
+                  break;
+              }
+            },
+            itemBuilder: (_) => [
+              PopupMenuItem(
+                value: _iBlockedThem ? 'unblock' : 'block',
+                child: Row(children: [
+                  Icon(
+                      _iBlockedThem
+                          ? Icons.lock_open_rounded
+                          : Icons.block_rounded,
+                      size: 18,
+                      color: col.subtext),
+                  const SizedBox(width: 10),
+                  Text(_iBlockedThem ? 'Unblock' : 'Block user',
+                      style: GoogleFonts.dmSans(fontSize: 14)),
+                ]),
+              ),
+              PopupMenuItem(
+                value: 'report',
+                child: Row(children: [
+                  const Icon(Icons.flag_rounded,
+                      size: 18, color: Colors.redAccent),
+                  const SizedBox(width: 10),
+                  Text('Report user',
+                      style: GoogleFonts.dmSans(fontSize: 14)),
+                ]),
+              ),
+            ],
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Expanded(child: _messageList(col)),
+          _buildFooter(col),
+        ],
+      ),
+    );
+  }
+
+  Widget _avatarCircle() {
+    return CircleAvatar(
+      radius: 18,
+      backgroundColor: AppConstants.inkColor.withValues(alpha: 0.12),
+      backgroundImage: (_conv.otherPhoto ?? widget.peerPhoto) != null &&
+              (_conv.otherPhoto ?? widget.peerPhoto)!.isNotEmpty
+          ? NetworkImage(_conv.otherPhoto ?? widget.peerPhoto!)
+          : null,
+      child: (_conv.otherPhoto ?? widget.peerPhoto) == null ||
+              (_conv.otherPhoto ?? widget.peerPhoto)!.isEmpty
+          ? Text(
+              (_peerName ?? 'W').isNotEmpty
+                  ? (_peerName ?? 'W')[0].toUpperCase()
+                  : 'W',
+              style: GoogleFonts.dmSans(
+                  fontSize: 15,
+                  fontWeight: FontWeight.bold,
+                  color: AppConstants.inkColor))
+          : null,
+    );
+  }
+
+  Widget _messageList(AppColors col) {
+    if (_loading) {
+      return ListView.builder(
+        padding: const EdgeInsets.all(16),
+        itemCount: 4,
+        itemBuilder: (context, i) => Align(
+          alignment: i.isEven ? Alignment.centerLeft : Alignment.centerRight,
+          child: Container(
+            margin: const EdgeInsets.only(bottom: 10),
+            width: 160.0 + (i % 3) * 30,
+            height: 40,
+            decoration: BoxDecoration(
+              color: col.shimmer.withValues(alpha: 0.35),
+              borderRadius: BorderRadius.circular(16),
+            ),
+          ),
+        ),
+      );
+    }
+    if (_messages.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 44),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.favorite_border_rounded,
+                  size: 38, color: AppConstants.goldColor),
+              const SizedBox(height: 12),
+              Text(
+                _outgoingPending
+                    ? 'Request bheji gayi hai'
+                    : _incomingPending
+                        ? 'Naya message request'
+                        : 'Shuru karein ✨',
+                style: GoogleFonts.playfairDisplay(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    color: col.text)),
+              const SizedBox(height: 6),
+              Text(
+                _outgoingPending
+                    ? '$_peerName ko aapki baat pasand aayi to wo accept karega.'
+                    : _incomingPending
+                        ? 'Accept karein to chat shuru hogi.'
+                        : 'Words only — text aur emoji, dil ki baat.',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.dmSans(
+                    fontSize: 13, color: col.subtext, height: 1.4),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return ListView.builder(
+      controller: _scroll,
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+      itemCount: _messages.length + (_loadingOlder || _hasMore ? 1 : 0),
+      itemBuilder: (context, i) {
+        if (i == 0 && (_loadingOlder || _hasMore)) {
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            child: Center(
+              child: _loadingOlder
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2))
+                  : TextButton(
+                      onPressed: _loadOlder,
+                      child: Text('Load earlier messages',
+                          style: GoogleFonts.dmSans(
+                              fontSize: 12.5,
+                              color: AppConstants.inkColor)),
+                    ),
+            ),
+          );
+        }
+        final index = i - ((_loadingOlder || _hasMore) ? 1 : 0);
+        final msg = _messages[index];
+        final mine = msg.senderUid == _chat.currentUid;
+        return ChatBubble(
+          content: msg.content,
+          mine: mine,
+          deleted: msg.isDeleted,
+          createdAt: msg.createdAt,
+          read: mine && msg.isRead,
+          onLongPress: null,
+        );
+      },
+    );
+  }
+
+  Widget _buildFooter(AppColors col) {
+    // Incoming pending → Accept / Decline bar
+    if (_incomingPending) {
+      return Container(
+        width: double.infinity,
+        padding: EdgeInsets.fromLTRB(
+            20, 14, 20, 14 + MediaQuery.of(context).padding.bottom),
+        decoration: BoxDecoration(
+          color: col.surface,
+          border: Border(top: BorderSide(color: col.border)),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: OutlinedButton(
+                onPressed: _decline,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: col.subtext,
+                  side: BorderSide(color: col.border),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                  minimumSize: const Size.fromHeight(44),
+                ),
+                child: Text('Decline',
+                    style: GoogleFonts.dmSans(
+                        fontWeight: FontWeight.bold, fontSize: 14)),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              flex: 2,
+              child: ElevatedButton(
+                onPressed: _accept,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppConstants.inkColor,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                  minimumSize: const Size.fromHeight(44),
+                ),
+                child: Text('Accept request',
+                    style: GoogleFonts.dmSans(
+                        fontWeight: FontWeight.bold, fontSize: 14)),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (_outgoingPending) {
+      return Container(
+        width: double.infinity,
+        padding: EdgeInsets.fromLTRB(
+            20, 16, 20, 16 + MediaQuery.of(context).padding.bottom),
+        decoration: BoxDecoration(
+          color: col.surface,
+          border: Border(top: BorderSide(color: col.border)),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.schedule_rounded, size: 18, color: col.subtext),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Waiting for $_peerName to accept your request…',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.dmSans(
+                    fontSize: 13, color: col.subtext),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (_iBlockedThem || _theyBlockedMe) {
+      return Container(
+        width: double.infinity,
+        padding: EdgeInsets.fromLTRB(
+            20, 16, 20, 16 + MediaQuery.of(context).padding.bottom),
+        decoration: BoxDecoration(
+          color: col.surface,
+          border: Border(top: BorderSide(color: col.border)),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.block_rounded, size: 18, color: Colors.redAccent),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                _iBlockedThem
+                    ? 'You blocked ${_peerName}'
+                    : 'You cannot message this user',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.dmSans(
+                    fontSize: 13,
+                    color: _iBlockedThem ? col.subtext : Colors.redAccent),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    // Active composer
+    return Container(
+      padding: EdgeInsets.fromLTRB(
+          12, 10, 12, 10 + MediaQuery.of(context).padding.bottom),
+      decoration: BoxDecoration(
+        color: col.surface,
+        border: Border(top: BorderSide(color: col.border)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: _input,
+              maxLines: 4,
+              minLines: 1,
+              maxLength: 2000,
+              keyboardType: TextInputType.multiline,
+              textInputAction: TextInputAction.newline,
+              style: GoogleFonts.dmSans(fontSize: 14.5, color: col.text),
+              decoration: InputDecoration(
+                hintText: 'Message $_peerName…',
+                hintStyle:
+                    GoogleFonts.dmSans(fontSize: 13.5, color: col.subtext),
+                counterText: '',
+                filled: true,
+                fillColor: col.inputFill,
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 14, vertical: 11),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(22),
+                  borderSide: BorderSide(color: col.border),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(22),
+                  borderSide: BorderSide(color: AppConstants.inkColor),
+                ),
+              ),
+              onSubmitted: (_) => _send(),
+            ),
+          ),
+          const SizedBox(width: 8),
+          GestureDetector(
+            onTap: _canSend ? _send : null,
+            child: Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                color: _canSend
+                    ? AppConstants.inkColor
+                    : AppConstants.inkColor.withValues(alpha: 0.4),
+                shape: BoxShape.circle,
+              ),
+              child: _sending
+                  ? const Padding(
+                      padding: EdgeInsets.all(11),
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: Colors.white))
+                  : const Icon(Icons.send_rounded,
+                      color: Colors.white, size: 19),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

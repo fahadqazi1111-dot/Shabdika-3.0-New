@@ -1,0 +1,291 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../utils/time_util.dart';
+
+/// ─────────────────────────────────────────────────────────────────────────
+/// SHABDIKA 2.0 — 1:1 voice call service (Phase 4, PRD §10).
+///
+///   • Mutual-follow audio calls with a server-enforced duration quota
+///   • Signaling via Supabase Realtime postgres_changes on voice_calls
+///   • Media (audio) via ZEGOCLOUD — handled in the call screen, not here
+///
+/// All authorization lives SERVER-SIDE (see migration
+/// 20261027000003_shabdika_20_phase4_voice_calls.sql). This service is a
+/// thin client over audited RPCs; never writes to voice_calls directly,
+/// so RLS + SECURITY DEFINER rules stay in charge.
+/// ─────────────────────────────────────────────────────────────────────────
+
+/// Clean, user-presentable error for failed RPC calls.
+class VoiceCallException implements Exception {
+  final String message;
+  VoiceCallException(this.message);
+  @override
+  String toString() => message;
+}
+
+class VoiceCallService {
+  VoiceCallService._();
+  static final VoiceCallService instance = VoiceCallService._();
+
+  SupabaseClient get _sb => Supabase.instance.client;
+
+  String? get currentUid => _sb.auth.currentUser?.id;
+
+  /// Call end reasons accepted by end_voice_call (server whitelist).
+  static const String reasonDeclined = 'declined';
+  static const String reasonCancelled = 'cancelled';
+  static const String reasonMissed = 'missed';
+  static const String reasonEnded = 'ended';
+
+  /// Ring timeout: the caller auto-ends with reason 'missed' after this
+  /// many seconds of no answer (client-driven, no pg_cron server-side).
+  static const int ringingTimeoutSeconds = 45;
+
+  static Map<String, dynamic>? _mapOf(dynamic v) =>
+      v is Map<String, dynamic> ? v : (v is Map ? Map<String, dynamic>.from(v) : null);
+
+  /// Wrap RPC calls → surface Postgrest message as VoiceCallException.
+  /// Returns dynamic (void RPCs come back null; json RPCs come back
+  /// Map/List), so callers never need risky casts.
+  Future<dynamic> _rpc(String fn, Map<String, dynamic> params) async {
+    try {
+      return params.isEmpty
+          ? await _sb.rpc(fn)
+          : await _sb.rpc(fn, params: params);
+    } on PostgrestException catch (e) {
+      throw VoiceCallException(_friendly(e.message));
+    } catch (e) {
+      debugPrint('VoiceCallService.$fn: $e');
+      throw VoiceCallException('Something went wrong. Please try again.');
+    }
+  }
+
+  String _friendly(String? raw) {
+    final m = (raw ?? '').trim();
+    if (m.isEmpty) return 'Something went wrong. Please try again.';
+    // Postgres raises as 'Call is no longer available' etc. — strip noise.
+    final clean =
+        m.replaceFirst(RegExp(r'^exception:\s*', caseSensitive: false), '');
+    final lower = clean.toLowerCase();
+    if (lower.contains('permission denied')) {
+      return 'You do not have permission to do that.';
+    }
+    if (lower.contains('not authenticated') || lower.contains('jwt')) {
+      return 'Please sign in to continue.';
+    }
+    if (lower.contains('could not find the function') ||
+        lower.contains('does not exist') ||
+        lower.contains('schema cache')) {
+      return 'Calls are not available yet. Please try again later.';
+    }
+    return clean;
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // CALLS
+  // ═════════════════════════════════════════════════════════════════════════
+
+  /// Start a call to a mutual follower. Returns the fresh ringing row
+  /// (call id + ZEGO room id + quota). Throws [VoiceCallException] with a
+  /// user-presentable message on any server-side guard.
+  Future<VoiceCallModel> startCall(String calleeUid) async {
+    final res = await _rpc('start_voice_call', {'p_callee_uid': calleeUid});
+    final map = _mapOf(res) ?? const {};
+    // start_voice_call returns {call_id, room_id, max_seconds, callee_*, status}
+    // — normalize call_id → id so VoiceCallModel.fromMap can parse it.
+    return VoiceCallModel.fromMap(<String, dynamic>{
+      ...map,
+      'id': map['call_id'] ?? map['id'],
+    });
+  }
+
+  /// Callee accepts a ringing call (status → accepted, started_at set).
+  Future<void> answerCall(String callId) =>
+      _rpc('answer_voice_call', {'p_call_id': callId});
+
+  /// End a call. [reason] is one of declined / cancelled / missed / ended.
+  Future<void> endCall(String callId, {required String reason}) =>
+      _rpc('end_voice_call', {'p_call_id': callId, 'p_reason': reason});
+
+  /// One call row (participants only). Null when not a participant,
+  /// not found, or the backend isn't deployed yet.
+  Future<VoiceCallModel?> getCall(String callId) async {
+    try {
+      final res = await _rpc('get_voice_call', {'p_call_id': callId});
+      final map = _mapOf(res);
+      if (map == null) return null;
+      return VoiceCallModel.fromMap(map);
+    } on VoiceCallException {
+      rethrow;
+    } catch (e) {
+      debugPrint('VoiceCallService.getCall: $e');
+      return null;
+    }
+  }
+
+  /// My most recent live (ringing/accepted) call as caller OR callee.
+  /// Null when nothing is live — used for busy checks and restoring an
+  /// incoming-call UI.
+  Future<VoiceCallModel?> getActiveCall() async {
+    try {
+      final res = await _rpc('get_active_voice_call', const <String, dynamic>{});
+      final map = _mapOf(res);
+      if (map == null) return null;
+      return VoiceCallModel.fromMap(map);
+    } catch (e) {
+      debugPrint('VoiceCallService.getActiveCall: $e');
+      return null;
+    }
+  }
+
+  /// Singleton config {free_seconds, premium_seconds, enabled}. Null on
+  /// failure — callers treat null as "calls are off".
+  Future<Map<String, dynamic>?> getLimits() async {
+    try {
+      final res = await _rpc('get_voice_call_limits', const <String, dynamic>{});
+      return _mapOf(res);
+    } catch (e) {
+      debugPrint('VoiceCallService.getLimits: $e');
+      return null;
+    }
+  }
+
+  // ── Realtime: call status transitions ───────────────────────────────────
+
+  /// Live UPDATE feed for one call row (status transitions are the signal).
+  /// Returns the channel — remove it with [unsubscribe] (typically dispose).
+  RealtimeChannel subscribeCallChanges({
+    required String callId,
+    required void Function(Map<String, dynamic> row) onUpdated,
+    required void Function() onError,
+  }) {
+    final channel = _sb.channel('call_$callId').onPostgresChanges(
+      event: PostgresChangeEvent.update,
+      schema: 'public',
+      table: 'voice_calls',
+      filter: PostgresChangeFilter(
+        type: PostgresChangeFilterType.eq,
+        column: 'id',
+        value: callId,
+      ),
+      callback: (payload) {
+        try {
+          onUpdated(payload.newRecord);
+        } catch (e) {
+          debugPrint('subscribeCallChanges($callId): $e');
+          onError();
+        }
+      },
+    )..subscribe();
+    return channel;
+  }
+
+  /// Remove a previously subscribed call channel.
+  static Future<void> unsubscribe(RealtimeChannel channel) async {
+    try {
+      await Supabase.instance.client.removeChannel(channel);
+    } catch (e) {
+      debugPrint('VoiceCallService.unsubscribe: $e');
+    }
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// MODELS
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// One voice_calls row (or the start_voice_call response subset).
+/// Defensive fromMap — every field is null-safe, because rows arrive both
+/// from RPC json and realtime payloads.
+class VoiceCallModel {
+  final String id;
+  final String callerUid;
+  final String callerName;
+  final String? callerImage;
+  final String calleeUid;
+  final String calleeName;
+  final String? calleeImage;
+  final String status; // ringing | accepted | declined | cancelled | missed | ended
+  final String roomId;
+  final int maxSeconds;
+  final DateTime? startedAt;
+  final DateTime? endedAt;
+  final int? durationSeconds;
+  final DateTime? createdAt;
+
+  const VoiceCallModel({
+    required this.id,
+    required this.callerUid,
+    required this.callerName,
+    this.callerImage,
+    required this.calleeUid,
+    required this.calleeName,
+    this.calleeImage,
+    required this.status,
+    required this.roomId,
+    required this.maxSeconds,
+    this.startedAt,
+    this.endedAt,
+    this.durationSeconds,
+    this.createdAt,
+  });
+
+  bool get isActive => status == 'ringing' || status == 'accepted';
+  bool get isRinging => status == 'ringing';
+  bool get isAccepted => status == 'accepted';
+
+  String otherUid(String myUid) => callerUid == myUid ? calleeUid : callerUid;
+  String otherName(String myUid) =>
+      callerUid == myUid ? calleeName : callerName;
+  String? otherImage(String myUid) =>
+      callerUid == myUid ? calleeImage : callerImage;
+  bool iAmCaller(String myUid) => callerUid == myUid;
+
+  factory VoiceCallModel.fromMap(Map<String, dynamic> map) {
+    return VoiceCallModel(
+      id: (map['id'] ?? map['call_id'])?.toString() ?? '',
+      callerUid: map['caller_uid']?.toString() ?? '',
+      callerName: map['caller_name']?.toString() ?? '',
+      callerImage: map['caller_image']?.toString(),
+      calleeUid: map['callee_uid']?.toString() ?? '',
+      calleeName: map['callee_name']?.toString() ?? '',
+      calleeImage: map['callee_image']?.toString(),
+      status: map['status']?.toString() ?? 'ringing',
+      roomId: map['room_id']?.toString() ?? '',
+      maxSeconds: (map['max_seconds'] as num?)?.toInt() ?? 300,
+      // TimeUtil handles tz-less Supabase stamps (stamps them as UTC) —
+      // the quota ring compares these against DateTime.now().toUtc().
+      startedAt: map['started_at'] == null
+          ? null
+          : TimeUtil.parseSupabaseTs(map['started_at']),
+      endedAt: map['ended_at'] == null
+          ? null
+          : TimeUtil.parseSupabaseTs(map['ended_at']),
+      durationSeconds: (map['duration_seconds'] as num?)?.toInt(),
+      createdAt: map['created_at'] == null
+          ? null
+          : TimeUtil.parseSupabaseTs(map['created_at']),
+    );
+  }
+
+  /// Copy with a new status (realtime transitions mutate the local row).
+  VoiceCallModel copyWith({String? status}) => VoiceCallModel(
+        id: id,
+        callerUid: callerUid,
+        callerName: callerName,
+        callerImage: callerImage,
+        calleeUid: calleeUid,
+        calleeName: calleeName,
+        calleeImage: calleeImage,
+        status: status ?? this.status,
+        roomId: roomId,
+        maxSeconds: maxSeconds,
+        startedAt: startedAt,
+        endedAt: endedAt,
+        durationSeconds: durationSeconds,
+        createdAt: createdAt,
+      );
+}

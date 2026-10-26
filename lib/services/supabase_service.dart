@@ -1,0 +1,4667 @@
+import 'dart:async';
+import 'dart:io';
+import 'package:flutter/foundation.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:uuid/uuid.dart';
+import '../models/post_model.dart';
+import '../models/user_model.dart';
+import '../models/comment_model.dart';
+import '../models/notification_model.dart';
+import '../models/admin_models.dart';
+import '../models/live_room_model.dart';
+import 'auth_service.dart';
+import 'dart:convert';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'notification_service.dart';
+import 'email_service.dart';
+
+class SupabaseService {
+  static final SupabaseService instance = SupabaseService._();
+  SupabaseService._() {
+    _initPersistence();
+  }
+  factory SupabaseService() => instance;
+
+  final SupabaseClient _sb = Supabase.instance.client;
+
+  String? get currentUid => AuthService.instance.currentUid;
+
+  // In-memory cache — persists across screen navigations within the same session.
+  // Key → last successfully fetched value. Allows instant data on revisit.
+  final Map<String, dynamic> _cache = {};
+
+  // Emits whenever a post is edited or its comment count changes — lets the home
+  // feed update instantly without waiting for the next poll cycle.
+  static final ValueNotifier<PostModel?> postUpdatedNotifier = ValueNotifier(null);
+
+  // Emits when a brand-new post is created — home feed prepends it instantly.
+  static final ValueNotifier<PostModel?> newPostNotifier = ValueNotifier(null);
+
+  // Fires a tab index to switch to — avoids circular imports between screens.
+  static final ValueNotifier<int?> tabSwitchNotifier = ValueNotifier(null);
+
+  // Fires a post ID when that post is toggled to private — lets the home feed
+  // and profile public tab remove it instantly without waiting for the next poll.
+  static final ValueNotifier<String?> postMadePrivateNotifier = ValueNotifier(null);
+
+  // Emits the deleted post ID so any screen can remove it from local lists instantly.
+  static final ValueNotifier<String?> postDeletedNotifier = ValueNotifier(null);
+
+  // Emits a new active announcement so any screen can show a popup instantly.
+  static final ValueNotifier<Map<String, dynamic>?> newAnnouncementNotifier = ValueNotifier(null);
+
+  // Fires the blocked UID so any screen (e.g. home feed) can purge that user's
+  // content instantly without waiting for the next stream poll cycle.
+  static final ValueNotifier<String?> userBlockedNotifier = ValueNotifier(null);
+
+  // Session-scoped set of deleted post IDs — filtered from ALL stream re-polls so
+  // deleted posts never reappear even if the DB deletion hasn't propagated yet.
+  final Set<String> _permanentlyDeletedIds = {};
+
+  // Block cache — loaded once at login; updated immediately on block/unblock.
+  Set<String> _myBlockedUids = {};   // UIDs I have blocked
+  Set<String> _blockedByUids = {};   // UIDs that have blocked me
+
+  // Tracks active poll streams so we can push manual cache updates to them instantly.
+  final Map<String, List<StreamController>> _activePolls = {};
+
+  // Realtime channels keyed by roomId — for live-room rows we push-subscribe
+  // instead of polling. Idle traffic drops to ~0.
+  final Map<String, RealtimeChannel> _realtimeChannels = {};
+
+  Future<void> _initPersistence() async {
+    await _loadCacheFromDisk();
+  }
+
+  /// Polling-based stream. No Realtime WebSocket needed.
+  ///
+  /// Behaviour:
+  /// - Emits cached value (if any) or [defaultValue] SYNCHRONOUSLY on subscribe → zero visible blank.
+  /// - Immediately fires the first fetch in the background to get fresh data.
+  /// - On failure, retries in 2 s, 4 s, 6 s before settling into [interval].
+  /// - Caches every successful result under [cacheKey] so the next subscriber
+  ///   gets real data instantly instead of an empty placeholder.
+  /// - When [cacheKey] is provided, multiple callers share ONE poll loop —
+  ///   eliminates the 3–5× duplicate traffic from screens that stack multiple
+  ///   StreamBuilders on the same data source.
+  Stream<T> _pollStream<T>({
+    required Future<T> Function() fetch,
+    required T defaultValue,
+    String? cacheKey,
+    Duration interval = const Duration(seconds: 60),
+  }) {
+    late StreamController<T> controller;
+    Timer? timer;
+    int failures = 0;
+
+    String? lastJson;
+    Future<void> poll() async {
+      try {
+        final result = await fetch();
+        failures = 0;
+        
+        // Deep equality check to prevent "blinking" UI if data hasn't changed
+        String currentJson;
+        try {
+          if (result == null) {
+            currentJson = 'null';
+          } else if (result is List) {
+            currentJson = jsonEncode(result.map((e) {
+              if (e is UserModel) return e.toMap();
+              if (e is PostModel) return e.toMap();
+              if (e is LiveRoomModel) return e.toSupabase();
+              return e;
+            }).toList());
+          } else if (result is UserModel) {
+            currentJson = jsonEncode(result.toMap());
+          } else if (result is PostModel) {
+            currentJson = jsonEncode(result.toMap());
+          } else if (result is LiveRoomModel) {
+            currentJson = jsonEncode(result.toSupabase());
+          } else if (result is bool || result is num || result is String) {
+            currentJson = result.toString();
+          } else {
+            // Last resort: try jsonEncode (uses toJson if defined), else fall through.
+            currentJson = jsonEncode(result);
+          }
+        } catch (_) {
+          currentJson = '${result.runtimeType}|${result.hashCode}';
+        }
+
+        if (currentJson != lastJson) {
+          lastJson = currentJson;
+          if (cacheKey != null) {
+            _cache[cacheKey] = result;
+            _saveCacheToDisk();
+            // Notify EVERY stream listening to this cache key — not just our own
+            // controller. Without this, multiple StreamBuilders for the same room
+            // (sidebar, requests sheet, main scaffold) each have to wait for their
+            // own poll cycle, causing the "stale until refreshed" behavior.
+            _notifyPollStreams(cacheKey, result);
+          } else if (!controller.isClosed) {
+            controller.add(result);
+          }
+        }
+      } catch (e) {
+        failures++;
+        print('Poll failed for $cacheKey: $e');
+        // Retry quickly: 2 s, 4 s, 6 s — don't make the user wait 15 s.
+        if (failures <= 3 && !controller.isClosed) {
+          Future.delayed(Duration(seconds: failures * 2), () {
+            if (!controller.isClosed) poll();
+          });
+        }
+      }
+    }
+
+    controller = StreamController<T>.broadcast(
+      onListen: () {
+        if (cacheKey != null) {
+          _activePolls.putIfAbsent(cacheKey, () => []).add(controller);
+        }
+
+        final T? cached = cacheKey != null ? _cache[cacheKey] as T? : null;
+        // Always emit something immediately so the UI never shows an indefinite spinner.
+        controller.add(cached ?? defaultValue);
+        poll();
+        timer = Timer.periodic(interval, (_) => poll());
+      },
+      onCancel: () {
+        if (cacheKey != null) {
+          _activePolls[cacheKey]?.remove(controller);
+          if (_activePolls[cacheKey]?.isEmpty ?? false) _activePolls.remove(cacheKey);
+        }
+        timer?.cancel();
+        timer = null;
+      },
+    );
+    return controller.stream;
+  }
+
+  /// Manually pushes a new value to all active poll streams listening to [cacheKey].
+  /// Used for optimistic UI updates where we patch the cache and want the UI to
+  /// reflect it instantly without waiting for the next poll.
+  void _notifyPollStreams(String cacheKey, dynamic data) {
+    final controllers = _activePolls[cacheKey];
+    if (controllers != null) {
+      for (final c in controllers) {
+        if (!c.isClosed) c.add(data);
+      }
+    }
+    
+    // Auto-persist important updates to disk for offline support
+    if (cacheKey.startsWith('posts|') || cacheKey.startsWith('user|') || 
+        cacheKey.startsWith('uposts|') || cacheKey.startsWith('flwers|') ||
+        cacheKey.startsWith('users|') || cacheKey == 'activec') {
+      _saveCacheToDisk();
+    }
+  }
+
+  /// Clears the in-memory cache and persists the empty state.
+  /// Should be called on logout to prevent stale data between sessions.
+  void clearCache() {
+    _cache.clear();
+    _permanentlyDeletedIds.clear();
+    _myBlockedUids.clear();
+    _blockedByUids.clear();
+    _saveCacheToDisk();
+  }
+
+  Future<void> _saveCacheToDisk() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final Map<String, String> serialized = {};
+      
+      // Only persist the most important data to avoid slowing down the app
+      for (final entry in _cache.entries) {
+        if (entry.key.startsWith('posts|') || entry.key.startsWith('user|') || 
+            entry.key.startsWith('uposts|') || entry.key.startsWith('flwers|') ||
+            entry.key.startsWith('users|') || entry.key == 'activec' ||
+            entry.key.startsWith('isjoined|') || entry.key == 'challs' || 
+            entry.key == 'pubchalls') {
+          if (entry.value is List<PostModel>) {
+            serialized[entry.key] = jsonEncode((entry.value as List).map((e) => e.toMap()).toList());
+          } else if (entry.value is List<UserModel>) {
+            serialized[entry.key] = jsonEncode((entry.value as List).map((e) => e.toMap()).toList());
+          } else if (entry.value is UserModel) {
+            serialized[entry.key] = jsonEncode(entry.value.toMap());
+          } else {
+            // Persist raw maps or bools directly
+            serialized[entry.key] = jsonEncode(entry.value);
+          }
+        }
+      }
+      if (serialized.isNotEmpty) {
+        await prefs.setString('supabase_cache_blob', jsonEncode(serialized));
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _loadCacheFromDisk() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final blob = prefs.getString('supabase_cache_blob');
+      if (blob != null) {
+        final Map<String, dynamic> serialized = jsonDecode(blob);
+        for (final entry in serialized.entries) {
+          final data = jsonDecode(entry.value);
+          if (entry.key.startsWith('posts|') || entry.key.startsWith('uposts|')) {
+            _cache[entry.key] = (data as List).map((m) => PostModel.fromSupabase(m)).toList();
+          } else if (entry.key.startsWith('flwers|') || entry.key.startsWith('users|')) {
+            _cache[entry.key] = (data as List).map((m) => UserModel.fromSupabase(m)).toList();
+          } else if (entry.key.startsWith('user|')) {
+            _cache[entry.key] = UserModel.fromSupabase(data);
+          } else {
+            _cache[entry.key] = data;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  /// Uploads a file to Supabase Storage with automatic retry on transient network errors.
+  ///
+  /// Retries up to 4 times with exponential back-off (1 s → 2 s → 4 s → 8 s).
+  /// [onStatus] is called before each attempt so the caller can update progress UI.
+  Future<String> uploadMedia({
+    required File file,
+    required String path,
+    required String bucket,
+    void Function(String message)? onStatus,
+  }) async {
+    final String fileName = '${DateTime.now().millisecondsSinceEpoch}_${file.path.split('/').last}';
+    final String fullPath = '$path/$fileName';
+
+    const maxAttempts = 4;
+    Object? lastError;
+
+    for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (attempt == 1) {
+        onStatus?.call("Uploading...");
+      } else {
+        onStatus?.call("Network hiccup — retrying ($attempt/$maxAttempts)...");
+        await Future.delayed(Duration(seconds: 1 << (attempt - 2))); // 1 s, 2 s, 4 s
+      }
+
+      try {
+        // upsert: true so a partial upload from a previous attempt is safely overwritten.
+        await _sb.storage.from(bucket).upload(
+          fullPath,
+          file,
+          fileOptions: const FileOptions(upsert: true),
+        );
+        return _sb.storage.from(bucket).getPublicUrl(fullPath);
+      } catch (e) {
+        lastError = e;
+        final msg = e.toString().toLowerCase();
+        final isTransient = msg.contains('connection reset') ||
+            msg.contains('connection terminated') ||
+            msg.contains('handshake') ||
+            msg.contains('socket') ||
+            msg.contains('timeout') ||
+            msg.contains('network') ||
+            msg.contains('broken pipe');
+
+        if (attempt < maxAttempts && isTransient) continue; // retry
+        break; // non-transient or out of attempts
+      }
+    }
+
+    print('SupabaseService.uploadMedia: $lastError');
+    throw Exception('Upload failed after $maxAttempts attempts: $lastError');
+  }
+
+  Future<void> createPost(PostModel post) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    final data = post.toSupabase();
+    data['author_uid'] = uid;
+    data.putIfAbsent('id', () => const Uuid().v4());
+    try {
+      final result = await _sb.from('posts').insert(data).select().single();
+      final created = PostModel.fromSupabase(result);
+      // Only surface published, original posts to the live feed and profile count.
+      if (created.status == 'published' && created.originalPostId == null) {
+        _prependPostToFeedCaches(created);
+        newPostNotifier.value = created;
+        _checkAndVerifyUser(uid);
+        unawaited(_updateStreakAndWeeklyPosts(uid));
+        // Notify mentioned users and followers — fire-and-forget.
+        if (created.mentions.isNotEmpty) {
+          unawaited(_sendMentionNotifications(created.id, created.mentions, uid));
+        }
+        unawaited(_fanOutNewPostToFollowers(uid, created.id, created.title ?? ''));
+      }
+    } catch (e) {
+      print('SupabaseService.createPost: $e');
+      throw Exception('Failed to create post: $e');
+    }
+  }
+
+  /// Resolves mention usernames → UIDs and dispatches a notification to each.
+  /// Enforces Instagram-style tagging rules: private accounts can only be tagged
+  /// by someone who already follows them. Passes the total valid mention count
+  /// in [content] so the UI can display "tagged you and X others in a post".
+  Future<void> _sendMentionNotifications(
+      String postId, List<String> mentionUsernames, String authorUid) async {
+    // Pre-fetch once so we don't repeat the DB call for every mention.
+    final followingSet = await _getFollowingSet(authorUid);
+
+    // First pass: resolve usernames → UIDs and validate tagging permission.
+    final validRecipients = <String>[];
+    for (final username in mentionUsernames) {
+      try {
+        final recipientUid = await getUidByUsername(username);
+        if (recipientUid == null || recipientUid == authorUid) continue;
+        final profile = await getUserProfile(recipientUid);
+        if (profile == null) continue;
+        // Private account rule: tagger must follow the tagged user.
+        if (profile.isPrivate && !followingSet.contains(recipientUid)) continue;
+        validRecipients.add(recipientUid);
+      } catch (_) {}
+    }
+
+    if (validRecipients.isEmpty) return;
+    final total = validRecipients.length;
+    await Future.wait(validRecipients.map((uid) => triggerNotification(
+      recipientUid: uid,
+      type: 'mention',
+      targetId: postId,
+      content: total.toString(),
+    )));
+  }
+
+  // ── Streak & weekly stats helpers ─────────────────────────────────────────
+
+  String _currentWeekStart() {
+    final now = DateTime.now();
+    final monday = now.subtract(Duration(days: now.weekday - 1));
+    return '${monday.year}-${monday.month.toString().padLeft(2, '0')}-${monday.day.toString().padLeft(2, '0')}';
+  }
+
+  Future<void> _upsertWeeklyStats(String uid, String field) async {
+    try {
+      await _sb.rpc('increment_weekly_stat', params: {
+        'p_uid': uid,
+        'p_week_start': _currentWeekStart(),
+        'p_field': field,
+      });
+    } catch (e) {
+      print('SupabaseService._upsertWeeklyStats: $e');
+    }
+  }
+
+  Future<void> _updateStreakAndWeeklyPosts(String uid) async {
+    try {
+      final today = DateTime.now().toLocal();
+      final todayDate = '${today.year}-${today.month.toString().padLeft(2, '0')}-${today.day.toString().padLeft(2, '0')}';
+
+      final userRow = await _sb.from('users')
+          .select('streak_days, last_post_date')
+          .eq('uid', uid)
+          .maybeSingle();
+      if (userRow == null) return;
+
+      final lastPostDate = userRow['last_post_date'] as String?;
+      int streakDays = (userRow['streak_days'] as int?) ?? 0;
+
+      if (lastPostDate == todayDate) return; // Already counted today.
+
+      final yesterday = today.subtract(const Duration(days: 1));
+      final yesterdayDate = '${yesterday.year}-${yesterday.month.toString().padLeft(2, '0')}-${yesterday.day.toString().padLeft(2, '0')}';
+
+      streakDays = (lastPostDate == yesterdayDate) ? streakDays + 1 : 1;
+
+      await _sb.from('users').update({
+        'streak_days': streakDays,
+        'last_post_date': todayDate,
+      }).eq('uid', uid);
+
+      unawaited(_upsertWeeklyStats(uid, 'posts_count'));
+
+      const milestones = [7, 14, 30, 60, 100];
+      if (milestones.contains(streakDays)) {
+        unawaited(triggerNotification(
+          recipientUid: uid,
+          type: 'streak_milestone',
+          targetId: 'streak_$streakDays',
+          content: streakDays.toString(),
+        ));
+      }
+
+      // Shabdika 2.0: server-side 30-day streak bonus (+100 per completed
+      // cycle). Idempotent — safe to call on every streak update.
+      try {
+        await _sb.rpc('check_streak_bonus', params: {'p_user_uid': uid});
+      } catch (e2) {
+        print('SupabaseService.check_streak_bonus: $e2');
+      }
+    } catch (e) {
+      print('SupabaseService._updateStreakAndWeeklyPosts: $e');
+    }
+  }
+
+  Future<void> _checkAndVerifyUser(String uid) async {
+    try {
+      final res = await _sb.from('posts').select('id')
+          .eq('author_uid', uid).eq('status', 'published').eq('is_deleted', false);
+      final count = res.length;
+      if (count >= 100) {
+        final profile = await getUserProfile(uid);
+        if (profile != null && !profile.isVerified) {
+          await _sb.from('users').update({'is_verified': true}).eq('uid', uid);
+          // Notify the user via system notification
+          await triggerNotification(
+            recipientUid: uid,
+            type: 'system',
+            targetId: 'verification_${DateTime.now().millisecondsSinceEpoch}',
+            content: "🎉 Congratulations! You have reached 100 posts and are now a Verified Creator with a blue tick!",
+          );
+          _refreshUserInStreams(uid);
+        }
+      }
+    } catch (e) {
+      print('SupabaseService._checkAndVerifyUser: $e');
+    }
+  }
+
+  void _prependPostToFeedCaches(PostModel post) {
+    for (final key in _cache.keys.toList()) {
+      final val = _cache[key];
+      if (val is List<PostModel>) {
+        // Add to global feed caches only if post is published and public
+        if (key.startsWith('posts|') && post.status == 'published' && post.isPublic) {
+          _cache[key] = [post, ...val];
+          _notifyPollStreams(key, _cache[key]);
+        }
+        // Always add to the author's own post caches
+        else if (key.startsWith('uposts|${post.authorUid}|')) {
+          _cache[key] = [post, ...val];
+          _notifyPollStreams(key, _cache[key]);
+        }
+      }
+    }
+  }
+
+  void _removePostFromAllCaches(String postId) {
+    _permanentlyDeletedIds.add(postId);
+    for (final key in _cache.keys.toList()) {
+      final val = _cache[key];
+      if (val is List<PostModel>) {
+        // Remove the post itself AND any reposts that reference it as the original
+        final filtered = val.where((p) => p.id != postId && p.originalPostId != postId).toList();
+        if (filtered.length != val.length) {
+          _cache[key] = filtered;
+          _notifyPollStreams(key, filtered);
+        }
+      }
+    }
+    postDeletedNotifier.value = postId;
+  }
+
+  Future<void> updatePost(String postId, Map<String, dynamic> updates) async {
+    final Map<String, dynamic> sbUpdates = {};
+    updates.forEach((key, value) {
+      sbUpdates[key == 'isPublic' ? 'is_public' : key] = value;
+    });
+    await _sb.from('posts').update(sbUpdates).eq('id', postId);
+    // Instantly patch every in-memory cache list so the feed reflects the edit
+    // without waiting for the next poll cycle (~15 s).
+    _patchPostInAllCaches(postId, updates);
+  }
+
+  void _patchPostInAllCaches(String postId, Map<String, dynamic> updates) {
+    PostModel? patched;
+    for (final key in _cache.keys.toList()) {
+      final val = _cache[key];
+      if (val is List<PostModel>) {
+        bool changed = false;
+        for (int i = 0; i < val.length; i++) {
+          final p = val[i];
+          // Patch both the original post and any reposts that reference it
+          if (p.id == postId || p.originalPostId == postId) {
+            val[i] = p.copyWith(
+              caption: updates['caption'] as String? ?? p.caption,
+              title: updates['title'] as String? ?? p.title,
+              content: updates['content'] as String? ?? p.content,
+              category: updates['category'] as String? ?? p.category,
+              isPublic: updates['is_public'] as bool? ?? updates['isPublic'] as bool? ?? p.isPublic,
+            );
+            if (p.id == postId) patched = val[i];
+            changed = true;
+          }
+        }
+        if (changed) _notifyPollStreams(key, val);
+      }
+    }
+    if (patched != null) postUpdatedNotifier.value = patched;
+  }
+
+  void _updatePostCommentCount(String postId, int delta) {
+    PostModel? updated;
+    for (final key in _cache.keys.toList()) {
+      final val = _cache[key];
+      if (val is List<PostModel>) {
+        final idx = val.indexWhere((p) => p.id == postId);
+        if (idx >= 0) {
+          val[idx] = val[idx].copyWith(
+            commentsCount: (val[idx].commentsCount + delta).clamp(0, 9999999),
+          );
+          updated = val[idx];
+        }
+      }
+    }
+    if (updated != null) postUpdatedNotifier.value = updated;
+  }
+
+  Future<void> saveDraft(PostModel post) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    final data = post.toSupabase();
+    data['status'] = 'draft';
+    data['author_uid'] = uid;
+    try {
+      if (post.id.isNotEmpty) {
+        await _sb.from('posts').upsert(data);
+      } else {
+        data['id'] = const Uuid().v4();
+        await _sb.from('posts').insert(data);
+      }
+    } catch (e) {
+      print('SupabaseService.saveDraft: $e');
+      rethrow;
+    }
+  }
+
+  Future<PostModel?> getPost(String postId) async {
+    try {
+      final res = await _sb.from('posts').select().eq('id', postId).maybeSingle();
+      if (res == null) return null;
+      final post = PostModel.fromSupabase(res);
+      if (!await _canViewUserPosts(post.authorUid)) return null;
+      return post;
+    } catch (e) {
+      print('SupabaseService.getPost: $e');
+      return null;
+    }
+  }
+
+  Future<void> deletePost(String postId) async {
+    try {
+      final post = await _sb.from('posts').select('original_post_id, author_uid').eq('id', postId).maybeSingle();
+      if (post != null && post['original_post_id'] != null) {
+        try {
+          await _sb.rpc('decrement_reposts', params: {'post_id': post['original_post_id']});
+        } catch (_) {}
+      }
+      await _sb.from('posts').delete().eq('id', postId);
+      // Cascade: delete all reposts that reference this original post.
+      await _sb.from('posts').delete().eq('original_post_id', postId);
+      _removePostFromAllCaches(postId);
+      // Sync the public post count so next profile poll shows correct number.
+      final authorUid = post?['author_uid'] as String?;
+      if (authorUid != null) syncUserCounts(authorUid);
+    } catch (e) {
+      print('SupabaseService.deletePost: $e');
+      rethrow;
+    }
+  }
+
+  Future<void> publishDraft(String postId) async {
+    await _sb.from('posts').update({'status': 'published', 'is_public': true}).eq('id', postId);
+    final uid = currentUid;
+    if (uid != null) unawaited(syncUserCounts(uid));
+    // Fire newPostNotifier so profile post count updates instantly.
+    final published = await getPost(postId);
+    if (published != null) newPostNotifier.value = published;
+  }
+
+  Future<void> updatePostStatus(String postId, {required bool isPublic}) async {
+    final post = await getPost(postId);
+    if (post == null) return;
+    if (post.isPublic == isPublic) return; // No change needed
+    
+    final updatedPost = post.copyWith(isPublic: isPublic);
+    
+    // Update locally first for instant feedback
+    _updatePostVisibilityInCaches(updatedPost);
+
+    try {
+      await _sb.from('posts').update({'is_public': isPublic}).eq('id', postId);
+      // Sync total count after successful DB update
+      unawaited(syncUserCounts(post.authorUid));
+    } catch (e) {
+      // Revert on error
+      _updatePostVisibilityInCaches(post);
+      print('SupabaseService.updatePostStatus: $e');
+    }
+  }
+
+  /// Instantly adjusts every in-memory cache list when a post's public/private
+  /// status changes, so screens don't have to wait for the next poll cycle.
+  void _updatePostVisibilityInCaches(PostModel post) {
+    final postId = post.id;
+    final isPublic = post.isPublic;
+    final authorUid = post.authorUid;
+    
+    for (final key in _cache.keys.toList()) {
+      final val = _cache[key];
+      if (val is! List<PostModel>) continue;
+
+      List<PostModel> updatedList = List.from(val);
+      bool changed = false;
+
+      if (!isPublic) {
+        // Making private → strip from ALL public-facing caches immediately.
+        if (key.startsWith('posts|') || key.contains('|public|')) {
+          final before = updatedList.length;
+          updatedList.removeWhere((p) => p.id == postId);
+          if (updatedList.length != before) changed = true;
+        } else if (key.contains('|private|')) {
+          // Re-insert or update in private cache
+          final idx = updatedList.indexWhere((p) => p.id == postId);
+          if (idx != -1) {
+            updatedList[idx] = post;
+          } else {
+            updatedList.insert(0, post);
+            updatedList.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+          }
+          changed = true;
+        }
+      } else {
+        // Making public → remove from private cache, insert into public cache.
+        if (key.contains('|private|')) {
+          final before = updatedList.length;
+          updatedList.removeWhere((p) => p.id == postId);
+          if (updatedList.length != before) changed = true;
+        } else if (key.startsWith('posts|') || key.contains('|public|')) {
+          // Check if already in list to avoid duplicates
+          final idx = updatedList.indexWhere((p) => p.id == postId);
+          if (idx != -1) {
+            updatedList[idx] = post;
+          } else {
+            updatedList.insert(0, post);
+            updatedList.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+          }
+          changed = true;
+        }
+      }
+      
+      if (changed) {
+        _cache[key] = updatedList;
+        _notifyPollStreams(key, updatedList);
+      }
+    }
+    
+    // Also patch the author's public_posts_count if it's currently cached.
+    // Idempotent adjustment: only adjust if the post was actually moved between caches.
+    // But since _updatePostVisibilityInCaches is a fire-and-forget sync, we'll let syncUserCounts handle the source of truth.
+    // For instant UI, we do a single adjustment.
+    _adjustUserStatInCache(authorUid, 'publicPostsCount', isPublic ? 1 : -1);
+  }
+
+  /// Instantly adjusts a numeric stat (likes, reposts, comments) for a post in ALL caches.
+  void _adjustPostStatInCache(String postId, String statField, int delta) {
+    for (final key in _cache.keys.toList()) {
+      final val = _cache[key];
+      if (val is List<PostModel>) {
+        bool changed = false;
+        for (int i = 0; i < val.length; i++) {
+          final p = val[i];
+          if (p.id == postId || p.originalPostId == postId) {
+            val[i] = p.copyWith(
+              likesCount: statField == 'likesCount' ? (p.likesCount + delta).clamp(0, 9999999) : p.likesCount,
+              repostsCount: statField == 'repostsCount' ? (p.repostsCount + delta).clamp(0, 9999999) : p.repostsCount,
+              commentsCount: statField == 'commentsCount' ? (p.commentsCount + delta).clamp(0, 9999999) : p.commentsCount,
+            );
+            changed = true;
+          }
+        }
+        if (changed) _notifyPollStreams(key, val);
+      } else if (val is PostModel && (val.id == postId || val.originalPostId == postId)) {
+        final updated = val.copyWith(
+          likesCount: statField == 'likesCount' ? (val.likesCount + delta).clamp(0, 9999999) : val.likesCount,
+          repostsCount: statField == 'repostsCount' ? (val.repostsCount + delta).clamp(0, 9999999) : val.repostsCount,
+          commentsCount: statField == 'commentsCount' ? (val.commentsCount + delta).clamp(0, 9999999) : val.commentsCount,
+        );
+        _cache[key] = updated;
+        _notifyPollStreams(key, updated);
+      }
+    }
+  }
+
+  /// Instantly adjusts a numeric stat (followers, following, posts) for a user in the cache.
+  void _adjustUserStatInCache(String? uid, String statField, int delta) {
+    if (uid == null) return;
+    final key = 'user|$uid';
+    final user = _cache[key];
+    if (user is UserModel) {
+      final updated = user.copyWith(
+        followersCount: statField == 'followersCount' ? (user.followersCount + delta).clamp(0, 999999) : user.followersCount,
+        followingCount: statField == 'followingCount' ? (user.followingCount + delta).clamp(0, 999999) : user.followingCount,
+        publicPostsCount: statField == 'publicPostsCount' ? (user.publicPostsCount + delta).clamp(0, 999999) : user.publicPostsCount,
+        postsCount: statField == 'postsCount' ? (user.postsCount + delta).clamp(0, 999999) : user.postsCount,
+      );
+      _cache[key] = updated;
+      _notifyPollStreams(key, updated);
+    }
+  }
+
+  Future<void> incrementShareCount(String postId) async {
+    try {
+      await _sb.rpc('increment_shares', params: {'post_id': postId});
+    } catch (e) {
+      print('SupabaseService.incrementShareCount: $e');
+    }
+
+    // Shabdika 2.0: register the share in the rewards ledger.
+    // Server awards +1 for every 3 UNIQUE shared posts (idempotent).
+    final uid = currentUid;
+    if (uid != null) {
+      try {
+        await _sb.rpc('record_share', params: {
+          'p_user_uid': uid,
+          'p_post_id': postId,
+        });
+      } catch (e) {
+        print('SupabaseService.record_share: $e');
+      }
+    }
+  }
+
+  Future<void> toggleEvergreen(String postId, {bool value = true}) async {
+    try {
+      await _sb.rpc('admin_toggle_evergreen', params: {
+        'p_id': postId,
+        'is_ev': value,
+      }).timeout(const Duration(seconds: 10));
+    } catch (e) {
+      print('admin_toggle_evergreen RPC failed: $e');
+      // No fallback to direct update because it hits RLS; the RPC is the fix.
+    }
+
+    try {
+      final fresh = await _sb.from('posts').select()
+          .eq('is_evergreen', true).order('created_at', ascending: false);
+      final list = fresh.map((m) => PostModel.fromSupabase(m)).toList();
+      _cache['evergreen'] = list;
+      _notifyPollStreams('evergreen', list);
+    } catch (_) {}
+    try {
+      final allFresh = await _sb.from('posts').select()
+          .eq('status', 'published').eq('is_public', true)
+          .order('created_at', ascending: false).limit(300);
+      final allList = allFresh.map((m) => PostModel.fromSupabase(m)).toList();
+      _cache['admin_all_posts'] = allList;
+      _notifyPollStreams('admin_all_posts', allList);
+    } catch (_) {}
+  }
+
+  Future<void> preloadFeedPosts() async {}
+
+  // Shared filter logic for the main feed — used by getPostsStream and cache pre-warmer.
+  List<PostModel> _applyFeedFilter(List<PostModel> published, {String? category, String? type}) {
+    var posts = published;
+    final bool isForYou = category == null || category == 'For You';
+    if (!isForYou) posts = posts.where((p) => p.isOriginal).toList();
+    if (category != null && category != 'For You') {
+      if (category == 'Audio') {
+        posts = posts.where((p) => p.type == 'audio').toList();
+      } else if (category == 'Poetry & Ghazal') {
+        posts = posts.where((p) => ['Poetry & Ghazal', 'Poetry', 'Ghazal'].contains(p.category)).toList();
+      } else {
+        posts = posts.where((p) => p.category == category).toList();
+      }
+    }
+    if (type != null) posts = posts.where((p) => p.type == type.toLowerCase()).toList();
+    return posts;
+  }
+
+  /// Returns the in-memory cached post list for a feed category, or null if not yet loaded.
+  /// Pass as [StreamBuilder.initialData] to render posts on the very first frame.
+  List<PostModel>? getCachedFeedPosts({String? category}) =>
+      _cache['posts|${category ?? ''}|'] as List<PostModel>?;
+
+  /// Returns cached comments for a post, or null if not yet fetched.
+  /// Pass as [StreamBuilder.initialData] so the sheet shows real comments instantly on revisit.
+  List<CommentModel>? getCachedComments(String postId) =>
+      _cache['cmts|$postId'] as List<CommentModel>?;
+
+  Stream<List<PostModel>> getPostsStream({String? category, String? type}) {
+    return _pollStream<List<PostModel>>(
+      cacheKey: 'posts|${category ?? ''}|${type ?? ''}',
+      defaultValue: [],
+      fetch: () async {
+        final data = await _sb.from('posts').select()
+            .order('created_at', ascending: false)
+            .limit(50);
+        final published = await _filterFeedPosts(data);
+
+        // Pre-warm ALL feed category caches from this single fetch.
+        for (final cat in ['For You', 'Poetry & Ghazal', 'Story', 'Audio']) {
+          _cache['posts|$cat|'] = _applyFeedFilter(published, category: cat);
+        }
+        _cache['posts||'] = _applyFeedFilter(published);
+
+        return _applyFeedFilter(published, category: category, type: type);
+      },
+    );
+  }
+
+  /// Shared feed filtering: published + not deleted + private-author rules +
+  /// blocked-user rules. Used by the polled feed stream AND paginated pages so
+  /// infinite-scroll pages match the live feed exactly.
+  Future<List<PostModel>> _filterFeedPosts(List<dynamic> data) async {
+    var published = data.map((m) => PostModel.fromSupabase(Map<String, dynamic>.from(m)))
+        .where((p) => p.status == 'published' && !p.isDeleted && !_permanentlyDeletedIds.contains(p.id))
+        .toList();
+
+    // Filter posts from private accounts — only show them to followers.
+    final uid = currentUid;
+    if (uid != null) {
+      final privateAuthors = await _getPrivateAuthorUids(
+        published.map((p) => p.authorUid).toSet(),
+      );
+      if (privateAuthors.isNotEmpty) {
+        final followingSet = await _getFollowingSet(uid);
+        published = published.where((p) =>
+          !privateAuthors.contains(p.authorUid) ||
+          p.authorUid == uid ||
+          followingSet.contains(p.authorUid) ||
+          // Reposts: allow through if the reposter is someone the viewer follows,
+          // even when the original author is private.
+          (p.repostedByUid != null && followingSet.contains(p.repostedByUid))
+        ).toList();
+      }
+    }
+
+    // Filter posts from blocked users (both directions — full privacy).
+    final allBlocked = {..._myBlockedUids, ..._blockedByUids};
+    if (allBlocked.isNotEmpty) {
+      published = published.where((p) =>
+        !allBlocked.contains(p.authorUid) &&
+        (p.repostedByUid == null || !allBlocked.contains(p.repostedByUid))
+      ).toList();
+    }
+
+    return published;
+  }
+
+  /// ── Shabdika 2.0: paginated feed page for infinite scroll ────────────────
+  /// Returns [limit] posts starting at [offset] (created_at desc). The last
+  /// page returns fewer than [limit] items — callers stop when list.length < limit.
+  Future<List<PostModel>> fetchFeedPage({
+    String? category,
+    int offset = 0,
+    int limit = 20,
+  }) async {
+    try {
+      final data = await _sb.from('posts').select()
+          .order('created_at', ascending: false)
+          .range(offset, offset + limit - 1);
+      final published = await _filterFeedPosts(data);
+      return _applyFeedFilter(published, category: category);
+    } catch (e) {
+      print('SupabaseService.fetchFeedPage: $e');
+      return [];
+    }
+  }
+
+  /// ── Shabdika 2.0: paginated page of one author's posts (profile grids) ──
+  /// Mirrors getUserPostsStream filtering but fetches only [limit] rows from
+  /// [offset], enabling infinite scroll on profile publication lists.
+  Future<List<PostModel>> fetchUserPostsPage(
+    String uid, {
+    String? postType,
+    String? privacy,
+    String? status,
+    int offset = 0,
+    int limit = 18,
+  }) async {
+    try {
+      if (!await _canViewUserPosts(uid)) return [];
+      final data = await _sb.from('posts').select()
+          .eq('author_uid', uid)
+          .order('created_at', ascending: false)
+          .range(offset, offset + limit - 1);
+      var posts = data.map((m) => PostModel.fromSupabase(Map<String, dynamic>.from(m)))
+          .where((post) => !post.isDeleted && post.isOriginal && !_permanentlyDeletedIds.contains(post.id))
+          .toList();
+      if (postType != null && postType != 'All') {
+        posts = posts.where((p) => p.type == postType.toLowerCase()).toList();
+      }
+      if (status != null) {
+        posts = posts.where((p) => p.status == status).toList();
+      } else if (privacy == 'public') {
+        posts = posts.where((p) => p.status == 'published' && p.isPublic).toList();
+      } else if (privacy == 'private') {
+        posts = posts.where((p) => p.status == 'published' && !p.isPublic).toList();
+      }
+      return posts;
+    } catch (e) {
+      print('SupabaseService.fetchUserPostsPage: $e');
+      return [];
+    }
+  }
+
+  /// Returns UIDs from the given set whose account `is_private = true`.
+  Future<Set<String>> _getPrivateAuthorUids(Set<String> authorUids) async {
+    if (authorUids.isEmpty) return {};
+    try {
+      final res = await _sb.from('users')
+          .select('uid')
+          .inFilter('uid', authorUids.toList())
+          .eq('is_private', true);
+      return Set<String>.from(res.map((r) => r['uid'] as String));
+    } catch (_) {
+      return {};
+    }
+  }
+
+  /// Returns true if the current viewer is allowed to see posts from [authorUid].
+  /// Public accounts: always true.
+  /// Private accounts: only the author themselves, or users who follow the author.
+  Future<bool> _canViewUserPosts(String authorUid) async {
+    final viewerUid = currentUid;
+    if (viewerUid == authorUid) return true;
+    final profile = await getUserProfile(authorUid);
+    if (profile == null || !profile.isPrivate) return true;
+    if (viewerUid == null) return false;
+    final followingSet = await _getFollowingSet(viewerUid);
+    return followingSet.contains(authorUid);
+  }
+
+  /// Batch version of [_canViewUserPosts]: given a set of author UIDs,
+  /// returns the subset whose posts should be hidden from the current viewer.
+  Future<Set<String>> _blockedPrivateAuthorUids(Set<String> authorUids) async {
+    final viewerUid = currentUid;
+    if (authorUids.isEmpty) return {};
+    final privateAuthors = await _getPrivateAuthorUids(authorUids);
+    if (privateAuthors.isEmpty) return {};
+    if (viewerUid == null) return privateAuthors;
+    privateAuthors.remove(viewerUid); // viewer can always see their own posts
+    if (privateAuthors.isEmpty) return {};
+    final followingSet = await _getFollowingSet(viewerUid);
+    return privateAuthors.where((uid) => !followingSet.contains(uid)).toSet();
+  }
+
+  /// Returns the set of UIDs the current user follows (cached aggressively).
+  Future<Set<String>> _getFollowingSet(String uid) async {
+    final cacheKey = 'following_set|$uid';
+    if (_cache[cacheKey] is Set<String>) return _cache[cacheKey] as Set<String>;
+    try {
+      final res = await _sb.from('follows')
+          .select('following_uid')
+          .eq('follower_uid', uid);
+      final set = Set<String>.from(res.map((r) => r['following_uid'] as String));
+      _cache[cacheKey] = set;
+      return set;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Stream<List<PostModel>> getUserPostsStream(String uid, {String? postType, String? privacy, String? status, int? limit}) {
+    return _pollStream<List<PostModel>>(
+      cacheKey: 'uposts|$uid|${postType ?? ''}|${privacy ?? ''}|${status ?? ''}|${limit ?? 'all'}',
+      defaultValue: [],
+      fetch: () async {
+        // Block non-followers from fetching posts of a private account.
+        if (!await _canViewUserPosts(uid)) return [];
+        var query = _sb.from('posts').select()
+            .eq('author_uid', uid)
+            .order('created_at', ascending: false);
+        // Shabdika 2.0: optional cap so profile grids stream only the first
+        // page; older posts load via fetchUserPostsPage (infinite scroll).
+        if (limit != null) query = query.limit(limit);
+        final data = await query;
+        var posts = data.map((m) => PostModel.fromSupabase(m))
+            .where((post) => !post.isDeleted && post.isOriginal && !_permanentlyDeletedIds.contains(post.id))
+            .toList();
+        if (postType != null && postType != 'All') {
+          posts = posts.where((p) => p.type == postType.toLowerCase()).toList();
+        }
+        if (status != null) {
+          posts = posts.where((p) => p.status == status).toList();
+        } else if (privacy == 'public') {
+          posts = posts.where((p) => p.status == 'published' && p.isPublic).toList();
+        } else if (privacy == 'private') {
+          posts = posts.where((p) => p.status == 'published' && !p.isPublic).toList();
+        }
+        return posts;
+      },
+    );
+  }
+
+  Stream<PostModel?> getPostStream(String postId) {
+    return _pollStream<PostModel?>(
+      cacheKey: 'post|$postId',
+      defaultValue: null,
+      interval: const Duration(seconds: 30),
+      fetch: () async {
+        final res = await _sb.from('posts').select().eq('id', postId).maybeSingle();
+        if (res == null) return null;
+        final post = PostModel.fromSupabase(res);
+        if (!await _canViewUserPosts(post.authorUid)) return null;
+        return post;
+      },
+    );
+  }
+
+  Stream<List<PostModel>> getEvergreenPostsStream() {
+    return _pollStream<List<PostModel>>(
+      cacheKey: 'evergreen',
+      defaultValue: [],
+      fetch: () async {
+        final data = await _sb.from('posts').select()
+            .eq('is_evergreen', true)
+            .order('created_at', ascending: false);
+        var posts = data.map((m) => PostModel.fromSupabase(m)).toList();
+        // Apply in-memory block cache first (instant, no extra DB round-trip).
+        final allBlocked = {..._myBlockedUids, ..._blockedByUids};
+        if (allBlocked.isNotEmpty) {
+          posts = posts.where((p) => !allBlocked.contains(p.authorUid)).toList();
+        }
+        return posts;
+      },
+    );
+  }
+
+  Stream<List<PostModel>> getPostsByHashtag(String hashtag) {
+    return _pollStream<List<PostModel>>(
+      cacheKey: 'hashtag|$hashtag',
+      defaultValue: [],
+      fetch: () async {
+        // Search caption for #hashtag text AND the tags array for stored tags.
+        // This covers both old posts (tags not populated) and new ones (tags stored).
+        final data = await _sb
+            .from('posts')
+            .select()
+            .eq('status', 'published')
+            .eq('is_public', true)
+            .ilike('caption', '%#$hashtag%')
+            .order('likes_count', ascending: false)
+            .limit(100);
+        // Also fetch posts that have the tag stored in the tags array.
+        final tagData = await _sb
+            .from('posts')
+            .select()
+            .eq('status', 'published')
+            .eq('is_public', true)
+            .contains('tags', [hashtag])
+            .order('likes_count', ascending: false)
+            .limit(100);
+        // Merge, deduplicate by id, sort by likes.
+        final merged = <String, Map<String, dynamic>>{};
+        for (final d in [...data, ...tagData]) {
+          merged[d['id'] as String] = d;
+        }
+        var posts = merged.values
+            .map((d) => PostModel.fromSupabase(d))
+            .where((p) => !p.isDeleted)
+            .toList()
+          ..sort((a, b) => b.likesCount.compareTo(a.likesCount));
+        // Strip posts from private accounts that the viewer doesn't follow.
+        final blocked = await _blockedPrivateAuthorUids(posts.map((p) => p.authorUid).toSet());
+        if (blocked.isNotEmpty) {
+          posts = posts.where((p) => !blocked.contains(p.authorUid)).toList();
+        }
+        return posts;
+      },
+    );
+  }
+
+  Stream<List<PostModel>> getRepostsStream(String uid) {
+    return _pollStream<List<PostModel>>(
+      cacheKey: 'reposts|$uid',
+      defaultValue: [],
+      fetch: () async {
+        final data = await _sb.from('posts').select()
+            .eq('reposted_by_uid', uid)
+            .order('created_at', ascending: false);
+        var reposts = data.map((e) => PostModel.fromSupabase(e))
+            .where((p) =>
+                !_permanentlyDeletedIds.contains(p.id) &&
+                (p.originalPostId == null || !_permanentlyDeletedIds.contains(p.originalPostId!)))
+            .toList();
+
+        // Older reposts don't have background_color copied — fetch from originals.
+        final missingColorIds = reposts
+            .where((p) => p.originalPostId != null &&
+                (p.backgroundColor == null || p.backgroundColor!.isEmpty))
+            .map((p) => p.originalPostId!)
+            .toSet()
+            .toList();
+        if (missingColorIds.isNotEmpty) {
+          try {
+            final originals = await _sb
+                .from('posts')
+                .select('id, background_color, text_color')
+                .inFilter('id', missingColorIds);
+            final colorMap = <String, Map<String, dynamic>>{
+              for (final o in originals) o['id'] as String: o,
+            };
+            reposts = reposts.map((p) {
+              if (p.originalPostId != null && colorMap.containsKey(p.originalPostId)) {
+                final orig = colorMap[p.originalPostId]!;
+                return p.copyWith(
+                  backgroundColor: orig['background_color'] as String? ?? p.backgroundColor,
+                  textColor: orig['text_color'] as String? ?? p.textColor,
+                );
+              }
+              return p;
+            }).toList();
+          } catch (_) {}
+        }
+        return reposts;
+      },
+    );
+  }
+
+  /// Computes writing streak and per-day post counts for the last 30 days.
+  /// Returns a map with keys:
+  ///   'currentStreak'   (int)
+  ///   'longestStreak'   (int, within last 60 days)
+  ///   'totalLast30'     (int)
+  ///   'weeklyAverage'   (double)
+  ///   'dailyCounts'     (Map<String, int>  — 'yyyy-MM-dd' → count, last 30 days)
+  Future<Map<String, dynamic>> getWritingStats(String uid) async {
+    final since60 = DateTime.now().toUtc().subtract(const Duration(days: 60));
+    final since7  = DateTime.now().toUtc().subtract(const Duration(days: 7));
+    final since = since60;
+    final data = await _sb
+        .from('posts')
+        .select('created_at')
+        .eq('author_uid', uid)
+        .eq('status', 'published')
+        .filter('original_post_id', 'is', 'null')
+        .gte('created_at', since.toIso8601String())
+        .order('created_at', ascending: false);
+
+    // ── Extra weekly stats (parallel fetches) ────────────────────────────────
+    final since7Str = since7.toIso8601String();
+    final futures = await Future.wait([
+      // 0 — comments made this week
+      _sb.from('comments').select('id').eq('author_uid', uid).gte('created_at', since7Str),
+      // 1 — reposts made this week
+      _sb.from('posts').select('id').eq('reposted_by_uid', uid).gte('created_at', since7Str),
+      // 2 — new followers this week
+      _sb.from('follows').select('id').eq('following_uid', uid).gte('created_at', since7Str),
+      // 3 — likes received this week (on original posts only)
+      _sb.from('engagements').select('id').eq('type', 'like').gte('created_at', since7Str),
+      // 4 — comments received this week
+      // 4 — unused placeholder (keep index alignment)
+      Future.value(<dynamic>[]),
+    ]);
+    final commentsThisWeek  = (futures[0] as dynamic).length as int;
+    final repostsThisWeek   = (futures[1] as dynamic).length as int;
+    final followersThisWeek = (futures[2] as dynamic).length as int;
+
+    // Group by local date string (yyyy-MM-dd).
+    final Map<String, int> countByDate = {};
+    for (final row in data) {
+      final dt = DateTime.tryParse(row['created_at'].toString())?.toLocal();
+      if (dt == null) continue;
+      final key =
+          '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+      countByDate[key] = (countByDate[key] ?? 0) + 1;
+    }
+
+    // Current streak — count backwards from today.
+    int currentStreak = 0;
+    final now = DateTime.now().toLocal();
+    for (int i = 0; i < 60; i++) {
+      final d = now.subtract(Duration(days: i));
+      final key =
+          '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+      if ((countByDate[key] ?? 0) > 0) {
+        currentStreak++;
+      } else if (i > 0) {
+        // Allow today to be zero without breaking the streak.
+        break;
+      }
+    }
+
+    // Longest streak within the window.
+    int longestStreak = 0;
+    int runningStreak = 0;
+    for (int i = 59; i >= 0; i--) {
+      final d = now.subtract(Duration(days: i));
+      final key =
+          '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+      if ((countByDate[key] ?? 0) > 0) {
+        runningStreak++;
+        if (runningStreak > longestStreak) longestStreak = runningStreak;
+      } else {
+        runningStreak = 0;
+      }
+    }
+
+    // Daily counts for the last 30 days only (for the chart).
+    final Map<String, int> last30 = {};
+    int total30 = 0;
+    for (int i = 29; i >= 0; i--) {
+      final d = now.subtract(Duration(days: i));
+      final key =
+          '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+      final cnt = countByDate[key] ?? 0;
+      last30[key] = cnt;
+      total30 += cnt;
+    }
+
+    return {
+      'currentStreak':    currentStreak,
+      'longestStreak':    longestStreak,
+      'totalLast30':      total30,
+      'weeklyAverage':    (total30 / 4.0),
+      'dailyCounts':      last30,
+      'commentsThisWeek': commentsThisWeek,
+      'repostsThisWeek':  repostsThisWeek,
+      'followersThisWeek': followersThisWeek,
+    };
+  }
+
+  Stream<List<PostModel>> getSavedPostsStream(String uid) {
+    return _pollStream<List<PostModel>>(
+      cacheKey: 'saved|$uid',
+      defaultValue: [],
+      fetch: () async {
+        final savedData = await _sb.from('engagements').select()
+            .eq('user_uid', uid)
+            .eq('type', 'save')
+            .order('created_at', ascending: false);
+        final postIds = savedData.map((e) => e['target_id'] as String).toList();
+        if (postIds.isEmpty) return [];
+        final postsData = await _sb.from('posts').select().inFilter('id', postIds);
+        return postsData.map((e) => PostModel.fromSupabase(e)).toList();
+      },
+    );
+  }
+
+  Stream<List<PostModel>> getChallengePosts(String challengeId, {required String category, required DateTime? startTime}) {
+    return _pollStream<List<PostModel>>(
+      cacheKey: 'cposts|$challengeId|$category',
+      defaultValue: [],
+      interval: const Duration(seconds: 45),
+      fetch: () async {
+        // 1. First, try to get posts explicitly marked with this challenge_id
+        final explicitData = await _sb.from('posts').select()
+            .eq('challenge_id', challengeId)
+            .eq('status', 'published')
+            .order('created_at', ascending: false);
+        
+        final explicitPosts = explicitData.map((e) => PostModel.fromSupabase(e)).toList();
+
+        // 2. Fallback/Legacy: Get Participants and match by timing/category
+        final pData = await _sb.from('challenge_participants').select('user_uid').eq('challenge_id', challengeId);
+        final pUids = pData.map((e) => e['user_uid'] as String).toList();
+        
+        if (pUids.isEmpty) return explicitPosts;
+
+        var query = _sb.from('posts').select()
+            .inFilter('author_uid', pUids)
+            .eq('status', 'published')
+            .isFilter('challenge_id', null); // Avoid duplicates with explicit check
+        
+        if (startTime != null) {
+          query = query.gte('created_at', startTime.toUtc().toIso8601String());
+        }
+
+        final legacyData = await query.order('created_at', ascending: false);
+        final legacyPosts = legacyData.map((e) => PostModel.fromSupabase(e)).toList();
+
+        // Filter legacy posts by flexible category matching in Dart
+        final filteredLegacy = legacyPosts.where((p) {
+          final cCat = category.toLowerCase().trim();
+          final pCat = p.category.toLowerCase().trim();
+          
+          if (cCat == pCat) return true;
+          if (cCat.contains(pCat) || pCat.contains(cCat)) return true;
+          
+          String normalize(String s) => s.replaceAll('&', 'and').replaceAll(RegExp(r'[^a-z0-9]'), '');
+          if (normalize(cCat) == normalize(pCat)) return true;
+          
+          return false;
+        }).toList();
+
+        // Merge and sort
+        final merged = [...explicitPosts, ...filteredLegacy];
+        merged.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+        return merged;
+      },
+    );
+  }
+
+  Future<List<Map<String, dynamic>>> getJoinedChallengesByCategory(String category) async {
+    final uid = currentUid;
+    if (uid == null) return [];
+    try {
+      // 1. Fetch active and upcoming challenges directly
+      final data = await _sb.from('challenges').select();
+      final list = List<Map<String, dynamic>>.from(data);
+      
+      // 2. Filter in Dart: must contain the user UID in 'participants' list AND match category
+      return list.where((c) {
+        // Status check
+        final status = c['status']?.toString().toLowerCase() ?? '';
+        if (status == 'ended' || status == 'results_announced') return false;
+
+        // Participation check (Main source of truth)
+        final participants = List<String>.from(c['participants'] ?? []);
+        if (!participants.contains(uid)) return false;
+        
+        // Category matching (Extremely flexible)
+        final cCat = (c['category']?.toString() ?? '').toLowerCase().trim();
+        final pCat = category.toLowerCase().trim();
+        
+        if (cCat == pCat) return true;
+        if (cCat.contains(pCat) || pCat.contains(cCat)) return true;
+        
+        String normalize(String s) => s.replaceAll('&', 'and').replaceAll(RegExp(r'[^a-z0-9]'), '');
+        if (normalize(cCat) == normalize(pCat)) return true;
+
+        // Any word overlap (3+ chars)
+        final cWords = cCat.split(RegExp(r'[^a-z0-9]')).where((w) => w.length >= 3).toSet();
+        final pWords = pCat.split(RegExp(r'[^a-z0-9]')).where((w) => w.length >= 3).toSet();
+        if (cWords.intersection(pWords).isNotEmpty) return true;
+
+        return false;
+      }).toList();
+    } catch (e) {
+      print('SupabaseService.getJoinedChallengesByCategory: $e');
+      return [];
+    }
+  }
+
+  Future<List<PostModel>> searchPosts(String query) async {
+    try {
+      final data = await _sb.from('posts').select().textSearch('search_vector', query).limit(20);
+      return data.map((m) => PostModel.fromSupabase(m)).toList();
+    } catch (e) {
+      print('SupabaseService.searchPosts: $e');
+      return [];
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> searchHashtags(String query) async {
+    final cleanQuery = query.replaceAll('#', '').trim().toLowerCase();
+    try {
+      if (cleanQuery.isEmpty) {
+        // Fast path: use pre-computed hashtags table if available.
+        try {
+          final tableRes = await _sb.from('hashtags').select().order('posts_count', ascending: false).limit(10);
+          if ((tableRes as List).isNotEmpty) return List<Map<String, dynamic>>.from(tableRes);
+        } catch (_) {}
+      }
+      // Count hashtags live from post captions AND stored tags array.
+      List<dynamic> data;
+      if (cleanQuery.isEmpty) {
+        data = await _sb.from('posts').select('caption, tags').eq('status', 'published').limit(200);
+      } else {
+        data = await _sb.from('posts').select('caption, tags')
+            .eq('status', 'published')
+            .ilike('caption', '%#$cleanQuery%')
+            .limit(100);
+      }
+      final tagCounts = <String, int>{};
+      for (final row in data) {
+        // Extract from caption text
+        final caption = (row['caption'] as String? ?? '').toLowerCase();
+        for (final match in RegExp(r'#(\w+)').allMatches(caption)) {
+          final tag = match.group(1)!;
+          if (cleanQuery.isEmpty || tag.startsWith(cleanQuery)) {
+            tagCounts[tag] = (tagCounts[tag] ?? 0) + 1;
+          }
+        }
+        // Also extract from stored tags array
+        final tags = List<String>.from(row['tags'] ?? []);
+        for (final tag in tags) {
+          final t = tag.toLowerCase();
+          if (cleanQuery.isEmpty || t.startsWith(cleanQuery)) {
+            tagCounts[t] = (tagCounts[t] ?? 0) + 1;
+          }
+        }
+      }
+      if (tagCounts.isEmpty && cleanQuery.isNotEmpty) {
+        // Fall back to hashtags table as last resort.
+        try {
+          final tableRes = await _sb.from('hashtags').select()
+              .ilike('name', '%$cleanQuery%')
+              .order('posts_count', ascending: false)
+              .limit(10);
+          return List<Map<String, dynamic>>.from(tableRes);
+        } catch (_) {}
+        return [];
+      }
+      final sorted = tagCounts.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+      return sorted.take(10).map((e) => <String, dynamic>{'name': e.key, 'posts_count': e.value}).toList();
+    } catch (e) {
+      debugPrint('SupabaseService.searchHashtags: $e');
+      return [];
+    }
+  }
+
+  Future<List<UserModel>> searchUsers(String query) async {
+    final cleanQuery = query.replaceAll('@', '').toLowerCase();
+    if (cleanQuery.isEmpty) return [];
+    try {
+      final res = await _sb.from('users').select()
+          .or('display_name.ilike.%$cleanQuery%,username.ilike.%$cleanQuery%')
+          .order('followers_count', ascending: false).limit(10);
+      return res.map((m) => UserModel.fromSupabase(m)).toList();
+    } catch (e) {
+      print('SupabaseService.searchUsers: $e');
+      return [];
+    }
+  }
+
+  Future<List<UserModel>> searchUsersForMention(String query) async {
+    final cleanQuery = query.replaceAll('@', '').toLowerCase();
+    final viewerUid = currentUid;
+    try {
+      final data = cleanQuery.isEmpty
+          ? await _sb.from('users').select().order('followers_count', ascending: false).limit(10)
+          : await _sb.from('users').select().ilike('username', '%$cleanQuery%').limit(10);
+      var users = data.map((e) => UserModel.fromSupabase(e)).toList();
+
+      // Never suggest the current user to themselves.
+      if (viewerUid != null) {
+        users = users.where((u) => u.uid != viewerUid).toList();
+      }
+
+      // Private accounts: only show in suggestions if the tagger already follows them.
+      // (Instagram rule: you can only tag a private user if you follow them.)
+      final privateUsers = users.where((u) => u.isPrivate).toList();
+      if (privateUsers.isNotEmpty) {
+        if (viewerUid == null) {
+          users = users.where((u) => !u.isPrivate).toList();
+        } else {
+          final followingSet = await _getFollowingSet(viewerUid);
+          users = users
+              .where((u) => !u.isPrivate || followingSet.contains(u.uid))
+              .toList();
+        }
+      }
+
+      return users;
+    } catch (e) {
+      print('SupabaseService.searchUsersForMention: $e');
+      return [];
+    }
+  }
+
+  Future<UserModel?> getUserProfile(String uid) async {
+    if (uid.isEmpty) return null;
+    // Serve from cache when available so callers (e.g. repeated FutureBuilders
+    // in fast-rebuilding screens) don't keep showing "Loading..." while a fresh
+    // fetch is in-flight.
+    final cached = _cache['user|$uid'];
+    if (cached is UserModel) return cached;
+    try {
+      final data = await _sb.from('users').select().eq('uid', uid).maybeSingle();
+      if (data == null) return null;
+      final model = UserModel.fromSupabase(data);
+      _cache['user|$uid'] = model;
+      return model;
+    } catch (e) {
+      print('SupabaseService.getUserProfile: $e');
+      return null;
+    }
+  }
+
+  Stream<UserModel?> getUserStream(String uid) {
+    return _pollStream<UserModel?>(
+      cacheKey: 'user|$uid',
+      defaultValue: null,
+      interval: const Duration(seconds: 60),
+      fetch: () async {
+        final data = await _sb.from('users').select().eq('uid', uid).maybeSingle();
+        return data == null ? null : UserModel.fromSupabase(data);
+      },
+    );
+  }
+
+  Stream<List<UserModel>> getUsersStream({required String searchQuery, String filter = 'All'}) {
+    return _pollStream<List<UserModel>>(
+      cacheKey: 'users|$searchQuery|$filter',
+      defaultValue: [],
+      interval: const Duration(seconds: 30),
+      fetch: () async {
+        final data = await _sb.from('users').select().neq('status', 'permanently_deleted');
+
+        var users = data.map((m) => UserModel.fromSupabase(m)).toList();
+        if (searchQuery.isNotEmpty) {
+          final q = searchQuery.toLowerCase();
+          users = users.where((u) =>
+            u.name.toLowerCase().contains(q) ||
+            u.username.toLowerCase().contains(q)).toList();
+        }
+        
+        // UI logic for header would go here, provided via build context in Widget
+        
+        switch (filter) {
+          case 'Verified': return users.where((u) => u.isVerified).toList();
+          case 'Pending': return users.where((u) => u.verificationStatus == 'pending').toList();
+          case 'Blocked': return users.where((u) => u.isBlocked).toList();
+          default: return users;
+        }
+      },
+    );
+  }
+
+
+  Future<void> updateProfile({String? name, String? bio, String? location, String? username}) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    final Map<String, dynamic> updates = {};
+    if (name != null) updates['display_name'] = name;
+    if (bio != null) updates['bio'] = bio;
+    if (location != null) updates['location'] = location;
+    if (username != null && username.isNotEmpty) {
+      updates['username'] = '@${username.replaceAll('@', '')}';
+    }
+    if (updates.isNotEmpty) {
+      updates['last_profile_update'] = DateTime.now().toUtc().toIso8601String();
+      await _sb.from('users').update(updates).eq('uid', uid);
+      await AuthService.instance.loadProfile();
+      // Push fresh data immediately so the profile screen reflects changes without waiting for the next poll
+      final fresh = await getUserProfile(uid);
+      if (fresh != null) {
+        _refreshUserInStreams(uid);
+      }
+      // Shabdika 2.0: award +10 once when the profile becomes complete
+      // (bio + username + photo). Idempotent server-side RPC.
+      try {
+        await _sb.rpc('check_profile_completion', params: {'p_user_uid': uid});
+      } catch (e) {
+        print('SupabaseService.check_profile_completion: $e');
+      }
+    }
+  }
+
+  /// Evaluates weekly engagement thresholds and awards or removes the three
+  /// weekly earned badges: hot_writer, beloved, spark.
+  /// Safe to call on every session start — internally rate-limited to once per day
+  /// using SharedPreferences so it never spams the DB.
+  Future<void> runWeeklyBadgePipeline() async {
+    final uid = currentUid;
+    if (uid == null) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final lastRun = prefs.getString('badge_pipeline_run');
+      final todayKey = DateTime.now().toLocal().toIso8601String().substring(0, 10);
+      if (lastRun == todayKey) return; // Already ran today.
+      await prefs.setString('badge_pipeline_run', todayKey);
+
+      final since = DateTime.now().toUtc().subtract(const Duration(days: 7));
+      final sinceStr = since.toIso8601String();
+
+      // Posts in last 7 days (writing activity).
+      final postsThisWeek = await _sb
+          .from('posts')
+          .select('id')
+          .eq('author_uid', uid)
+          .eq('status', 'published')
+          .filter('original_post_id', 'is', 'null')
+          .gte('created_at', sinceStr);
+
+      // Likes received on my posts in last 7 days.
+      final likesThisWeek = await _sb
+          .from('engagements')
+          .select('id')
+          .eq('type', 'like')
+          .gte('created_at', sinceStr)
+          .inFilter('target_id',
+              (postsThisWeek as List).map((r) => r['id'] as String).toList());
+
+      // Comments received on my posts in last 7 days.
+      final commentsReceivedThisWeek = await _sb
+          .from('comments')
+          .select('id')
+          .gte('created_at', sinceStr)
+          .inFilter('post_id',
+              (postsThisWeek).map((r) => r['id'] as String).toList());
+
+      // Comments MADE by me in last 7 days (active_commenter badge).
+      final commentsMadeThisWeek = await _sb
+          .from('comments')
+          .select('id')
+          .eq('author_uid', uid)
+          .gte('created_at', sinceStr);
+
+      // Reposts MADE by me in last 7 days (connector badge).
+      final repostsMadeThisWeek = await _sb
+          .from('posts')
+          .select('id')
+          .eq('reposted_by_uid', uid)
+          .gte('created_at', sinceStr);
+
+      final postCount         = (postsThisWeek           as List).length;
+      final likeCount         = (likesThisWeek            as List).length;
+      final commentCount      = (commentsReceivedThisWeek as List).length;
+      final commentsMadeCount = (commentsMadeThisWeek     as List).length;
+      final repostsMadeCount  = (repostsMadeThisWeek      as List).length;
+
+      final row = await _sb.from('users').select('badges').eq('uid', uid).maybeSingle();
+      final currentBadges = List<String>.from(row?['badges'] ?? []);
+      final previousBadges = List<String>.from(currentBadges);
+
+      bool changed = false;
+      void setBadge(String badge, bool earned) {
+        if (earned && !currentBadges.contains(badge)) {
+          currentBadges.add(badge);
+          changed = true;
+        } else if (!earned && currentBadges.contains(badge)) {
+          currentBadges.remove(badge);
+          changed = true;
+        }
+      }
+
+      setBadge('hot_writer',        postCount         >= 5);
+      setBadge('beloved',           likeCount         >= 20);
+      setBadge('spark',             commentCount      >= 10);
+      setBadge('active_commenter',  commentsMadeCount >= 5);
+      setBadge('connector',         repostsMadeCount  >= 3);
+
+      if (changed) {
+        await _sb.from('users').update({'badges': currentBadges}).eq('uid', uid);
+        unawaited(AuthService.instance.loadProfile());
+        // Fire badge_earned notifications for newly earned badges.
+        final newlyEarned = currentBadges.where((b) => !previousBadges.contains(b));
+        for (final badge in newlyEarned) {
+          unawaited(triggerNotification(
+            recipientUid: uid,
+            type: 'badge_earned',
+            targetId: 'badge_$badge',
+            content: badge,
+          ));
+        }
+      }
+    } catch (e) {
+      print('SupabaseService.runWeeklyBadgePipeline: $e');
+    }
+  }
+
+  Future<void> updateProfilePrivacy(bool isPrivate) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    await _sb.from('users').update({'is_private': isPrivate}).eq('uid', uid);
+    // Update cache immediately so the settings screen reflects instantly.
+    final cached = _cache['user|$uid'];
+    if (cached is UserModel) {
+      final updated = cached.copyWith(isPrivate: isPrivate);
+      _cache['user|$uid'] = updated;
+      _notifyPollStreams('user|$uid', updated);
+    }
+    unawaited(AuthService.instance.loadProfile());
+  }
+
+  Future<void> updateProfileImage(String? imagePath) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    try {
+      String? imageUrl;
+      if (imagePath != null) {
+        imageUrl = await uploadMedia(file: File(imagePath), path: 'avatars/$uid', bucket: 'profile_images');
+      }
+      await _sb.from('users').update({'photo_url': imageUrl}).eq('uid', uid);
+      await AuthService.instance.loadProfile();
+    } catch (e) {
+      print('SupabaseService.updateProfileImage: $e');
+      rethrow;
+    }
+  }
+
+  Future<void> updateUserFcmToken(String uid, String? token) async {
+    try {
+      await _sb.from('users').update({
+        'fcm_token': token,
+        'last_token_update': DateTime.now().toIso8601String(),
+      }).eq('uid', uid);
+    } catch (e) {
+      print('SupabaseService.updateUserFcmToken: $e');
+    }
+  }
+
+  Future<void> saveProfileInfo({
+    required String name, required String username, required String bio,
+    required String location, String? profileImageUrl,
+  }) async {
+    final uid = currentUid;
+    final email = _sb.auth.currentUser?.email?.toLowerCase();
+    if (uid == null) throw Exception('No user UID found');
+
+    // If this email was pre-registered as a staff admin, promote them on the
+    // spot — admin role + verified badge — so the badge appears immediately on
+    // their first profile view without a separate flow.
+    final isPreApprovedAdmin = email != null && await _maybeAutoVerifyAdmin(email);
+
+    final profileData = <String, dynamic>{
+      'display_name': name,
+      'username': username,
+      'bio': bio,
+      'location': location,
+      'onboarding_complete': true,
+      if (profileImageUrl != null) 'photo_url': profileImageUrl,
+      if (isPreApprovedAdmin) 'role': 'admin',
+      if (isPreApprovedAdmin) 'is_verified': true,
+    };
+
+    if (email != null) {
+      // Check if a row with this email already exists (migrated Firebase user)
+      final existing = await _sb.from('users').select('uid, onboarding_complete').eq('email', email).limit(1);
+      if (existing.isNotEmpty) {
+        final wasOnboarded = existing.first['onboarding_complete'] == true;
+        // UPDATE existing row by email — preserves original UID and all FK references
+        await _sb.from('users').update(profileData).eq('email', email);
+        await AuthService.instance.loadProfile();
+        // Send welcome email if this is the first time they complete onboarding.
+        if (!wasOnboarded) {
+          unawaited(EmailService.instance.sendWelcomeEmail(email, name));
+        }
+        return;
+      }
+    }
+
+    // Brand-new user — insert
+    await _sb.from('users').upsert({
+      ...profileData,
+      'uid': uid,
+      if (email != null) 'email': email,
+    }, onConflict: 'uid');
+    await AuthService.instance.loadProfile();
+    // Fire-and-forget welcome email — don't block the onboarding flow.
+    if (email != null) {
+      unawaited(EmailService.instance.sendWelcomeEmail(email, name));
+    }
+  }
+
+  Future<bool> isUsernameAvailable(String username) async {
+    final res = await _sb.from('users').select('username').eq('username', '@$username').maybeSingle();
+    return res == null;
+  }
+
+  Future<String?> getUidByUsername(String username) async {
+    final clean = username.startsWith('@') ? username : '@$username';
+    final data = await _sb.from('users').select('uid').eq('username', clean).maybeSingle();
+    return data?['uid'] as String?;
+  }
+
+  Future<void> syncUserCounts(String uid) async {
+    try {
+      final data = await _sb.from('posts').select('id')
+          .eq('author_uid', uid)
+          .eq('status', 'published')
+          .filter('original_post_id', 'is', 'null')  // exclude reposts
+          .not('is_public', 'eq', false);       // include true + NULL (treated as public)
+      final publicCount = (data as List).length;
+      await _sb.from('users').update({'public_posts_count': publicCount}).eq('uid', uid);
+      
+      // Update cache and notify UI listeners instantly
+      final userKey = 'user|$uid';
+      final cachedUser = _cache[userKey];
+      if (cachedUser is UserModel) {
+        final updated = cachedUser.copyWith(publicPostsCount: publicCount);
+        _cache[userKey] = updated;
+        _notifyPollStreams(userKey, updated);
+      } else {
+        _cache.remove(userKey);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> reactivateAccount() async {
+    final uid = currentUid;
+    if (uid == null) return;
+    // Defensive: refuse self-reactivation if admin has blocked this account.
+    final row = await _sb.from('users').select('is_blocked').eq('uid', uid).maybeSingle();
+    if (row != null && row['is_blocked'] == true) {
+      throw Exception('Account is suspended by an administrator and cannot be reactivated.');
+    }
+    await _sb.from('users').update({'status': 'active'}).eq('uid', uid);
+  }
+
+  Future<void> deactivateAccount() async {
+    final uid = currentUid;
+    if (uid == null) return;
+    await _sb.from('users').update({'status': 'suspended'}).eq('uid', uid);
+    await AuthService.instance.signOut();
+  }
+
+  Future<void> deleteAccount(String password) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    await AuthService.instance.verifyPassword(password);
+    await _sb.from('users').delete().eq('uid', uid);
+    await AuthService.instance.signOut();
+  }
+
+  Future<void> updateCategories(List<String> categories) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    await _sb.from('users').update({'categories': categories}).eq('uid', uid);
+  }
+
+  Future<void> completeOnboarding() async {
+    final uid = currentUid;
+    if (uid == null) return;
+    await _sb.from('users').update({'onboarding_complete': true}).eq('uid', uid);
+  }
+
+  Future<bool> isOnboardingComplete() async {
+    final uid = currentUid;
+    if (uid == null) return false;
+    final res = await _sb.from('users').select('onboarding_complete').eq('uid', uid).maybeSingle();
+    return res?['onboarding_complete'] ?? false;
+  }
+
+  Future<List<Map<String, dynamic>>> getSuggestedWriters() async {
+    final uid = currentUid;
+    final allBlocked = {..._myBlockedUids, ..._blockedByUids};
+    try {
+      List<dynamic> data;
+      if (uid != null) {
+        data = await _sb.from('users').select().neq('uid', uid)
+            .order('followers_count', ascending: false).limit(20);
+      } else {
+        data = await _sb.from('users').select()
+            .order('followers_count', ascending: false).limit(20);
+      }
+      final writers = data.map((e) => e as Map<String, dynamic>).toList();
+      if (allBlocked.isEmpty) return writers.take(10).toList();
+      return writers
+          .where((w) => !allBlocked.contains(w['uid']?.toString()))
+          .take(10)
+          .toList();
+    } catch (e) {
+      print('SupabaseService.getSuggestedWriters: $e');
+      return [];
+    }
+  }
+
+  Stream<List<CommentModel>> getCommentsStream(String postId) {
+    return _pollStream<List<CommentModel>>(
+      cacheKey: 'cmts|$postId',
+      defaultValue: [],
+      interval: const Duration(seconds: 30),
+      fetch: () async {
+        final data = await _sb.from('comments').select()
+            .eq('post_id', postId)
+            .order('created_at', ascending: true);
+        return data.map((m) => CommentModel.fromSupabase(m)).toList();
+      },
+    );
+  }
+
+  Future<void> addComment(String postId, CommentModel comment) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    
+    final cacheKey = 'cmts|$postId';
+    final cached = _cache[cacheKey] as List<CommentModel>? ?? [];
+    
+    // Create a temporary ID for the 'posting' comment
+    final tempId = 'temp_${DateTime.now().millisecondsSinceEpoch}';
+    final tempComment = comment.copyWith(
+      id: tempId,
+      status: 'posting', // Assuming CommentModel has a status field or similar
+    );
+
+    // Optimistic UI: Add the 'posting' comment immediately
+    final updated = [tempComment, ...cached];
+    _cache[cacheKey] = updated;
+    _notifyPollStreams(cacheKey, updated);
+    
+    _adjustPostStatInCache(postId, 'commentsCount', 1);
+
+    try {
+      // Use live profile at insert time — never trust cached UI data for the author fields.
+      final profile = AuthService.instance.currentProfile;
+      final result = await _sb.from('comments').insert({
+        'post_id': postId, 'author_uid': uid,
+        'author_name': profile?.name ?? comment.authorName,
+        'author_image': profile?.profileImageUrl ?? comment.authorImage,
+        'content': comment.content, 'parent_id': comment.parentId,
+      }).select().single();
+      
+      final realComment = CommentModel.fromSupabase(result);
+      
+      // Replace the 'posting' comment with the real one smoothly
+      final latestCached = _cache[cacheKey] as List<CommentModel>? ?? [];
+      final finalCmtList = latestCached.map((c) => (c.id == tempId) ? realComment : c).toList();
+      _cache[cacheKey] = finalCmtList;
+      _notifyPollStreams(cacheKey, finalCmtList);
+      
+      await _sb.rpc('increment_comments', params: {'post_id': postId});
+      unawaited(_upsertWeeklyStats(uid, 'comments_count'));
+      _updatePostCommentCount(postId, 1);
+      
+      final post = await getPost(postId);
+      if (post != null && post.authorUid != uid) {
+        await triggerNotification(
+          recipientUid: post.authorUid,
+          type: comment.parentId != null ? 'reply' : 'comment',
+          targetId: postId,
+          content: comment.content,
+        );
+      }
+    } catch (e) {
+      // Revert optimistic add
+      final latestCached = _cache[cacheKey] as List<CommentModel>? ?? [];
+      final reverted = latestCached.where((c) => c.id != tempId).toList();
+      _cache[cacheKey] = reverted;
+      _notifyPollStreams(cacheKey, reverted);
+      _adjustPostStatInCache(postId, 'commentsCount', -1);
+      print('SupabaseService.addComment: $e');
+    }
+  }
+
+  Future<void> updateComment(String postId, String commentId, String text) async {
+    try {
+      await _sb.from('comments').update({'content': text}).eq('id', commentId);
+    } catch (e) {
+      print('SupabaseService.updateComment: $e');
+      rethrow;
+    }
+  }
+
+  Future<void> deleteComment(String postId, String commentId) async {
+    try {
+      await _sb.from('comments').delete().eq('id', commentId);
+      await _sb.rpc('decrement_comments', params: {'post_id': postId});
+      _updatePostCommentCount(postId, -1);
+    } catch (e) {
+      print('SupabaseService.deleteComment: $e');
+      rethrow;
+    }
+  }
+
+  Future<void> toggleCommentLike(String postId, String commentId) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    try {
+      final isLiked = await _sb.from('comment_likes').select()
+          .eq('user_id', uid).eq('comment_id', commentId).maybeSingle();
+      if (isLiked != null) {
+        await _sb.from('comment_likes').delete().eq('user_id', uid).eq('comment_id', commentId);
+        await _sb.rpc('decrement_comment_likes', params: {'comment_id_param': commentId});
+      } else {
+        await _sb.from('comment_likes').insert({'user_id': uid, 'comment_id': commentId});
+        await _sb.rpc('increment_comment_likes', params: {'comment_id_param': commentId});
+      }
+    } catch (e) {
+      print('SupabaseService.toggleCommentLike: $e');
+    }
+  }
+
+  Stream<bool> isCommentLikedStream(String postId, String commentId) {
+    final uid = currentUid;
+    if (uid == null) return Stream.value(false);
+    return _pollStream<bool>(
+      cacheKey: 'clike|$uid|$commentId',
+      defaultValue: false,
+      interval: const Duration(seconds: 30),
+      fetch: () async {
+        final data = await _sb.from('comment_likes').select()
+            .eq('user_id', uid)
+            .eq('comment_id', commentId)
+            .maybeSingle();
+        return data != null;
+      },
+    );
+  }
+
+  Future<void> followUser(String targetUid) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    // Optimistic cache update so the next stream poll returns the new state.
+    _cache['flwing|$uid|$targetUid'] = true;
+    _notifyPollStreams('flwing|$uid|$targetUid', true);
+    
+    // Update counts optimistically for both users
+    _adjustUserStatInCache(uid, 'followingCount', 1);
+    _adjustUserStatInCache(targetUid, 'followersCount', 1);
+
+    // Patch the followers list of the target user if it's currently cached
+    final followersKey = 'flwers|$targetUid';
+    final cachedFollowers = _cache[followersKey];
+    final myProfile = AuthService.instance.currentProfile;
+    if (cachedFollowers is List<UserModel> && myProfile != null) {
+      if (!cachedFollowers.any((u) => u.uid == uid)) {
+        final updated = [myProfile, ...cachedFollowers];
+        _cache[followersKey] = updated;
+        _notifyPollStreams(followersKey, updated);
+      }
+    }
+
+    try {
+      await _sb.from('follows').insert({'follower_uid': uid, 'following_uid': targetUid});
+      await _sb.rpc('increment_following', params: {'user_uid': uid});
+      await _sb.rpc('increment_followers', params: {'user_uid': targetUid});
+      await triggerNotification(recipientUid: targetUid, type: 'follow', targetId: uid);
+    } catch (e) {
+      _cache['flwing|$uid|$targetUid'] = false; // revert on error
+      _notifyPollStreams('flwing|$uid|$targetUid', false);
+      _adjustUserStatInCache(uid, 'followingCount', -1);
+      _adjustUserStatInCache(targetUid, 'followersCount', -1);
+      print('SupabaseService.followUser: $e');
+    }
+  }
+
+  Future<void> unfollowUser(String targetUid) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    // Optimistic cache update so the next stream poll returns the new state.
+    _cache['flwing|$uid|$targetUid'] = false;
+    _notifyPollStreams('flwing|$uid|$targetUid', false);
+
+    // Update counts optimistically for both users
+    _adjustUserStatInCache(uid, 'followingCount', -1);
+    _adjustUserStatInCache(targetUid, 'followersCount', -1);
+
+    // Patch the followers list of the target user if it's currently cached
+    final followersKey = 'flwers|$targetUid';
+    final cachedFollowers = _cache[followersKey];
+    if (cachedFollowers is List<UserModel>) {
+      final updated = cachedFollowers.where((u) => u.uid != uid).toList();
+      _cache[followersKey] = updated;
+      _notifyPollStreams(followersKey, updated);
+    }
+
+    try {
+      await _sb.from('follows').delete().match({'follower_uid': uid, 'following_uid': targetUid});
+      await _sb.rpc('decrement_following', params: {'user_uid': uid});
+      await _sb.rpc('decrement_followers', params: {'user_uid': targetUid});
+    } catch (e) {
+      _cache['flwing|$uid|$targetUid'] = true; // revert on error
+      _notifyPollStreams('flwing|$uid|$targetUid', true);
+      _adjustUserStatInCache(uid, 'followingCount', 1);
+      _adjustUserStatInCache(targetUid, 'followersCount', 1);
+      print('SupabaseService.unfollowUser: $e');
+    }
+  }
+
+  /// Returns the cached follow state without triggering a network call.
+  /// Used as [StreamBuilder.initialData] so buttons show the right label instantly.
+  bool? getCachedFollowState(String targetUid) {
+    final uid = currentUid;
+    if (uid == null) return null;
+    return _cache['flwing|$uid|$targetUid'] as bool?;
+  }
+
+  // ── Follow request system ─────────────────────────────────────────────────
+
+  /// Returns 'following' | 'requested' | 'none' for the current user → [targetUid].
+  Stream<String> getFollowStatusStream(String targetUid) {
+    final uid = currentUid;
+    if (uid == null) return Stream.value('none');
+    return _pollStream<String>(
+      cacheKey: 'flwstatus|$uid|$targetUid',
+      defaultValue: 'none',
+      interval: const Duration(seconds: 20),
+      fetch: () async {
+        final followRow = await _sb.from('follows').select()
+            .eq('follower_uid', uid).eq('following_uid', targetUid).maybeSingle();
+        if (followRow != null) return 'following';
+        final reqRow = await _sb.from('follow_requests').select()
+            .eq('requester_uid', uid).eq('target_uid', targetUid).maybeSingle();
+        return reqRow != null ? 'requested' : 'none';
+      },
+    );
+  }
+
+  String? getCachedFollowStatus(String targetUid) {
+    final uid = currentUid;
+    if (uid == null) return null;
+    return _cache['flwstatus|$uid|$targetUid'] as String?;
+  }
+
+  Future<void> sendFollowRequest(String targetUid) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    _cache['flwstatus|$uid|$targetUid'] = 'requested';
+    _notifyPollStreams('flwstatus|$uid|$targetUid', 'requested');
+    try {
+      await _sb.from('follow_requests').insert({'requester_uid': uid, 'target_uid': targetUid});
+      await triggerNotification(recipientUid: targetUid, type: 'follow_request', targetId: uid);
+    } catch (e) {
+      _cache['flwstatus|$uid|$targetUid'] = 'none';
+      _notifyPollStreams('flwstatus|$uid|$targetUid', 'none');
+      print('SupabaseService.sendFollowRequest: $e');
+    }
+  }
+
+  Future<void> cancelFollowRequest(String targetUid) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    _cache['flwstatus|$uid|$targetUid'] = 'none';
+    _notifyPollStreams('flwstatus|$uid|$targetUid', 'none');
+    try {
+      await _sb.from('follow_requests').delete()
+          .eq('requester_uid', uid).eq('target_uid', targetUid);
+    } catch (e) {
+      _cache['flwstatus|$uid|$targetUid'] = 'requested';
+      _notifyPollStreams('flwstatus|$uid|$targetUid', 'requested');
+      print('SupabaseService.cancelFollowRequest: $e');
+    }
+  }
+
+  /// Accept [requesterUid]'s follow request — moves them into followers.
+  Future<void> acceptFollowRequest(String requesterUid) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    try {
+      await _sb.from('follows').insert({'follower_uid': requesterUid, 'following_uid': uid});
+      await _sb.from('follow_requests').delete()
+          .eq('requester_uid', requesterUid).eq('target_uid', uid);
+      await _sb.rpc('increment_following', params: {'user_uid': requesterUid});
+      await _sb.rpc('increment_followers', params: {'user_uid': uid});
+      // Update the requester's status cache so their button updates.
+      _cache['flwstatus|$requesterUid|$uid'] = 'following';
+      _notifyPollStreams('flwstatus|$requesterUid|$uid', 'following');
+      _adjustUserStatInCache(uid, 'followersCount', 1);
+      _adjustUserStatInCache(requesterUid, 'followingCount', 1);
+      // Notify the requester that their request was accepted.
+      await triggerNotification(recipientUid: requesterUid, type: 'follow_accepted', targetId: uid);
+    } catch (e) {
+      print('SupabaseService.acceptFollowRequest: $e');
+    }
+  }
+
+  Future<void> declineFollowRequest(String requesterUid) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    try {
+      await _sb.from('follow_requests').delete()
+          .eq('requester_uid', requesterUid).eq('target_uid', uid);
+    } catch (e) {
+      print('SupabaseService.declineFollowRequest: $e');
+    }
+  }
+
+  /// Stream of pending follow requests addressed to the current user.
+  Stream<List<Map<String, dynamic>>> getPendingFollowRequestsStream() {
+    final uid = currentUid;
+    if (uid == null) return Stream.value([]);
+    return _pollStream<List<Map<String, dynamic>>>(
+      cacheKey: 'flwreqs|$uid',
+      defaultValue: [],
+      interval: const Duration(seconds: 20),
+      fetch: () async {
+        final rows = await _sb.from('follow_requests').select()
+            .eq('target_uid', uid)
+            .order('created_at', ascending: false);
+        return List<Map<String, dynamic>>.from(rows);
+      },
+    );
+  }
+
+  /// Removes [followerUid] from the current user's followers list.
+  /// Patches the followers cache immediately for instant UI removal.
+  Future<void> removeFollower(String followerUid) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    // Optimistic: remove from local followers cache so the list updates instantly.
+    final followersKey = 'flwers|$uid';
+    final cached = _cache[followersKey];
+    if (cached is List<UserModel>) {
+      final updated = cached.where((u) => u.uid != followerUid).toList();
+      _cache[followersKey] = updated;
+      _notifyPollStreams(followersKey, updated);
+    }
+    
+    // Update counts optimistically for both users
+    _adjustUserStatInCache(uid, 'followersCount', -1);
+    _adjustUserStatInCache(followerUid, 'followingCount', -1);
+    
+    // Also update follow state for the current user viewing that person
+    _cache['flwing|$followerUid|$uid'] = false;
+    _notifyPollStreams('flwing|$followerUid|$uid', false);
+
+    try {
+      await _sb.from('follows').delete().match({'follower_uid': followerUid, 'following_uid': uid});
+      await _sb.rpc('decrement_following', params: {'user_uid': followerUid});
+      await _sb.rpc('decrement_followers', params: {'user_uid': uid});
+    } catch (e) {
+      print('SupabaseService.removeFollower: $e');
+      // Revert if possible (simple reload is safer for complex state)
+      _cache.remove(followersKey);
+    }
+  }
+
+  Stream<bool> isFollowingStream(String targetUid) {
+    final uid = currentUid;
+    if (uid == null) return Stream.value(false);
+    return _pollStream<bool>(
+      cacheKey: 'flwing|$uid|$targetUid',
+      defaultValue: false,
+      interval: const Duration(seconds: 30),
+      fetch: () async {
+        final data = await _sb.from('follows').select()
+            .eq('follower_uid', uid)
+            .eq('following_uid', targetUid)
+            .maybeSingle();
+        return data != null;
+      },
+    );
+  }
+
+  Stream<List<UserModel>> getFollowersStream(String uid) {
+    return _pollStream<List<UserModel>>(
+      cacheKey: 'flwers|$uid',
+      defaultValue: [],
+      fetch: () async {
+        final maps = await _sb.from('follows').select().eq('following_uid', uid);
+        final uids = maps.map((m) => m['follower_uid'] as String).toList();
+        if (uids.isEmpty) return [];
+        final data = await _sb.from('users').select().inFilter('uid', uids);
+        return data.map((m) => UserModel.fromSupabase(m))
+            .where((u) => !isEitherBlocked(u.uid))
+            .toList();
+      },
+    );
+  }
+
+  Stream<List<UserModel>> getFollowingStream(String uid) {
+    return _pollStream<List<UserModel>>(
+      cacheKey: 'flwing_list|$uid',
+      defaultValue: [],
+      fetch: () async {
+        final maps = await _sb.from('follows').select().eq('follower_uid', uid);
+        final uids = maps.map((m) => m['following_uid'] as String).toList();
+        if (uids.isEmpty) return [];
+        final data = await _sb.from('users').select().inFilter('uid', uids);
+        return data.map((m) => UserModel.fromSupabase(m))
+            .where((u) => !isEitherBlocked(u.uid))
+            .toList();
+      },
+    );
+  }
+
+  Future<void> toggleLike(String postId, {String? originalPostId}) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    final targetId = originalPostId ?? postId;
+    
+    // Optimistic social state patch
+    final likeKey = 'liked|$uid|$targetId';
+    final wasLiked = _cache[likeKey] as bool? ?? false;
+    _cache[likeKey] = !wasLiked;
+    _notifyPollStreams(likeKey, !wasLiked);
+    _adjustPostStatInCache(targetId, 'likesCount', wasLiked ? -1 : 1);
+
+    try {
+      final existing = await _sb.from('engagements').select()
+          .eq('user_uid', uid).eq('target_id', targetId).eq('type', 'like').maybeSingle();
+      if (existing != null) {
+        await _sb.from('engagements').delete().eq('id', existing['id']);
+        await _sb.rpc('decrement_likes', params: {'post_id': targetId});
+      } else {
+        await _sb.from('engagements').insert({'user_uid': uid, 'target_id': targetId, 'type': 'like'});
+        await _sb.rpc('increment_likes', params: {'post_id': targetId});
+        final post = await getPost(targetId);
+        if (post != null && post.authorUid != uid) {
+          await triggerNotification(recipientUid: post.authorUid, type: 'like', targetId: targetId);
+        }
+      }
+    } catch (e) {
+      // Revert on error
+      _cache[likeKey] = wasLiked;
+      _notifyPollStreams(likeKey, wasLiked);
+      _adjustPostStatInCache(targetId, 'likesCount', wasLiked ? 1 : -1);
+      print('SupabaseService.toggleLike: $e');
+    }
+  }
+
+  Future<void> toggleRepost(PostModel post) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    final targetId = post.originalPostId ?? post.id;
+    
+    // Optimistic social state patch
+    final rptKey = 'rpted|$uid|$targetId';
+    final wasRpted = _cache[rptKey] as bool? ?? false;
+    _cache[rptKey] = !wasRpted;
+    _notifyPollStreams(rptKey, !wasRpted);
+    _adjustPostStatInCache(targetId, 'repostsCount', wasRpted ? -1 : 1);
+
+    try {
+      final isReposted = await _sb.from('posts').select()
+          .eq('reposted_by_uid', uid).eq('original_post_id', targetId).maybeSingle();
+      if (isReposted != null) {
+        await _sb.from('posts').delete().eq('id', isReposted['id']);
+        await _sb.rpc('decrement_reposts', params: {'post_id': targetId});
+      } else {
+        await _sb.from('posts').insert({
+          'id': const Uuid().v4(),
+          'author_uid': post.authorUid, 'author_name': post.authorName,
+          'author_image': post.authorImage, 'title': post.title, 'content': post.content,
+          'type': post.type, 'category': post.category, 'cover_image_url': post.coverImageUrl,
+          'audio_url': post.audioUrl, 'original_post_id': targetId, 'reposted_by_uid': uid,
+          'reposted_by_name': AuthService.instance.currentProfile?.name ?? 'Someone',
+          'reposted_by_image': AuthService.instance.currentProfile?.profileImageUrl,
+          'created_at': DateTime.now().toUtc().toIso8601String(),
+          'is_public': true, 'is_original': false, 'status': 'published',
+          'background_color': post.backgroundColor, 'text_color': post.textColor,
+        });
+        await _sb.rpc('increment_reposts', params: {'post_id': targetId});
+        unawaited(_upsertWeeklyStats(uid, 'reposts_count'));
+        if (post.authorUid != uid) {
+          await triggerNotification(recipientUid: post.authorUid, type: 'repost', targetId: targetId);
+        }
+        // Fan-out: notify reposter's followers so they discover the shared content.
+        // Pass original author UID so they are excluded (they get the direct notification above).
+        unawaited(_fanOutRepostToFollowers(uid, targetId, post.authorUid));
+      }
+    } catch (e) {
+      // Revert on error
+      _cache[rptKey] = wasRpted;
+      _notifyPollStreams(rptKey, wasRpted);
+      _adjustPostStatInCache(targetId, 'repostsCount', wasRpted ? 1 : -1);
+      print('SupabaseService.toggleRepost: $e');
+    }
+  }
+
+  /// Batch-inserts a 'repost_activity' notification for the reposter's
+  /// followers so they see the shared content in their feed.
+  ///
+  /// Privacy rule: only notify a follower if they can actually access the
+  /// original post. A follower can access it when either:
+  ///   (a) the original author's profile is public, OR
+  ///   (b) the follower also follows the original author (mutual access).
+  /// If neither holds (private author + follower doesn't follow them), the
+  /// follower cannot open the post, so we skip the notification entirely.
+  Future<void> _fanOutRepostToFollowers(String reposterUid, String targetId, String originalAuthorUid) async {
+    try {
+      // Fetch the reposter's followers (cap at 100 for cheap insert).
+      final rows = await _sb
+          .from('follows')
+          .select('follower_uid')
+          .eq('following_uid', reposterUid)
+          .limit(100);
+      if (rows.isEmpty) return;
+
+      final reposterProfile = await getUserProfile(reposterUid);
+      final reposterName = reposterProfile?.name ?? 'Someone';
+      final reposterImage = reposterProfile?.profileImageUrl;
+      final now = DateTime.now().toUtc().toIso8601String();
+
+      // Check whether the original author is private.
+      final authorProfile = await getUserProfile(originalAuthorUid);
+      final authorIsPrivate = authorProfile?.isPrivate ?? false;
+
+      // If the original author is private, fetch their followers so we know
+      // which of the reposter's followers are allowed to see the post.
+      Set<String>? authorFollowerSet;
+      if (authorIsPrivate) {
+        final authorFollowerRows = await _sb
+            .from('follows')
+            .select('follower_uid')
+            .eq('following_uid', originalAuthorUid);
+        authorFollowerSet = authorFollowerRows
+            .map((r) => r['follower_uid'] as String?)
+            .whereType<String>()
+            .toSet();
+      }
+
+      final notifications = rows
+          .map((r) => r['follower_uid'] as String?)
+          .whereType<String>()
+          // Exclude the reposter themselves AND the original author
+          // (original author already receives a direct 'repost' notification).
+          .where((followerUid) =>
+              followerUid != reposterUid && followerUid != originalAuthorUid)
+          // Privacy gate: skip followers who cannot access a private author's posts.
+          .where((followerUid) =>
+              !authorIsPrivate || (authorFollowerSet?.contains(followerUid) ?? false))
+          .map((followerUid) => {
+                'recipient_uid': followerUid,
+                'sender_uid': reposterUid,
+                'sender_name': reposterName,
+                'sender_image': reposterImage,
+                'type': 'repost_activity',
+                'target_id': targetId,
+                'created_at': now,
+              })
+          .toList();
+
+      if (notifications.isEmpty) return;
+      await _sb.from('notifications').insert(notifications);
+
+      // Push to each follower's device so they get a system notification
+      // even when the app is backgrounded or killed.
+      for (final n in notifications) {
+        _dispatchPushNotification(
+          recipientUid: n['recipient_uid'] as String,
+          senderName: reposterName,
+          type: 'repost_activity',
+          targetId: targetId,
+          senderUid: reposterUid,
+        );
+      }
+    } catch (e) {
+      print('SupabaseService._fanOutRepostToFollowers: $e');
+    }
+  }
+
+  /// Notifies up to 200 followers when a new post is published.
+  /// Capped at 200 to keep the insert cheap; large accounts are sampled.
+  Future<void> _fanOutNewPostToFollowers(String authorUid, String postId, String postTitle) async {
+    try {
+      final rows = await _sb
+          .from('follows')
+          .select('follower_uid')
+          .eq('following_uid', authorUid)
+          .limit(200);
+      if (rows.isEmpty) return;
+
+      final authorProfile = await getUserProfile(authorUid);
+      final authorName = authorProfile?.name ?? 'Someone';
+      final authorImage = authorProfile?.profileImageUrl;
+      final now = DateTime.now().toUtc().toIso8601String();
+
+      final notifications = rows
+          .map((r) => r['follower_uid'] as String?)
+          .whereType<String>()
+          .where((uid) => uid != authorUid)
+          .map((uid) => {
+                'recipient_uid': uid,
+                'sender_uid': authorUid,
+                'sender_name': authorName,
+                'sender_image': authorImage,
+                'type': 'new_post',
+                'target_id': postId,
+                'content': postTitle,
+                'created_at': now,
+              })
+          .toList();
+
+      if (notifications.isEmpty) return;
+      await _sb.from('notifications').insert(notifications);
+
+      for (final n in notifications) {
+        _dispatchPushNotification(
+          recipientUid: n['recipient_uid'] as String,
+          senderName: authorName,
+          type: 'new_post',
+          targetId: postId,
+          content: postTitle,
+          senderUid: authorUid,
+        );
+      }
+    } catch (e) {
+      print('SupabaseService._fanOutNewPostToFollowers: $e');
+    }
+  }
+
+  Future<void> toggleSavePost(String postId) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    // Optimistic social state patch
+    final saveKey = 'saved_s|$uid|$postId';
+    final wasSaved = _cache[saveKey] as bool? ?? false;
+    _cache[saveKey] = !wasSaved;
+    _notifyPollStreams(saveKey, !wasSaved);
+
+    try {
+      final existing = await _sb.from('engagements').select()
+          .eq('user_uid', uid).eq('target_id', postId).eq('type', 'save').maybeSingle();
+      if (existing != null) {
+        await _sb.from('engagements').delete().eq('id', existing['id']);
+      } else {
+        await _sb.from('engagements').insert({'user_uid': uid, 'target_id': postId, 'type': 'save'});
+      }
+    } catch (e) {
+      _cache[saveKey] = wasSaved;
+      _notifyPollStreams(saveKey, wasSaved);
+      print('SupabaseService.toggleSavePost: $e');
+    }
+  }
+
+  Stream<bool> isPostLikedStream(String targetId) {
+    final uid = currentUid;
+    if (uid == null) return Stream.value(false);
+    return _pollStream<bool>(
+      cacheKey: 'liked|$uid|$targetId',
+      defaultValue: false,
+      interval: const Duration(seconds: 30),
+      fetch: () async {
+        final data = await _sb.from('engagements').select()
+            .eq('user_uid', uid)
+            .eq('target_id', targetId)
+            .eq('type', 'like')
+            .maybeSingle();
+        return data != null;
+      },
+    );
+  }
+
+  Stream<bool> isPostRepostedStream(String targetId) {
+    final uid = currentUid;
+    if (uid == null) return Stream.value(false);
+    return _pollStream<bool>(
+      cacheKey: 'rpted|$uid|$targetId',
+      defaultValue: false,
+      interval: const Duration(seconds: 30),
+      fetch: () async {
+        final data = await _sb.from('posts').select()
+            .eq('reposted_by_uid', uid)
+            .eq('original_post_id', targetId)
+            .maybeSingle();
+        return data != null;
+      },
+    );
+  }
+
+  /// Batch-loads liked / saved / reposted state for a list of post IDs in
+  /// three parallel queries instead of 3×N per-post stream subscriptions.
+  /// Returns maps of postId → true for each state.
+  Future<Map<String, Map<String, bool>>> getBatchSocialState(List<String> postIds) async {
+    final uid = currentUid;
+    if (uid == null || postIds.isEmpty) return {'liked': {}, 'saved': {}, 'reposted': {}};
+    try {
+      final results = await Future.wait([
+        _sb.from('engagements').select('target_id')
+            .eq('user_uid', uid).eq('type', 'like').inFilter('target_id', postIds),
+        _sb.from('engagements').select('target_id')
+            .eq('user_uid', uid).eq('type', 'save').inFilter('target_id', postIds),
+        _sb.from('posts').select('original_post_id')
+            .eq('reposted_by_uid', uid).inFilter('original_post_id', postIds),
+      ]);
+      return {
+        'liked':    {for (final r in results[0]) r['target_id']      as String: true},
+        'saved':    {for (final r in results[1]) r['target_id']      as String: true},
+        'reposted': {for (final r in results[2]) (r['original_post_id'] ?? '') as String: true},
+      };
+    } catch (e) {
+      debugPrint('getBatchSocialState: $e');
+      return {'liked': {}, 'saved': {}, 'reposted': {}};
+    }
+  }
+
+  Stream<bool> isPostSavedStream(String targetId) {
+    final uid = currentUid;
+    if (uid == null) return Stream.value(false);
+    return _pollStream<bool>(
+      cacheKey: 'saved_s|$uid|$targetId',
+      defaultValue: false,
+      interval: const Duration(seconds: 30),
+      fetch: () async {
+        final data = await _sb.from('engagements').select()
+            .eq('user_uid', uid)
+            .eq('target_id', targetId)
+            .eq('type', 'save')
+            .maybeSingle();
+        return data != null;
+      },
+    );
+  }
+
+  Stream<List<UserModel>> getPostLikesStream(String postId) {
+    return _pollStream<List<UserModel>>(
+      cacheKey: 'plikes|$postId',
+      defaultValue: [],
+      fetch: () async {
+        final maps = await _sb.from('engagements').select()
+            .eq('target_id', postId)
+            .eq('type', 'like');
+        final uids = maps.map((m) => m['user_uid'] as String).toList();
+        if (uids.isEmpty) return [];
+        final usersData = await _sb.from('users').select().inFilter('uid', uids);
+        return usersData.map((u) => UserModel.fromSupabase(u)).toList();
+      },
+    );
+  }
+
+  Stream<int> getUnreadNotificationCount() {
+    final uid = currentUid;
+    if (uid == null) return Stream.value(0);
+    return _pollStream<int>(
+      cacheKey: 'ncount|$uid',
+      defaultValue: 0,
+      interval: const Duration(seconds: 60),
+      fetch: () async {
+        final data = await _sb.from('notifications').select()
+            .eq('recipient_uid', uid)
+            .eq('is_read', false);
+        return data.length;
+      },
+    );
+  }
+
+  Stream<List<NotificationModel>> getNotificationsStream() {
+    final uid = currentUid;
+    if (uid == null) return Stream.value([]);
+    return _pollStream<List<NotificationModel>>(
+      cacheKey: 'notifs|$uid',
+      defaultValue: [],
+      interval: const Duration(seconds: 60),
+      fetch: () async {
+        final data = await _sb.from('notifications').select()
+            .eq('recipient_uid', uid)
+            .order('created_at', ascending: false);
+        final allBlocked = {..._myBlockedUids, ..._blockedByUids};
+        return data.map((m) => NotificationModel.fromSupabase(m))
+            .where((n) => allBlocked.isEmpty || !allBlocked.contains(n.senderUid))
+            .toList();
+      },
+    );
+  }
+
+  Future<void> sendAdminNotificationToUser({
+    required String recipientUid,
+    required String title,
+    required String body,
+  }) async {
+    try {
+      // Use a SECURITY DEFINER RPC so the insert bypasses RLS entirely —
+      // direct table inserts fail when the admin's auth.uid() doesn't satisfy
+      // the existing notifications INSERT policy.
+      await _sb.rpc('send_admin_notification', params: {
+        'p_recipient_uid': recipientUid,
+        'p_sender_uid': currentUid ?? '',
+        'p_title': title,
+        'p_body': body,
+      });
+      // Fire-and-forget FCM push via the same dispatcher every other type uses.
+      _dispatchPushNotification(
+        recipientUid: recipientUid,
+        senderName: title,
+        type: 'admin',
+        targetId: '',
+        content: body,
+        senderUid: currentUid,
+      );
+    } catch (e) {
+      debugPrint('SupabaseService.sendAdminNotificationToUser: $e');
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> getNotificationTemplates() async {
+    try {
+      final res = await _sb.from('notification_templates').select().order('created_at', ascending: false);
+      return List<Map<String, dynamic>>.from(res as List);
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> saveNotificationTemplate({required String name, required String title, required String body}) async {
+    try {
+      await _sb.from('notification_templates').insert({'name': name, 'title': title, 'body': body});
+    } catch (e) {
+      debugPrint('SupabaseService.saveNotificationTemplate: $e');
+      rethrow;
+    }
+  }
+
+  Future<void> deleteNotificationTemplate(String id) async {
+    try {
+      await _sb.from('notification_templates').delete().eq('id', id);
+    } catch (e) {
+      debugPrint('SupabaseService.deleteNotificationTemplate: $e');
+      rethrow;
+    }
+  }
+
+  Future<void> markNotificationAsRead(String notificationId) async {
+    try {
+      await _sb.from('notifications').update({'is_read': true}).eq('id', notificationId);
+    } catch (e) {
+      print('SupabaseService.markNotificationAsRead: $e');
+    }
+  }
+
+  Future<void> markAllNotificationsRead() async {
+    final uid = currentUid;
+    if (uid == null) return;
+    try {
+      await _sb.from('notifications').update({'is_read': true})
+          .eq('recipient_uid', uid).eq('is_read', false);
+    } catch (e) {
+      print('SupabaseService.markAllNotificationsRead: $e');
+    }
+  }
+
+  /// Persists the user's FCM device token so the server can push to it.
+  Future<void> saveFcmToken(String token) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    try {
+      await _sb.from('users').update({'fcm_token': token}).eq('uid', uid);
+    } catch (e) {
+      print('SupabaseService.saveFcmToken: $e');
+    }
+  }
+
+  Future<void> triggerNotification({
+    required String recipientUid,
+    required String type,
+    required String targetId,
+    String? content,
+  }) async {
+    final uid = currentUid;
+    if (uid == null || uid == recipientUid) return;
+    try {
+      final senderProfile = await getUserProfile(uid);
+      final senderName = senderProfile?.name ?? 'Someone';
+      final senderImage = senderProfile?.profileImageUrl;
+      final existing = await _sb.from('notifications').select()
+          .eq('recipient_uid', recipientUid).eq('type', type)
+          .eq('target_id', targetId).eq('is_read', false).maybeSingle();
+      if (existing != null) {
+        await _sb.from('notifications').update({
+          'count': (existing['count'] as int) + 1,
+          'sender_name': senderName,
+          'sender_uid': uid,
+          'created_at': DateTime.now().toUtc().toIso8601String(),
+        }).eq('id', existing['id']);
+      } else {
+        await _sb.from('notifications').insert({
+          'recipient_uid': recipientUid, 'sender_uid': uid, 'sender_name': senderName,
+          'sender_image': senderImage, 'type': type, 'target_id': targetId, 'content': content,
+        });
+      }
+      // Dispatch push to the recipient's device even when the app is killed.
+      _dispatchPushNotification(
+        recipientUid: recipientUid,
+        senderName: senderName,
+        type: type,
+        targetId: targetId,
+        content: content,
+        senderUid: uid,
+      );
+    } catch (e) {
+      print('SupabaseService.triggerNotification: $e');
+    }
+  }
+
+  /// Fire-and-forget: look up the recipient's FCM token and invoke the edge
+  /// function that calls FCM HTTP v1 API. Errors are silently swallowed so a
+  /// Human-readable label for a badge ID.
+  String _badgeLabel(String badgeId) {
+    const labels = {
+      'hot_writer':       'Hot Writer',
+      'beloved':          'Beloved',
+      'spark':            'Spark',
+      'active_commenter': 'Active Commenter',
+      'connector':        'Connector',
+      'verified':         'Verified Creator',
+      'top_voice':        'Top Voice',
+      'contest_winner':   'Contest Winner',
+      'rising':           'Rising Star',
+    };
+    return labels[badgeId] ?? badgeId;
+  }
+
+  /// missing token never breaks the core notification insert above.
+  void _dispatchPushNotification({
+    required String recipientUid,
+    required String senderName,
+    required String type,
+    required String targetId,
+    String? content,
+    String? senderUid,
+  }) async {
+    try {
+      final rows = await _sb
+          .from('users')
+          .select('fcm_token')
+          .eq('uid', recipientUid)
+          .maybeSingle();
+      final token = rows?['fcm_token'] as String?;
+      if (token == null || token.isEmpty) return;
+
+      String title;
+      String body;
+      switch (type) {
+        case 'like':
+          title = 'Someone loves your work!';
+          body = '$senderName liked your post';
+          break;
+        case 'comment':
+          title = 'New comment on your post';
+          body = '$senderName commented: ${content ?? ''}';
+          break;
+        case 'follow':
+          title = 'New follower!';
+          body = '$senderName started following you';
+          break;
+        case 'repost':
+          title = 'Your post was shared!';
+          body = '$senderName shared your post';
+          break;
+        case 'repost_activity':
+          title = 'New activity from $senderName';
+          body = '$senderName shared a post';
+          break;
+        case 'reply':
+          title = 'New reply on your comment';
+          body = '$senderName replied: ${content ?? ''}';
+          break;
+        case 'follow_request':
+          title = 'New follow request';
+          body = '$senderName wants to follow you';
+          break;
+        case 'follow_accepted':
+          title = 'Follow request accepted';
+          body = '$senderName accepted your follow request';
+          break;
+        case 'system':
+          title = 'शब्दिका';
+          body = content ?? 'You have a system notification';
+          break;
+        case 'admin_warn':
+          title = 'A notice from the moderation team';
+          body = content ?? 'You have received a moderation notice';
+          break;
+        case 'vote':
+          title = 'New vote on your entry!';
+          body = '$senderName voted for your challenge submission';
+          break;
+        case 'mention':
+          final count = int.tryParse(content ?? '1') ?? 1;
+          title = 'You were tagged!';
+          body = count > 1
+              ? '$senderName tagged you and ${count - 1} other${count - 1 == 1 ? '' : 's'} in a post'
+              : '$senderName tagged you in a post';
+          break;
+        case 'live_room':
+          title = '$senderName is Live now! 🎙️';
+          body = content != null && content.isNotEmpty ? content : 'Join them now';
+          break;
+        case 'room_invite':
+          title = 'You\'re invited to a live room!';
+          body = '$senderName invited you to join: ${content ?? 'Live Room'}';
+          break;
+        case 'live_room_join_request':
+          title = 'New Stage Request 🙋';
+          body = '$senderName wants to join your live room: ${content ?? ''}';
+          break;
+        case 'live_room_speak_request':
+          title = 'New Speak Request 🎤';
+          body = '$senderName wants to speak in your live room';
+          break;
+        case 'live_room_accepted':
+          title = 'You\'re in! 🎉';
+          body = 'Your request to join "${content ?? 'the live room'}" was accepted';
+          break;
+        case 'streak_milestone':
+          final days = content ?? '7';
+          title = '$days-day writing streak! 🔥';
+          body = 'You\'ve maintained a $days-day streak. Keep the fire burning!';
+          break;
+        case 'points':
+          title = 'Points awarded! ⭐';
+          body = content ?? 'You earned new reward points';
+          break;
+        case 'certificate':
+          title = 'Certificate available! 🏆';
+          body = content ?? 'Your certificate is ready to view and download';
+          break;
+        case 'leaderboard':
+          title = 'Leaderboard update 🏅';
+          body = content ?? 'Check your rank in the monthly rewards';
+          break;
+        case 'badge_earned':
+          final badgeName = _badgeLabel(content ?? '');
+          title = 'New badge earned! 🏅';
+          body = 'You earned the "$badgeName" badge on शब्दिका';
+          break;
+        case 'new_post':
+          title = '$senderName posted something new';
+          body = (content != null && content.isNotEmpty) ? '"$content"' : 'A new piece is waiting for you';
+          break;
+        case 'admin':
+          title = senderName;  // admin stores the custom notification title in senderName
+          body = content ?? 'You have a message from admin';
+          break;
+        default:
+          title = 'शब्दिका';
+          body = content ?? 'You have a new notification';
+      }
+
+      await _sb.functions.invoke(
+        'send-push-notification',
+        body: {
+          'token': token,
+          'title': title,
+          'body': body,
+          'data': {
+            'type': type,
+            'targetId': targetId,
+            if (senderUid != null) 'senderUid': senderUid,
+          },
+        },
+      );
+    } catch (e) {
+      print('SupabaseService._dispatchPushNotification: $e');
+    }
+  }
+
+  Stream<Map<String, dynamic>> getAdminStatsStream() {
+    return _pollStream<Map<String, dynamic>>(
+      cacheKey: 'astats',
+      defaultValue: {'totalUsers': 0, 'totalPosts': 0, 'pendingReports': 0, 'verifiedUsers': 0},
+      interval: const Duration(seconds: 30),
+      fetch: () async {
+        int totalUsers = 0, totalPosts = 0, pendingReports = 0, verifiedUsers = 0;
+        try { totalUsers = await _sb.from('users').count(); } catch (_) {}
+        try { totalPosts = await _sb.from('posts').count(); } catch (_) {}
+        try { pendingReports = (await _sb.from('reports').select('id').eq('status', 'pending')).length; } catch (_) {}
+        try { verifiedUsers = (await _sb.from('users').select('uid').eq('is_verified', true)).length; } catch (_) {}
+        return {'totalUsers': totalUsers, 'totalPosts': totalPosts, 'pendingReports': pendingReports, 'verifiedUsers': verifiedUsers};
+      },
+    );
+  }
+
+  Stream<List<PostReport>> getPendingReportsStream() {
+    return _pollStream<List<PostReport>>(
+      cacheKey: 'rpts',
+      defaultValue: [],
+      interval: const Duration(seconds: 30),
+      fetch: () async {
+        final data = await _sb.from('post_reports').select()
+            .eq('status', 'pending')
+            .order('created_at', ascending: false);
+        return data.map((d) => PostReport.fromSupabase(d)).toList();
+      },
+    );
+  }
+
+  Future<void> resolveReport(
+    String reportId,
+    String action, {
+    required String authorUid,
+    required String postId,
+  }) async {
+    // Mark report resolved
+    if (action == 'ignore') {
+      await _sb.rpc('admin_ignore_report', params: {'r_id': reportId});
+    } else {
+      await _sb.from('post_reports').update({'status': 'resolved'}).eq('id', reportId);
+    }
+
+    // Act on the content / user via RPC to bypass RLS
+    if (action == 'warn_user') {
+      await _sb.rpc('admin_warn_user', params: {
+        'u_id': authorUid,
+        'warn_content': 'Your post has been reviewed by the moderation team and a formal warning has been issued. Please review community guidelines.',
+      }).catchError((e) => print('Warn failed: $e'));
+    } else if (action == 'delete_post') {
+      await _sb.rpc('admin_delete_post', params: {'p_id': postId}).catchError((e) => print('Delete failed: $e'));
+      postDeletedNotifier.value = postId;
+      
+      // Notify them it was deleted
+      await _sb.rpc('admin_warn_user', params: {
+        'u_id': authorUid,
+        'warn_content': 'Your post has been removed by the moderation team for violating community guidelines.',
+      }).catchError((_) => null);
+    }
+
+    // Refresh reports stream instantly
+    try {
+      final fresh = await _sb.from('post_reports').select()
+          .eq('status', 'pending')
+          .order('created_at', ascending: false);
+      final list = fresh.map((d) => PostReport.fromSupabase(d)).toList();
+      _cache['rpts'] = list;
+      _notifyPollStreams('rpts', list);
+    } catch (_) {}
+  }
+
+  /// Sends a community-guidelines warning notification to a user.
+  /// Used by in-app admin moderation (e.g., comment deletion with a warning).
+  Future<void> adminWarnUser({
+    required String targetUid,
+    required String reason,
+  }) async {
+    try {
+      await _sb.rpc('admin_warn_user', params: {
+        'u_id': targetUid,
+        'warn_content': reason,
+      });
+      _dispatchPushNotification(
+        recipientUid: targetUid,
+        senderName: 'Moderation Team',
+        type: 'admin_warn',
+        targetId: '',
+        content: reason,
+        senderUid: currentUid,
+      );
+    } catch (e) {
+      print('SupabaseService.adminWarnUser: $e');
+    }
+  }
+
+  /// Pre-seeds the poll-stream cache with a known profile.
+  /// Called before subscribing to getOwnProfileStream() so the first emission
+  /// is the real profile rather than the null default value.
+  void preSeedUserProfile(UserModel profile) {
+    _cache['user|${profile.uid}'] = profile;
+  }
+
+  /// Stream of the currently logged-in user's own profile.
+  /// Re-emits instantly whenever the admin suspends / unblocks this user
+  /// because [_refreshUserInStreams] pushes to the same 'user|{uid}' cache key.
+  Stream<UserModel?> getOwnProfileStream() {
+    final uid = currentUid;
+    if (uid == null) return const Stream.empty();
+    return _pollStream<UserModel?>(
+      cacheKey: 'user|$uid',
+      defaultValue: null,
+      interval: const Duration(seconds: 60),
+      fetch: () => getUserProfile(uid),
+    );
+  }
+
+  Future<void> sendAdminNotification({
+    required String recipientUid,
+    required String message,
+  }) async {
+    try {
+      await _sb.rpc('admin_warn_user', params: {
+        'u_id': recipientUid,
+        'warn_content': message,
+      });
+      _dispatchPushNotification(
+        recipientUid: recipientUid,
+        senderName: 'Moderation Team',
+        type: 'admin_warn',
+        targetId: '',
+        content: message,
+        senderUid: currentUid,
+      );
+    } catch (e) {
+      print('sendAdminNotification via RPC failed: $e');
+    }
+  }
+
+  Future<void> blockUser(String uid, {Duration? duration, String? reason}) async {
+    final expiry = duration != null ? DateTime.now().add(duration).toIso8601String() : null;
+    
+    try {
+      await _sb.rpc('admin_block_user', params: {
+        'target_uid': uid,
+        'admin_reason': reason ?? 'Violation of community guidelines',
+        'expiry_at': expiry,
+      }).timeout(const Duration(seconds: 10));
+    } catch (e) {
+      // Fallback to direct update if RPC is not yet created
+      print('Admin RPC failed, falling back to direct update: $e');
+      final row = await _sb.from('users').select('block_count').eq('uid', uid).maybeSingle();
+      final currentBlockCount = (row?['block_count'] as int?) ?? 0;
+      final res = await _sb.from('users').update({
+        'is_blocked': true,
+        'block_expires_at': expiry,
+        'block_reason': reason,
+        'block_count': currentBlockCount + 1,
+      }).eq('uid', uid).select().timeout(const Duration(seconds: 10));
+
+      if (res.isEmpty) {
+        final exists = await _sb.from('users').select('uid').eq('uid', uid).maybeSingle();
+        if (exists == null) throw Exception('No user found with UID $uid');
+        throw Exception('RLS Permission Denied: Admin does not have UPDATE rights. Please run the SQL RPC fix.');
+      }
+    }
+    _refreshUserInStreams(uid);
+  }
+
+  Future<void> suspendUser(String uid, {String? reason}) async {
+    try {
+      await _sb.rpc('admin_suspend_user', params: {
+        'target_uid': uid,
+        'admin_reason': reason ?? 'Violation of community guidelines',
+      }).timeout(const Duration(seconds: 10));
+    } catch (e) {
+      // Fallback to direct update if RPC is not yet created
+      print('Admin RPC failed, falling back to direct update: $e');
+      final row = await _sb.from('users').select('strikes').eq('uid', uid).maybeSingle();
+      final currentStrikes = (row?['strikes'] as int?) ?? 0;
+      final res = await _sb.from('users').update({
+        'status': 'suspended',
+        'is_blocked': true,
+        'block_reason': reason,
+        'strikes': currentStrikes + 1,
+      }).eq('uid', uid).select().timeout(const Duration(seconds: 10));
+
+      if (res.isEmpty) {
+        final exists = await _sb.from('users').select('uid').eq('uid', uid).maybeSingle();
+        if (exists == null) throw Exception('No user found with UID $uid');
+        throw Exception('RLS Permission Denied: Admin does not have UPDATE rights. Please run the SQL RPC fix.');
+      }
+    }
+    _refreshUserInStreams(uid);
+  }
+
+  Future<void> unsuspendUser(String uid) async {
+    try {
+      await _sb.rpc('admin_unsuspend_user', params: {'target_uid': uid})
+          .timeout(const Duration(seconds: 10));
+    } catch (e) {
+      print('Admin RPC failed, falling back to direct update: $e');
+      await _sb.from('users').update({
+        'status': 'active',
+        'is_blocked': false,
+        'block_reason': null,
+        'block_expires_at': null,
+      }).eq('uid', uid);
+    }
+    _refreshUserInStreams(uid);
+  }
+
+  Future<void> unblockUser(String uid) async {
+    await _sb.from('users').update({'is_blocked': false, 'block_expires_at': null, 'block_reason': null}).eq('uid', uid);
+    _refreshUserInStreams(uid);
+  }
+
+  // ── User-to-User Blocking ──────────────────────────────────────────────────
+
+  /// Loads the block cache from the database. Call once after login.
+  Future<void> loadBlockCache() async {
+    final uid = currentUid;
+    if (uid == null) return;
+    try {
+      final data = await _sb.from('user_blocks').select('blocker_uid, blocked_uid');
+      _myBlockedUids = Set<String>.from(
+        data.where((r) => r['blocker_uid'] == uid).map((r) => r['blocked_uid'] as String),
+      );
+      _blockedByUids = Set<String>.from(
+        data.where((r) => r['blocked_uid'] == uid).map((r) => r['blocker_uid'] as String),
+      );
+    } catch (e) {
+      debugPrint('loadBlockCache: $e');
+    }
+  }
+
+  bool isBlockedByMe(String targetUid) => _myBlockedUids.contains(targetUid);
+  bool isBlockedByThem(String targetUid) => _blockedByUids.contains(targetUid);
+  bool isEitherBlocked(String targetUid) =>
+      _myBlockedUids.contains(targetUid) || _blockedByUids.contains(targetUid);
+
+  /// Blocks [targetUid]: inserts into user_blocks, removes follows/requests both ways.
+  Future<void> blockUserByMe(String targetUid) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    await _sb.from('user_blocks').upsert(
+      {'blocker_uid': uid, 'blocked_uid': targetUid},
+      onConflict: 'blocker_uid,blocked_uid',
+    );
+    _myBlockedUids.add(targetUid);
+    _cache['block|$targetUid'] = true;
+    _notifyPollStreams('block|$targetUid', true);
+    // Signal all screens (home feed, etc.) to purge this user's content instantly.
+    userBlockedNotifier.value = targetUid;
+    // Remove follows and pending requests in both directions.
+    await Future.wait([
+      _sb.from('follows').delete().eq('follower_uid', uid).eq('following_uid', targetUid),
+      _sb.from('follows').delete().eq('follower_uid', targetUid).eq('following_uid', uid),
+      _sb.from('follow_requests').delete().eq('requester_uid', uid).eq('target_uid', targetUid),
+      _sb.from('follow_requests').delete().eq('requester_uid', targetUid).eq('target_uid', uid),
+    ]);
+  }
+
+  /// Unblocks [targetUid]. Both parties can interact again after this.
+  Future<void> unblockUserByMe(String targetUid) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    await _sb.from('user_blocks').delete()
+        .eq('blocker_uid', uid).eq('blocked_uid', targetUid);
+    _myBlockedUids.remove(targetUid);
+    _cache['block|$targetUid'] = false;
+    _notifyPollStreams('block|$targetUid', false);
+  }
+
+  /// Reactive stream that immediately emits on block/unblock actions.
+  Stream<bool> isBlockedByMeStream(String targetUid) {
+    return _pollStream<bool>(
+      cacheKey: 'block|$targetUid',
+      defaultValue: isBlockedByMe(targetUid),
+      interval: const Duration(seconds: 30),
+      fetch: () async => isBlockedByMe(targetUid),
+    );
+  }
+
+  Stream<List<Map<String, dynamic>>> getMyBlocksStream() {
+    final uid = currentUid;
+    if (uid == null) return Stream.value([]);
+    return _pollStream<List<Map<String, dynamic>>>(
+      cacheKey: 'myblocks|$uid',
+      defaultValue: [],
+      interval: const Duration(seconds: 60),
+      fetch: () async {
+        final data = await _sb.from('user_blocks')
+            .select('blocked_uid, created_at')
+            .eq('blocker_uid', uid)
+            .order('created_at', ascending: false);
+        return List<Map<String, dynamic>>.from(data);
+      },
+    );
+  }
+
+  /// Permanently deletes a user: blacklists their email and calls a single
+  /// SECURITY DEFINER RPC that bypasses RLS to hard-delete all content,
+  /// the public.users row, and the auth.users row — nothing can come back.
+  Future<void> deleteUserPermanently(String uid, {required String reason}) async {
+    // 1. Fetch email before deletion (needed for blacklist).
+    final profile = await getUserProfile(uid);
+    final email = profile?.email ?? '';
+
+    // 2. Blacklist email first — banned even if the RPC below partially fails.
+    if (email.isNotEmpty) {
+      await blacklistEmail(email, reason: reason, bannedByUid: currentUid ?? '');
+    }
+
+    // 3. One SECURITY DEFINER RPC deletes all content + public.users + auth.users.
+    //    Runs as postgres (bypasses every RLS policy) — the only reliable way
+    //    for an admin client to delete another user's rows.
+    await _sb.rpc('admin_delete_user_permanently', params: {'p_uid': uid});
+
+    // 4. Remove from in-memory caches so the list updates without waiting for poll.
+    _removeUserFromCaches(uid);
+  }
+
+  Future<void> blacklistEmail(String email, {required String reason, required String bannedByUid}) async {
+    final normalised = email.trim().toLowerCase();
+    try {
+      // Use SECURITY DEFINER RPC — bypasses RLS, runs as the DB owner.
+      await _sb.rpc('admin_upsert_email_blacklist', params: {
+        'p_email': normalised,
+        'p_reason': reason,
+        'p_banned_by': bannedByUid,
+      });
+    } catch (e) {
+      // Non-fatal: the user is already marked permanently_deleted.
+      // Blacklisting is a secondary safeguard; log and continue.
+      print('SupabaseService.blacklistEmail: $e');
+    }
+  }
+
+  Future<bool> isEmailBlacklisted(String email) async {
+    final normalised = email.trim().toLowerCase();
+    try {
+      // Direct table query is blocked by RLS (FOR ALL USING false).
+      // Use the SECURITY DEFINER RPC which bypasses RLS.
+      final res = await _sb.rpc('check_email_blacklisted', params: {'p_email': normalised});
+      return res == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _removeUserFromCaches(String uid) {
+    _cache.remove('user|$uid');
+    for (final key in _cache.keys.toList()) {
+      final val = _cache[key];
+      if (val is List<UserModel>) {
+        final filtered = val.where((u) => u.uid != uid).toList();
+        if (filtered.length != val.length) {
+          _cache[key] = filtered;
+          _notifyPollStreams(key, filtered);
+        }
+      }
+    }
+    _saveCacheToDisk();
+  }
+
+  Future<void> _refreshUserInStreams(String uid) async {
+    try {
+      final fresh = await getUserProfile(uid);
+      if (fresh != null) {
+        _cache['user|$uid'] = fresh;
+        _notifyPollStreams('user|$uid', fresh);
+        _patchUserInListCaches(fresh);
+      }
+    } catch (e) {
+      print('SupabaseService._refreshUserInStreams error: $e');
+    }
+  }
+
+  /// Replaces a user inside every cached users-list (keys like 'users|q|filter')
+  /// so admin views stay correct after block/suspend/unsuspend even across
+  /// log-out / log-in cycles where the list cache is read from disk.
+  void _patchUserInListCaches(UserModel updated) {
+    final keys = _cache.keys.where((k) => k.startsWith('users|')).toList();
+    for (final key in keys) {
+      final list = _cache[key];
+      if (list is List<UserModel>) {
+        // Apply filter semantics so a now-blocked user appears in the 'Blocked'
+        // filter and disappears from non-matching ones.
+        final filterPart = key.split('|').length >= 3 ? key.split('|')[2] : 'All';
+        final searchPart = key.split('|').length >= 2 ? key.split('|')[1] : '';
+        bool matchesFilter(UserModel u) {
+          switch (filterPart) {
+            case 'Verified': return u.isVerified;
+            case 'Pending': return u.verificationStatus == 'pending';
+            case 'Blocked': return u.isBlocked;
+            default: return true;
+          }
+        }
+        bool matchesSearch(UserModel u) {
+          if (searchPart.isEmpty) return true;
+          final q = searchPart.toLowerCase();
+          return u.name.toLowerCase().contains(q) || u.username.toLowerCase().contains(q);
+        }
+        final without = list.where((u) => u.uid != updated.uid).toList();
+        final shouldInclude = matchesFilter(updated) && matchesSearch(updated);
+        final patched = shouldInclude ? [updated, ...without] : without;
+        _cache[key] = patched;
+        _notifyPollStreams(key, patched);
+      }
+    }
+    _saveCacheToDisk();
+  }
+
+  Stream<List<Map<String, dynamic>>> getStaffAdminsStream() {
+    return _pollStream<List<Map<String, dynamic>>>(
+      cacheKey: 'sadmins',
+      defaultValue: [],
+      interval: const Duration(seconds: 30),
+      fetch: () async {
+        final data = await _sb.from('staff_admins').select()
+            .order('created_at', ascending: false);
+        return List<Map<String, dynamic>>.from(data);
+      },
+    );
+  }
+
+  Future<void> toggleStaffAdminActive(String id, bool isActive) async {
+    await _sb.from('staff_admins').update({'is_active': isActive}).eq('id', id);
+  }
+
+  Future<void> deleteStaffAdmin(String id) async {
+    // Capture the email before deletion so we can demote the corresponding
+    // public.users row (clears role + verification badge).
+    String? demoteEmail;
+    try {
+      final row = await _sb.from('staff_admins').select('email').eq('id', id).maybeSingle();
+      demoteEmail = (row?['email'] as String?)?.trim().toLowerCase();
+    } catch (_) {}
+
+    await _sb.from('staff_admins').delete().eq('id', id);
+
+    if (demoteEmail != null && demoteEmail.isNotEmpty) {
+      await syncAdminStatusForEmail(demoteEmail);
+    }
+  }
+
+  /// Synchronizes a user's admin status with the staff_admins table.
+  /// Called: (1) after every login, (2) after creating a staff admin,
+  /// (3) after deleting a staff admin. Uses the SECURITY DEFINER RPC so RLS
+  /// doesn't block the role/is_verified update.
+  Future<void> syncAdminStatusForEmail(String email) async {
+    final normalized = email.trim().toLowerCase();
+    if (normalized.isEmpty) return;
+    try {
+      await _sb.rpc('sync_admin_status_for_email', params: {
+        'target_email': normalized,
+      });
+    } catch (e) {
+      // Fallback: direct update (will succeed only if RLS allows it).
+      print('sync_admin_status_for_email RPC missing/failed: $e');
+      try {
+        final hit = await _sb.from('staff_admins')
+            .select('email')
+            .eq('email', normalized)
+            .eq('is_active', true)
+            .maybeSingle();
+        if (hit != null) {
+          await _sb.from('users').update({
+            'role': 'admin',
+            'is_verified': true,
+          }).eq('email', normalized);
+        } else {
+          await _sb.from('users').update({
+            'role': 'writer',
+            'is_verified': false,
+          }).eq('email', normalized).eq('role', 'admin');
+        }
+      } catch (_) {}
+    }
+    // Invalidate cached profile + user lists so the badge appears immediately.
+    _cache.remove('user|${AuthService.instance.currentUid ?? ''}');
+    _refreshUsersListCaches();
+  }
+
+  Future<void> createStaffAdmin({required String name, required String email, required String password, required List<String> roles}) async {
+    final normalizedEmail = email.trim().toLowerCase();
+    try {
+      await _sb.rpc('admin_create_staff', params: {
+        'admin_name': name,
+        'admin_email': normalizedEmail,
+        'admin_password': password,
+        'admin_roles': roles,
+      }).timeout(const Duration(seconds: 10));
+    } catch (e) {
+      print('SupabaseService.createStaffAdmin RPC failed, falling back: $e');
+      try {
+        await _sb.from('staff_admins').insert({
+          'name': name,
+          'email': normalizedEmail,
+          'password': password,
+          'roles': roles,
+          'is_active': true,
+        });
+      } catch (e) {
+        print('SupabaseService.createStaffAdmin error: $e');
+        final msg = e.toString();
+        final isSchemaIssue = (msg.contains('PGRST204') || msg.contains('column') ||
+            msg.contains('null value') || msg.contains('foreign key') ||
+            msg.contains('does not exist')) && !msg.contains('row-level security');
+
+        if (isSchemaIssue) {
+          throw Exception('schema_migration_required');
+        }
+        rethrow;
+      }
+    }
+    // Auto-promote: if a public.users row already exists for this email,
+    // mark them as admin + verified immediately. Uses the SECURITY DEFINER RPC
+    // to bypass RLS that would otherwise block role/is_verified escalation.
+    await syncAdminStatusForEmail(normalizedEmail);
+    // Push fresh list — wrapped in try-catch so a SELECT-RLS failure doesn't
+    // surface as an error after the INSERT already succeeded.
+    try {
+      final fresh = await _sb.from('staff_admins').select().order('created_at', ascending: false);
+      final list = List<Map<String, dynamic>>.from(fresh);
+      _cache['sadmins'] = list;
+      _notifyPollStreams('sadmins', list);
+    } catch (_) {}
+  }
+
+  /// Checks whether the given email is registered as a staff admin and applies
+  /// admin role + verified badge to their public.users row if so. Called when
+  /// new users complete onboarding so admins designated *before* they sign up
+  /// still get their badge.
+  Future<bool> _maybeAutoVerifyAdmin(String email) async {
+    try {
+      final hit = await _sb.from('staff_admins')
+          .select('email')
+          .eq('email', email.trim().toLowerCase())
+          .eq('is_active', true)
+          .maybeSingle();
+      return hit != null;
+    } catch (e) {
+      print('_maybeAutoVerifyAdmin: $e');
+      return false;
+    }
+  }
+
+  /// Forces all `users|*` list caches to refetch on their next emission so the
+  /// admin's verified badge appears in user lists without manual refresh.
+  void _refreshUsersListCaches() {
+    final keys = _cache.keys.where((k) => k.startsWith('users|')).toList();
+    for (final k in keys) {
+      _cache.remove(k);
+    }
+  }
+
+  Future<void> updateStaffAdminRoles(String id, List<String> roles) async {
+    await _sb.from('staff_admins').update({'roles': roles}).eq('id', id);
+  }
+
+  Future<void> setSuperAdminPin(String pin) async {
+    try {
+      await _sb.rpc('admin_set_config', params: {
+        'config_key': 'super_admin_pin',
+        'config_value': pin,
+      }).timeout(const Duration(seconds: 10));
+    } catch (e) {
+      print('setSuperAdminPin RPC failed, falling back: $e');
+      // Direct fallback
+      await _sb.from('admin_config').upsert({'key': 'super_admin_pin', 'value': pin});
+    }
+  }
+
+  Future<Map<String, dynamic>?> authenticateStaffAdmin(String email, String password) async {
+    try {
+      return await _sb.from('staff_admins').select()
+          .eq('email', email).eq('password', password).eq('is_active', true).maybeSingle();
+    } catch (e) {
+      print('SupabaseService.authenticateStaffAdmin: $e');
+      return null;
+    }
+  }
+
+  Future<String?> getSuperAdminPin() async {
+    const fallbackPin = '786786';
+    try {
+      // setSuperAdminPin writes to admin_config as a key-value row
+      final data = await _sb.from('admin_config')
+          .select('value')
+          .eq('key', 'super_admin_pin')
+          .maybeSingle();
+      final dbPin = data?['value'] as String?;
+      return (dbPin != null && dbPin.isNotEmpty) ? dbPin : fallbackPin;
+    } catch (e) {
+      final msg = e.toString();
+      // Suppress expected "table missing" — admin_config is optional, fallback PIN is used
+      if (!msg.contains('PGRST205') && !msg.contains('admin_config')) {
+        print('SupabaseService.getSuperAdminPin: $e');
+      }
+      return fallbackPin;
+    }
+  }
+
+  Stream<List<Map<String, dynamic>>> getChallengesStream() {
+    return _pollStream<List<Map<String, dynamic>>>(
+      cacheKey: 'challs',
+      defaultValue: [],
+      interval: const Duration(seconds: 30),
+      fetch: () async {
+        final data = await _sb.from('challenges').select()
+            .order('created_at', ascending: false);
+        return List<Map<String, dynamic>>.from(data);
+      },
+    );
+  }
+
+  Future<void> createChallenge(String title, String description, String icon) async {
+    await _sb.from('challenges').insert({'title': title, 'description': description, 'badge_icon': icon});
+  }
+
+  Future<void> createDetailedChallenge({
+    required String title, required String description, required String category,
+    required String evaluationCriteria, required String rewardBadge,
+    required String rewardBadge2nd, required String rewardBadge3rd,
+    required String rewardDescription, required DateTime startDate, required DateTime endDate,
+    String? prize,
+  }) async {
+    await _sb.from('challenges').insert({
+      'id': const Uuid().v4(),
+      'title': title, 'description': description, 'category': category,
+      'evaluation_criteria': evaluationCriteria, 'reward_badge': rewardBadge,
+      'reward_badge_2nd': rewardBadge2nd, 'reward_badge_3rd': rewardBadge3rd,
+      'reward_description': rewardDescription, 'start_date': startDate.toUtc().toIso8601String(),
+      'end_date': endDate.toUtc().toIso8601String(), 'prize': prize, 'status': 'upcoming',
+      'is_active': true,
+    });
+  }
+
+  Future<void> deleteChallenge(String id) async { await _sb.from('challenges').delete().eq('id', id); }
+  Future<void> startChallenge(String id) async { await _sb.from('challenges').update({'status': 'active', 'is_active': true, 'start_date': DateTime.now().toUtc().toIso8601String()}).eq('id', id); }
+  Future<void> endChallenge(String id) async { 
+    await _sb.from('challenges').update({'status': 'ended'}).eq('id', id); 
+  }
+  
+  Future<void> announceResults(String id) async { 
+    await finalizeChallengeWinners(id);
+    await _sb.from('challenges').update({'status': 'results_announced'}).eq('id', id); 
+  }
+
+  Future<void> finalizeChallengeWinners(String challengeId) async {
+    try {
+      // 1. Get Challenge details
+      final challRes = await _sb.from('challenges').select().eq('id', challengeId).single();
+      final badge1 = challRes['reward_badge']?.toString();
+      final badge2 = challRes['reward_badge_2nd']?.toString();
+      final badge3 = challRes['reward_badge_3rd']?.toString();
+
+      // 2. Get Votes to determine top 3
+      final votes = await _sb.from('challenge_votes').select().eq('challenge_id', challengeId);
+      final Map<String, int> authorVotes = {};
+      for (final v in votes) {
+        final uid = v['author_uid'] as String;
+        authorVotes[uid] = (authorVotes[uid] ?? 0) + 1;
+      }
+
+      final sortedUids = authorVotes.keys.toList();
+      sortedUids.sort((a, b) => authorVotes[b]!.compareTo(authorVotes[a]!));
+
+      final winners = sortedUids.take(3).toList();
+      if (winners.isEmpty) return;
+
+      // 3. Update Challenge with winners
+      await _sb.from('challenges').update({'winner_uids': winners}).eq('id', challengeId);
+
+      // 4. Award Badges and Notify
+      for (int i = 0; i < winners.length; i++) {
+        final uid = winners[i];
+        final badge = (i == 0) ? badge1 : (i == 1 ? badge2 : badge3);
+        
+        if (badge != null && badge.isNotEmpty && badge != 'none') {
+          // Add badge to user profile if they don't have it
+          final user = await getUserProfile(uid);
+          if (user != null) {
+            final List<String> currentBadges = List<String>.from(user.badges);
+            if (!currentBadges.contains(badge)) {
+              currentBadges.add(badge);
+              await _sb.from('users').update({'badges': currentBadges}).eq('uid', uid);
+              _refreshUserInStreams(uid);
+            }
+          }
+        }
+
+        // Send notification
+        final rank = i + 1;
+        final posStr = rank == 1 ? "1st" : (rank == 2 ? "2nd" : "3rd");
+        await triggerNotification(
+          recipientUid: uid,
+          type: 'system',
+          targetId: 'challenge_win_$challengeId',
+          content: "🏆 Congratulations! You secured $posStr place in the '${challRes['title']}' challenge! Your special badge has been added to your profile.",
+        );
+      }
+    } catch (e) {
+      print('SupabaseService.finalizeChallengeWinners: $e');
+    }
+  }
+
+  Future<void> joinChallenge(String challengeId) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    
+    // Optimistic update for the status button
+    final joinKey = 'isjoined|$challengeId';
+    _cache[joinKey] = true;
+    _notifyPollStreams(joinKey, true);
+
+    // Optimistic update for the participants count/list in the challenge details
+    final challKey = 'chall|$challengeId';
+    final cachedChall = _cache[challKey];
+    if (cachedChall is CommunityChallenge) {
+      if (!cachedChall.participants.contains(uid)) {
+        final updated = cachedChall.copyWith(
+          participants: [...cachedChall.participants, uid]
+        );
+        _cache[challKey] = updated;
+        _notifyPollStreams(challKey, updated);
+      }
+    }
+    
+    // Optimistic update for the general challenges lists (pubchalls, challs)
+    for (final listKey in ['pubchalls', 'challs']) {
+      final list = _cache[listKey];
+      if (list is List) {
+        bool changed = false;
+        final updatedList = list.map((item) {
+          if (item is Map<String, dynamic> && item['id'] == challengeId) {
+            final parts = List<String>.from(item['participants'] ?? []);
+            if (!parts.contains(uid)) {
+              parts.add(uid);
+              changed = true;
+              return {...item, 'participants': parts};
+            }
+          }
+          return item;
+        }).toList();
+        if (changed) {
+          _cache[listKey] = updatedList;
+          _notifyPollStreams(listKey, updatedList);
+        }
+      }
+    }
+
+    _saveCacheToDisk();
+
+    try {
+      await _sb.rpc('join_challenge', params: {'p_challenge_id': challengeId});
+      // Shabdika 2.0: official contest participation bonus (+10, idempotent
+      // per contest server-side).
+      try {
+        await _sb.rpc('award_contest_participation', params: {
+          'p_user_uid': uid,
+          'p_contest_id': challengeId,
+        });
+      } catch (e2) {
+        print('SupabaseService.award_contest_participation: $e2');
+      }
+    } catch (e) {
+      // Revert on error
+      _cache[joinKey] = false;
+      _notifyPollStreams(joinKey, false);
+      print('SupabaseService.joinChallenge: $e');
+    }
+  }
+
+  Stream<String?> getUserVoteStream(String challengeId) {
+    final uid = currentUid;
+    if (uid == null) return Stream.value(null);
+    return _pollStream<String?>(
+      cacheKey: 'myvote|$challengeId',
+      defaultValue: null,
+      interval: const Duration(seconds: 30),
+      fetch: () async {
+        final data = await _sb.from('challenge_votes')
+            .select('post_id')
+            .eq('challenge_id', challengeId)
+            .eq('voter_uid', uid)
+            .maybeSingle();
+        return data?['post_id'] as String?;
+      },
+    );
+  }
+
+  Stream<bool> isUserJoinedChallengeStream(String challengeId) {
+    final uid = currentUid;
+    if (uid == null) return Stream.value(false);
+    return _pollStream<bool>(
+      cacheKey: 'isjoined|$challengeId',
+      defaultValue: false,
+      interval: const Duration(seconds: 30),
+      fetch: () async {
+        final data = await _sb.from('challenge_participants')
+            .select()
+            .eq('challenge_id', challengeId)
+            .eq('user_uid', uid)
+            .maybeSingle();
+        return data != null;
+      },
+    );
+  }
+
+  Stream<CommunityChallenge?> getChallengeStream(String challengeId) {
+    return _pollStream<CommunityChallenge?>(
+      cacheKey: 'chall|$challengeId',
+      defaultValue: null,
+      interval: const Duration(seconds: 30),
+      fetch: () async {
+        final data = await _sb.from('challenges').select()
+            .eq('id', challengeId)
+            .maybeSingle();
+        return data == null ? null : CommunityChallenge.fromSupabase(data);
+      },
+    );
+  }
+
+  Stream<List<Map<String, dynamic>>> getChallengeLeaderboard(String challengeId) {
+    return _pollStream<List<Map<String, dynamic>>>(
+      cacheKey: 'clb|$challengeId',
+      defaultValue: [],
+      interval: const Duration(seconds: 60),
+      fetch: () async {
+        final list = await _sb.from('challenge_votes').select()
+            .eq('challenge_id', challengeId);
+        final Map<String, Map<String, dynamic>> counts = {};
+        for (final v in list) {
+          final pid = v['post_id'] as String;
+          if (!counts.containsKey(pid)) {
+            counts[pid] = {'postId': pid, 'authorUid': v['author_uid'], 'authorName': v['author_name'], 'count': 0};
+          }
+          counts[pid]!['count'] = (counts[pid]!['count'] as int) + 1;
+        }
+        final result = counts.values.toList();
+        result.sort((a, b) => (b['count'] as int).compareTo(a['count'] as int));
+        return result;
+      },
+    );
+  }
+
+  Future<void> voteForPost({
+    required String challengeId, required String postId,
+    required String authorUid, required String authorName,
+  }) async {
+    final uid = currentUid;
+    if (uid == null) throw Exception('Not authenticated');
+
+    // 1. Prevent self-voting
+    if (uid == authorUid) {
+      throw Exception('Self-voting is not allowed');
+    }
+
+    final existing = await _sb.from('challenge_votes').select()
+        .eq('challenge_id', challengeId).eq('voter_uid', uid).maybeSingle();
+    
+    if (existing != null) {
+      if (existing['post_id'] == postId) {
+        // Toggle off
+        await _sb.from('challenge_votes').delete().eq('id', existing['id']);
+      } else {
+        // Change vote
+        await _sb.from('challenge_votes').update({
+          'post_id': postId, 'author_uid': authorUid, 'author_name': authorName,
+        }).eq('id', existing['id']);
+        
+        // Notify new author
+        await createNotification(
+          recipientUid: authorUid,
+          type: 'vote',
+          senderName: _cache['user|$uid']?.name ?? 'Someone',
+          targetId: postId,
+          content: 'voted for your challenge entry!',
+        );
+      }
+    } else {
+      // New vote
+      await _sb.from('challenge_votes').insert({
+        'challenge_id': challengeId, 'post_id': postId, 'voter_uid': uid,
+        'author_uid': authorUid, 'author_name': authorName,
+      });
+
+      // Notify author
+      await createNotification(
+        recipientUid: authorUid,
+        type: 'vote',
+        senderName: _cache['user|$uid']?.name ?? 'Someone',
+        targetId: postId,
+        content: 'voted for your challenge entry!',
+      );
+    }
+  }
+
+  Future<void> createNotification({
+    required String recipientUid,
+    required String type,
+    required String senderName,
+    String? targetId,
+    String? content,
+  }) async {
+    final uid = currentUid;
+    if (uid == null || uid == recipientUid) return;
+    try {
+      await _sb.from('notifications').insert({
+        'recipient_uid': recipientUid,
+        'sender_uid': uid,
+        'sender_name': senderName,
+        'type': type,
+        'target_id': targetId,
+        'content': content,
+        'created_at': DateTime.now().toUtc().toIso8601String(),
+      });
+    } catch (e) {
+      print('SupabaseService.createNotification error: $e');
+    }
+  }
+
+  Future<void> sendDailyLeaderboardNotification(String challengeId) async {
+    print('sendDailyLeaderboardNotification: Implement via Edge Functions');
+  }
+
+  Future<void> sendCountdownNotification(String challengeId, String timeRemaining) async {
+    print('sendCountdownNotification: Implement via Edge Functions');
+  }
+
+  Future<void> startLiveRoom(LiveRoomModel room) async {
+    await _sb.from('live_rooms').insert(room.toSupabase());
+    // Notify the host's followers that they are live — capped at 100.
+    unawaited(_fanOutLiveRoomToFollowers(room.hostUid, room.id, room.title));
+  }
+
+  Future<void> _fanOutLiveRoomToFollowers(
+      String hostUid, String roomId, String roomTitle) async {
+    try {
+      final rows = await _sb
+          .from('follows')
+          .select('follower_uid')
+          .eq('following_uid', hostUid)
+          .limit(100);
+      if (rows.isEmpty) return;
+
+      final hostProfile = await getUserProfile(hostUid);
+      final hostName = hostProfile?.name ?? 'Someone';
+      final hostImage = hostProfile?.profileImageUrl;
+      final now = DateTime.now().toUtc().toIso8601String();
+
+      final notifications = rows
+          .map((r) => r['follower_uid'] as String?)
+          .whereType<String>()
+          .where((uid) => uid != hostUid)
+          .map((uid) => {
+                'recipient_uid': uid,
+                'sender_uid': hostUid,
+                'sender_name': hostName,
+                'sender_image': hostImage,
+                'type': 'live_room',
+                'target_id': roomId,
+                'content': roomTitle,
+                'created_at': now,
+              })
+          .toList();
+
+      if (notifications.isEmpty) return;
+      await _sb.from('notifications').insert(notifications);
+
+      // Push notification to each follower's device.
+      for (final n in notifications) {
+        _dispatchPushNotification(
+          recipientUid: n['recipient_uid'] as String,
+          senderName: hostName,
+          type: 'live_room',
+          targetId: roomId,
+          content: roomTitle,
+          senderUid: hostUid,
+        );
+      }
+    } catch (e) {
+      print('SupabaseService._fanOutLiveRoomToFollowers: $e');
+    }
+  }
+
+  /// Single-room state stream backed by Supabase Realtime instead of polling.
+  ///
+  /// This was previously a 400ms poll loop — by far the biggest egress source
+  /// in the app. Realtime is push-based: zero traffic when the row hasn't
+  /// changed, sub-100ms latency when it does. One channel per active room
+  /// regardless of how many StreamBuilders subscribe.
+  Stream<LiveRoomModel?> getLiveRoomStream(String roomId) {
+    final cacheKey = 'lr|$roomId';
+    final controller = StreamController<LiveRoomModel?>.broadcast();
+
+    void emit(LiveRoomModel? value) {
+      if (cacheKey.isNotEmpty) _cache[cacheKey] = value;
+      _notifyPollStreams(cacheKey, value);
+      if (!controller.isClosed) controller.add(value);
+    }
+
+    controller.onListen = () {
+      _activePolls.putIfAbsent(cacheKey, () => []).add(controller);
+
+      // 1) Emit cached value instantly so the UI never flashes empty.
+      final cached = _cache[cacheKey];
+      if (cached is LiveRoomModel) {
+        controller.add(cached);
+      } else {
+        controller.add(null);
+      }
+
+      // 2) One-shot fetch on subscribe to seed/refresh.
+      _sb.from('live_rooms').select().eq('id', roomId).maybeSingle().then((data) {
+        if (controller.isClosed) return;
+        final fresh = data == null ? null : LiveRoomModel.fromSupabase(data);
+        emit(fresh);
+      }).catchError((e) {
+        if (kDebugMode) print('getLiveRoomStream seed: $e');
+      });
+
+      // 3) Subscribe to Realtime changes — only ONE channel per room.
+      if (!_realtimeChannels.containsKey(roomId)) {
+        final channel = _sb.channel('lr_$roomId')
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'live_rooms',
+            filter: PostgresChangeFilter(
+              type: PostgresChangeFilterType.eq,
+              column: 'id',
+              value: roomId,
+            ),
+            callback: (payload) {
+              if (payload.eventType == PostgresChangeEvent.delete) {
+                emit(null);
+                return;
+              }
+              final newRecord = payload.newRecord;
+              emit(LiveRoomModel.fromSupabase(newRecord));
+            },
+          )
+          ..subscribe();
+        _realtimeChannels[roomId] = channel;
+      }
+    };
+
+    controller.onCancel = () {
+      _activePolls[cacheKey]?.remove(controller);
+      final remaining = _activePolls[cacheKey]?.length ?? 0;
+      if (remaining == 0) {
+        _activePolls.remove(cacheKey);
+        // Last subscriber gone — tear down the Realtime channel for this room.
+        final channel = _realtimeChannels.remove(roomId);
+        if (channel != null) {
+          _sb.removeChannel(channel);
+        }
+      }
+      controller.close();
+    };
+
+    return controller.stream;
+  }
+
+  Future<Map<String, dynamic>?> getLiveRoom(String roomId) async {
+    try {
+      return await _sb.from('live_rooms').select().eq('id', roomId).maybeSingle();
+    } catch (e) {
+      print('SupabaseService.getLiveRoom: $e');
+      return null;
+    }
+  }
+
+  /// Returns the latest cached LiveRoomModel without hitting the network.
+  /// Used when callers need a snapshot of the room (e.g. host UID) at the
+  /// moment of an action without waiting on a fetch.
+  LiveRoomModel? getCachedLiveRoom(String roomId) {
+    final c = _cache['lr|$roomId'];
+    return c is LiveRoomModel ? c : null;
+  }
+
+  /// Permanently removes a live room from the DB. Used by:
+  ///   * the room host to delete their own room
+  ///   * an app admin moderating any room
+  /// Optionally notifies the host with [hostNotice] and the moderation reason.
+  Future<void> deleteLiveRoomPermanently(String roomId, {
+    String? hostUid,
+    String? hostNotice,
+  }) async {
+    // Optimistic local cache + Realtime channel teardown so any open subscriber
+    // gets `null` immediately and routes back to the feed.
+    _patchLiveRoomCache(_buildEndedSentinel(roomId));
+    final channel = _realtimeChannels.remove(roomId);
+    if (channel != null) {
+      try {
+        await _sb.removeChannel(channel);
+      } catch (_) {}
+    }
+    try {
+      await _sb.from('live_rooms').delete().eq('id', roomId);
+    } catch (e) {
+      print('deleteLiveRoomPermanently DB: $e');
+    }
+    _cache.remove('lr|$roomId');
+    if (hostUid != null && hostNotice != null && hostNotice.isNotEmpty) {
+      await sendAdminNotification(recipientUid: hostUid, message: hostNotice);
+    }
+  }
+
+  LiveRoomModel _buildEndedSentinel(String roomId) {
+    return LiveRoomModel(
+      id: roomId,
+      title: '',
+      hostUid: '',
+      hostName: '',
+      participants: const [],
+      pendingRequests: const [],
+      roles: const {},
+      createdAt: DateTime.now(),
+      isLive: false,
+    );
+  }
+
+  Stream<List<LiveRoomModel>> getMyLiveRoomsStream() {
+    final uid = currentUid;
+    if (uid == null) return Stream.value([]);
+    return _pollStream<List<LiveRoomModel>>(
+      cacheKey: 'myrooms|$uid',
+      defaultValue: [],
+      interval: const Duration(seconds: 60),
+      fetch: () async {
+        final data = await _sb.from('live_rooms').select()
+            .eq('host_uid', uid)
+            .order('created_at', ascending: false);
+        return data.map((e) => LiveRoomModel.fromSupabase(e)).toList();
+      },
+    );
+  }
+
+  Stream<List<LiveRoomModel>> getAllRoomsStream() {
+    return _pollStream<List<LiveRoomModel>>(
+      cacheKey: 'allrooms',
+      defaultValue: [],
+      interval: const Duration(seconds: 60),
+      fetch: () async {
+        final data = await _sb.from('live_rooms').select()
+            .order('created_at', ascending: false);
+        return data.map((e) => LiveRoomModel.fromSupabase(e)).toList();
+      },
+    );
+  }
+
+  Stream<List<LiveRoomModel>> getAllLiveRoomsStream() {
+    return _pollStream<List<LiveRoomModel>>(
+      cacheKey: 'liverms',
+      defaultValue: [],
+      interval: const Duration(seconds: 30),
+      fetch: () async {
+        final data = await _sb.from('live_rooms').select()
+            .eq('is_live', true)
+            .order('created_at', ascending: false);
+        return data.map((e) => LiveRoomModel.fromSupabase(e)).toList();
+      },
+    );
+  }
+
+  Future<void> updateRoomLiveStatus(String roomId, bool isLive) async {
+    await _sb.from('live_rooms').update({'is_live': isLive}).eq('id', roomId);
+  }
+
+  Future<void> endLiveRoom(String roomId) async {
+    final cached = _cache['lr|$roomId'];
+    if (cached is LiveRoomModel) {
+      _patchLiveRoomCache(cached.copyWith(
+        isLive: false,
+        participants: const [],
+        pendingRequests: const [],
+      ));
+    }
+    await _sb.from('live_rooms').update({
+      'is_live': false,
+      'participants': [],
+      'pending_requests': [],
+    }).eq('id', roomId);
+  }
+
+  Future<void> adminJoinRoom(String roomId) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    final room = await _sb.from('live_rooms').select().eq('id', roomId).single();
+    final participants = List<String>.from(room['participants'] ?? []);
+    if (!participants.contains(uid)) participants.add(uid);
+    final roles = Map<String, dynamic>.from(room['roles'] ?? {});
+    roles[uid] = 'admin';
+    // Ensure room is marked live when admin joins
+    await _sb.from('live_rooms').update({
+      'participants': participants, 
+      'roles': roles, 
+      'is_live': true
+    }).eq('id', roomId);
+  }
+
+  Future<void> acceptRoomInvitation(String roomId) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    final room = await _sb.from('live_rooms').select().eq('id', roomId).single();
+    final participants = List<String>.from(room['participants'] ?? []);
+    if (!participants.contains(uid)) participants.add(uid);
+    final invited = List<String>.from(room['invited_followers'] ?? []);
+    invited.remove(uid);
+    await _sb.from('live_rooms').update({'participants': participants, 'invited_followers': invited}).eq('id', roomId);
+  }
+
+  Future<void> requestToJoinRoom(String roomId) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    
+    // Optimistic UI update
+    final key = 'lr|$roomId';
+    final cached = _cache[key];
+    if (cached is LiveRoomModel) {
+      if (!cached.pendingRequests.contains(uid)) {
+        final updated = cached.copyWith(
+          pendingRequests: [...cached.pendingRequests, uid],
+        );
+        _cache[key] = updated;
+        _notifyPollStreams(key, updated);
+      }
+    }
+
+    try {
+      final room = await _sb.from('live_rooms').select().eq('id', roomId).single();
+      final pending = List<String>.from(room['pending_requests'] ?? []);
+      if (!pending.contains(uid)) {
+        pending.add(uid);
+        await _sb.from('live_rooms').update({'pending_requests': pending}).eq('id', roomId);
+      }
+      // Notify host — both in-app and push
+      final hostUid = room['host_uid'] as String?;
+      if (hostUid != null && hostUid.isNotEmpty && hostUid != uid) {
+        unawaited(triggerNotification(
+          recipientUid: hostUid,
+          type: 'live_room_join_request',
+          targetId: roomId,
+          content: room['title'] as String? ?? 'Live Room',
+        ));
+      }
+    } catch (e) {
+      print('SupabaseService.requestToJoinRoom: $e');
+    }
+  }
+
+  Future<void> requestToSpeak(String roomId) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    try {
+      final room = await _sb.from('live_rooms').select().eq('id', roomId).single();
+      final roles = Map<String, dynamic>.from(room['roles'] ?? {});
+      roles[uid] = 'request_to_speak';
+      await _sb.from('live_rooms').update({'roles': roles}).eq('id', roomId);
+      _patchLiveRoomCache(LiveRoomModel.fromSupabase({...room, 'roles': roles}));
+      // Notify host — both in-app and push
+      final hostUid = room['host_uid'] as String?;
+      if (hostUid != null && hostUid.isNotEmpty && hostUid != uid) {
+        unawaited(triggerNotification(
+          recipientUid: hostUid,
+          type: 'live_room_speak_request',
+          targetId: roomId,
+          content: room['title'] as String? ?? 'Live Room',
+        ));
+      }
+    } catch (e) {
+      print('SupabaseService.requestToSpeak: $e');
+    }
+  }
+
+  Future<void> acceptSpeakRequest(String roomId, String targetUid) async {
+    try {
+      final room = await _sb.from('live_rooms').select().eq('id', roomId).single();
+      final roles = Map<String, dynamic>.from(room['roles'] ?? {});
+      roles[targetUid] = 'speaker';
+      await _sb.from('live_rooms').update({'roles': roles}).eq('id', roomId);
+      _patchLiveRoomCache(LiveRoomModel.fromSupabase({...room, 'roles': roles}));
+      // Notify the approved speaker — both in-app and push
+      unawaited(triggerNotification(
+        recipientUid: targetUid,
+        type: 'live_room_accepted',
+        targetId: roomId,
+        content: room['title'] as String? ?? 'Live Room',
+      ));
+    } catch (e) {
+      print('SupabaseService.acceptSpeakRequest: $e');
+    }
+  }
+
+  /// Removes a pending speak request without muting the user.
+  /// User stays as a listener and can re-request later.
+  Future<void> rejectSpeakRequest(String roomId, String targetUid) async {
+    try {
+      final room = await _sb.from('live_rooms').select().eq('id', roomId).single();
+      final roles = Map<String, dynamic>.from(room['roles'] ?? {});
+      if (roles[targetUid] == 'request_to_speak') {
+        roles[targetUid] = 'listener';
+      }
+      await _sb.from('live_rooms').update({'roles': roles}).eq('id', roomId);
+      _patchLiveRoomCache(LiveRoomModel.fromSupabase({...room, 'roles': roles}));
+    } catch (e) {
+      print('SupabaseService.rejectSpeakRequest: $e');
+    }
+  }
+
+  Future<void> leaveRoom(String roomId) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    final room = await _sb.from('live_rooms').select().eq('id', roomId).single();
+    // Remove from participants AND clear role so the user has to request again on rejoin.
+    final participants = List<String>.from(room['participants'] ?? []);
+    participants.remove(uid);
+    final roles = Map<String, dynamic>.from(room['roles'] ?? {});
+    roles.remove(uid);
+    final pending = List<String>.from(room['pending_requests'] ?? []);
+    pending.remove(uid);
+    await _sb.from('live_rooms').update({
+      'participants': participants,
+      'roles': roles,
+      'pending_requests': pending,
+    }).eq('id', roomId);
+    _patchLiveRoomCache(LiveRoomModel.fromSupabase({
+      ...room,
+      'participants': participants,
+      'roles': roles,
+      'pending_requests': pending,
+    }));
+  }
+
+  Future<void> kickFromRoom(String roomId, String targetUid) async {
+    final room = await _sb.from('live_rooms').select().eq('id', roomId).single();
+    final participants = List<String>.from(room['participants'] ?? []);
+    participants.remove(targetUid);
+    final roles = Map<String, dynamic>.from(room['roles'] ?? {});
+    roles.remove(targetUid);
+    await _sb.from('live_rooms').update({'participants': participants, 'roles': roles}).eq('id', roomId);
+    _patchLiveRoomCache(LiveRoomModel.fromSupabase({
+      ...room,
+      'participants': participants,
+      'roles': roles,
+    }));
+  }
+
+  Future<void> promoteToCoHost(String roomId, String targetUid) async {
+    await _sb.from('live_rooms').update({'co_host_uid': targetUid}).eq('id', roomId);
+    final cached = _cache['lr|$roomId'];
+    if (cached is LiveRoomModel) {
+      _patchLiveRoomCache(cached.copyWith(coHostUid: targetUid));
+    }
+  }
+
+  // Seats are limited by the Zego layout (11 total: 1 host + 1 admin + 9 speakers).
+  // Participants (audience) are unlimited — seat allocation is handled by Zego.
+  static const int kRoomSeatCap = 11;
+
+  Future<void> acceptJoinRequest(String roomId, String targetUid) async {
+    final room = await _sb.from('live_rooms').select().eq('id', roomId).single();
+    final participants = List<String>.from(room['participants'] ?? []);
+    if (!participants.contains(targetUid)) {
+      participants.add(targetUid);
+    }
+    final pending = List<String>.from(room['pending_requests'] ?? []);
+    pending.remove(targetUid);
+    final roles = Map<String, dynamic>.from(room['roles'] ?? {});
+    // User joins as listener — they must request the mic and be approved before speaking.
+    roles[targetUid] = 'listener';
+    await _sb.from('live_rooms').update({
+      'participants': participants,
+      'pending_requests': pending,
+      'roles': roles,
+      'is_live': true,
+    }).eq('id', roomId);
+    _patchLiveRoomCache(LiveRoomModel.fromSupabase({
+      ...room,
+      'participants': participants,
+      'pending_requests': pending,
+      'roles': roles,
+      'is_live': true,
+    }));
+    // Notify the accepted user — both in-app and push
+    unawaited(triggerNotification(
+      recipientUid: targetUid,
+      type: 'live_room_accepted',
+      targetId: roomId,
+      content: room['title'] as String? ?? 'Live Room',
+    ));
+  }
+
+  Future<void> muteRoomMember(String roomId, String targetUid) async {
+    try {
+      final room = await _sb.from('live_rooms').select().eq('id', roomId).single();
+      final roles = Map<String, dynamic>.from(room['roles'] ?? {});
+      // Set to 'muted' — distinct from 'listener' so the UI can show the muted
+      // state and the user must request to speak again to be re-approved.
+      roles[targetUid] = 'muted';
+      await _sb.from('live_rooms').update({'roles': roles}).eq('id', roomId);
+      _patchLiveRoomCache(LiveRoomModel.fromSupabase({...room, 'roles': roles}));
+    } catch (e) {
+      print('SupabaseService.muteRoomMember: $e');
+    }
+  }
+
+  Future<void> unmuteRoomMember(String roomId, String targetUid) async {
+    try {
+      final room = await _sb.from('live_rooms').select().eq('id', roomId).single();
+      final roles = Map<String, dynamic>.from(room['roles'] ?? {});
+      roles[targetUid] = 'speaker';
+      await _sb.from('live_rooms').update({'roles': roles}).eq('id', roomId);
+      _patchLiveRoomCache(LiveRoomModel.fromSupabase({...room, 'roles': roles}));
+    } catch (e) {
+      print('SupabaseService.unmuteRoomMember: $e');
+    }
+  }
+
+  Future<void> rejectJoinRequest(String roomId, String targetUid) async {
+    final room = await _sb.from('live_rooms').select().eq('id', roomId).single();
+    final pending = List<String>.from(room['pending_requests'] ?? []);
+    pending.remove(targetUid);
+    await _sb.from('live_rooms').update({'pending_requests': pending}).eq('id', roomId);
+    _patchLiveRoomCache(LiveRoomModel.fromSupabase({...room, 'pending_requests': pending}));
+  }
+
+  /// Updates the single-room cache and notifies any active streams so the UI
+  /// reflects the new state instantly without waiting for the next poll.
+  void _patchLiveRoomCache(LiveRoomModel updated) {
+    final key = 'lr|${updated.id}';
+    _cache[key] = updated;
+    _notifyPollStreams(key, updated);
+    // Also patch any lists that contain this room
+    for (final listKey in ['allrooms', 'liverms']) {
+      final list = _cache[listKey];
+      if (list is List<LiveRoomModel>) {
+        final patched = list.map((r) => r.id == updated.id ? updated : r).toList();
+        _cache[listKey] = patched;
+        _notifyPollStreams(listKey, patched);
+      }
+    }
+  }
+
+  Future<void> inviteFollower(String roomId, String targetUid) async {
+    await inviteUserToRoom(roomId, targetUid);
+  }
+
+  Future<void> inviteUserToRoom(String roomId, String targetUid) async {
+    final room = await _sb.from('live_rooms').select().eq('id', roomId).single();
+    final invited = List<String>.from(room['invited_followers'] ?? []);
+    if (!invited.contains(targetUid)) {
+      invited.add(targetUid);
+      await _sb.from('live_rooms').update({'invited_followers': invited}).eq('id', roomId);
+      // In-app + push notification to the invited user.
+      await triggerNotification(
+        recipientUid: targetUid,
+        type: 'room_invite',
+        targetId: roomId,
+        content: room['title'] as String? ?? 'Live Room',
+      );
+    }
+  }
+
+  Future<List<UserModel>> getInvitableUsers() async {
+    final uid = currentUid;
+    if (uid == null) return [];
+    try {
+      final data = await _sb.from('users').select().neq('uid', uid).limit(20);
+      return data.map((e) => UserModel.fromSupabase(e)).toList();
+    } catch (e) {
+      print('SupabaseService.getInvitableUsers: $e');
+      return [];
+    }
+  }
+
+  /// Eagerly fetches posts and pre-warms all feed category caches so the
+  /// home feed renders instantly on first paint.  Call at app startup.
+  Future<void> warmCache() async {
+    try {
+      final data = await _sb.from('posts').select()
+          .order('created_at', ascending: false).limit(50);
+      final published = data.map((m) => PostModel.fromSupabase(m))
+          .where((p) => p.status == 'published' && !p.isDeleted)
+          .toList();
+      for (final cat in ['For You', 'Poetry & Ghazal', 'Story', 'Audio']) {
+        _cache['posts|$cat|'] = _applyFeedFilter(published, category: cat);
+      }
+      _cache['posts||'] = _applyFeedFilter(published);
+    } catch (_) {}
+  }
+
+  // Alias for getUserProfile — used by screens that call getUser()
+  Future<UserModel?> getUser(String uid) => getUserProfile(uid);
+
+  /// Called after Google (or any OAuth) sign-in.
+  /// Ensures the in-memory profile is resolved by email — no UID changes,
+  /// no deletes — so existing FK references (posts, follows, etc.) stay intact.
+  Future<void> linkProfileByEmail() async {
+    await AuthService.instance.loadProfile();
+  }
+
+  Future<void> reportPost({
+    required String postId,
+    required String reportedUid,
+    required String reason,
+  }) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    try {
+      await _sb.from('post_reports').insert({
+        'post_id': postId,
+        'reporter_uid': uid,
+        'author_uid': reportedUid,
+        'reason': reason,
+        'status': 'pending',
+      });
+      // Increment the reported author's report_count
+      try {
+        final row = await _sb.from('users').select('report_count').eq('uid', reportedUid).maybeSingle();
+        final current = (row?['report_count'] as int?) ?? 0;
+        await _sb.from('users').update({'report_count': current + 1}).eq('uid', reportedUid);
+        _refreshUserInStreams(reportedUid);
+      } catch (_) {}
+    } catch (e) {
+      print('SupabaseService.reportPost: $e');
+    }
+  }
+
+  Stream<CommunityChallenge?> getActiveChallengeStream() {
+    return _pollStream<CommunityChallenge?>(
+      cacheKey: 'activec',
+      defaultValue: null,
+      interval: const Duration(seconds: 30),
+      fetch: () async {
+        final list = await _sb.from('challenges').select().limit(50);
+        final active = list.where((m) {
+          final status = m['status'];
+          final isActive = m['is_active'];
+          return status == 'active' || (status == null && isActive == true);
+        }).toList();
+        return active.isEmpty ? null : CommunityChallenge.fromSupabase(active.first);
+      },
+    );
+  }
+
+  Stream<List<Map<String, dynamic>>> getPublicChallengesStream() {
+    return _pollStream<List<Map<String, dynamic>>>(
+      cacheKey: 'pubchalls',
+      defaultValue: [],
+      interval: const Duration(seconds: 30),
+      fetch: () async {
+        final data = await _sb.from('challenges').select()
+            .order('created_at', ascending: false);
+        return List<Map<String, dynamic>>.from(data);
+      },
+    );
+  }
+
+  Stream<List<UserModel>> getTopVoicesStream() {
+    return _pollStream<List<UserModel>>(
+      cacheKey: 'topv',
+      defaultValue: [],
+      interval: const Duration(seconds: 30),
+      fetch: () async {
+        final data = await _sb.from('users').select()
+            .order('followers_count', ascending: false)
+            .limit(20);
+        return data.map((e) => UserModel.fromSupabase(e)).toList();
+      },
+    );
+  }
+
+  Future<bool> checkEmailExists(String email) async {
+    try {
+      final data = await _sb.from('users').select('uid').eq('email', email).maybeSingle();
+      return data != null;
+    } catch (e) {
+      print('SupabaseService.checkEmailExists: $e');
+      return false;
+    }
+  }
+
+  // ── Admin: all published posts for evergreen selection ─────────────────────
+  Stream<List<PostModel>> getAllPostsForAdminStream() {
+    return _pollStream<List<PostModel>>(
+      cacheKey: 'admin_all_posts',
+      defaultValue: [],
+      interval: const Duration(seconds: 60),
+      fetch: () async {
+        final data = await _sb.from('posts').select()
+            .eq('status', 'published')
+            .eq('is_public', true)
+            .order('created_at', ascending: false)
+            .limit(300);
+        return data.map((m) => PostModel.fromSupabase(m)).toList();
+      },
+    );
+  }
+
+  // ── Announcements ──────────────────────────────────────────────────────────
+  Stream<List<Map<String, dynamic>>> getAnnouncementsStream() {
+    return _pollStream<List<Map<String, dynamic>>>(
+      cacheKey: 'announcements',
+      defaultValue: [],
+      interval: const Duration(seconds: 30),
+      fetch: () async {
+        final data = await _sb.from('announcements').select()
+            .order('created_at', ascending: false);
+        return List<Map<String, dynamic>>.from(data);
+      },
+    );
+  }
+
+  Future<void> createAnnouncement({
+    required String? title,
+    required String? body,
+    required String? imageUrl,
+    required String type,
+    required List<String> triggerModes,
+    int? customIntervalMinutes,
+  }) async {
+    Map<String, dynamic>? row;
+    try {
+      final res = await _sb.rpc('admin_create_announcement', params: {
+        'ann_title': title,
+        'ann_body': body,
+        'ann_image_url': imageUrl,
+        'ann_type': type,
+        'ann_trigger_modes': triggerModes,
+        'ann_custom_interval': customIntervalMinutes,
+      }).timeout(const Duration(seconds: 10));
+      
+      if (res is List && res.isNotEmpty) {
+        row = Map<String, dynamic>.from(res.first);
+      } else if (res is Map) {
+        row = Map<String, dynamic>.from(res);
+      }
+    } catch (e) {
+      print('admin_create_announcement RPC failed, falling back: $e');
+      final fallback = await _sb.from('announcements').insert({
+        'title': title,
+        'body': body,
+        'image_url': imageUrl,
+        'type': type,
+        'trigger_modes': triggerModes,
+        'custom_interval_minutes': customIntervalMinutes,
+        'is_active': true,
+      }).select().single();
+      row = Map<String, dynamic>.from(fallback);
+    }
+
+    if (row != null) {
+      newAnnouncementNotifier.value = row;
+    }
+
+    try {
+      final fresh = await _sb.from('announcements').select().order('created_at', ascending: false);
+      final list = List<Map<String, dynamic>>.from(fresh);
+      _cache['announcements'] = list;
+      _notifyPollStreams('announcements', list);
+    } catch (e) {
+      print('SupabaseService.createAnnouncement fetch error: $e');
+      // If we have the row from the RPC/Insert, add it to cache manually as a fallback
+      if (row != null) {
+        final list = List<Map<String, dynamic>>.from(_cache['announcements'] ?? []);
+        list.insert(0, row);
+        _cache['announcements'] = list;
+        _notifyPollStreams('announcements', list);
+      }
+    }
+  }
+
+  Future<void> toggleAnnouncementActive(String id, bool isActive) async {
+    await _sb.from('announcements').update({'is_active': isActive}).eq('id', id);
+    final fresh = await _sb.from('announcements').select().order('created_at', ascending: false);
+    final list = List<Map<String, dynamic>>.from(fresh);
+    _cache['announcements'] = list;
+    _notifyPollStreams('announcements', list);
+  }
+
+  Future<void> deleteAnnouncement(String id) async {
+    await _sb.from('announcements').delete().eq('id', id);
+    final fresh = await _sb.from('announcements').select().order('created_at', ascending: false);
+    final list = List<Map<String, dynamic>>.from(fresh);
+    _cache['announcements'] = list;
+    _notifyPollStreams('announcements', list);
+  }
+
+  Future<Map<String, dynamic>?> getLatestActiveAnnouncement() async {
+    try {
+      final data = await _sb.from('announcements').select()
+          .eq('is_active', true)
+          .order('created_at', ascending: false)
+          .limit(1)
+          .maybeSingle();
+      return data;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> getTopUsers({
+    required DateTime start,
+    required DateTime end,
+    String metric = 'posts',
+    int limit = 20,
+  }) async {
+    try {
+      final result = await _sb.rpc('get_top_users', params: {
+        'p_start_date': start.toUtc().toIso8601String(),
+        'p_end_date': end.toUtc().toIso8601String(),
+        'p_metric': metric,
+        'p_limit': limit,
+      });
+      return List<Map<String, dynamic>>.from(result as List);
+    } catch (e) {
+      debugPrint('SupabaseService.getTopUsers: $e');
+      return [];
+    }
+  }
+}

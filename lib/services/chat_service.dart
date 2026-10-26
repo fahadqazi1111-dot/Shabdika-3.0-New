@@ -1,0 +1,775 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+/// ─────────────────────────────────────────────────────────────────────────
+/// SHABDIKA 2.0 — Community chat service (Phase 2).
+///
+///   • Public chat rooms — text + emoji only, owner/admin moderation
+///   • Direct messages — mutual follow + acceptance gate, read receipts
+///   • Safety — block / unblock / report
+///
+/// All authorization lives SERVER-SIDE (see migration
+/// 20261026000001_shabdika_20_phase2_community.sql). This service is a thin
+/// client over audited RPCs; never writes to chat tables directly except
+/// through RPCs, so RLS + SECURITY DEFINER rules stay in charge.
+///
+/// Realtime: postgres_changes channels per open room / conversation,
+/// mirroring the pattern used in live rooms & notifications.
+/// ─────────────────────────────────────────────────────────────────────────
+
+/// Clean, user-presentable error for failed RPC calls.
+class ChatException implements Exception {
+  final String message;
+  ChatException(this.message);
+  @override
+  String toString() => message;
+}
+
+class ChatService {
+  ChatService._();
+  static final ChatService instance = ChatService._();
+
+  SupabaseClient get _sb => Supabase.instance.client;
+
+  String? get currentUid => _sb.auth.currentUser?.id;
+
+  static Map<String, dynamic>? _mapOf(dynamic v) =>
+      v is Map<String, dynamic> ? v : (v is Map ? Map<String, dynamic>.from(v) : null);
+
+  /// Wrap RPC calls → surface Postgrest message as ChatException.
+  /// Returns dynamic (void RPCs come back null; scalar RPCs come back
+  /// String/int/etc.), so callers never need risky casts.
+  Future<dynamic> _rpc(String fn, Map<String, dynamic> params) async {
+    try {
+      return await _sb.rpc(fn, params: params);
+    } on PostgrestException catch (e) {
+      throw ChatException(_friendly(e.message));
+    } catch (e) {
+      debugPrint('ChatService.$fn: $e');
+      throw ChatException('Something went wrong. Please try again.');
+    }
+  }
+
+  String _friendly(String? raw) {
+    final m = (raw ?? '').trim();
+    if (m.isEmpty) return 'Something went wrong. Please try again.';
+    // Postgres raises as 'Message cannot be empty' etc. — strip prefix noise.
+    return m.replaceFirst(RegExp(r'^exception:\s*', caseSensitive: false), '');
+  }
+
+  // ── Public profile cache (enriches realtime message payloads) ───────────
+
+  final Map<String, Map<String, String?>> _profileCache = {};
+  final Map<String, Completer<Map<String, String?>>> _profileInFlight = {};
+
+  Future<Map<String, String?>> getPublicProfile(String uid) async {
+    final cached = _profileCache[uid];
+    if (cached != null) return cached;
+
+    final inFlight = _profileInFlight[uid];
+    if (inFlight != null) return inFlight.future;
+
+    final c = Completer<Map<String, String?>>();
+    _profileInFlight[uid] = c;
+    try {
+      final res = await _sb
+          .from('users')
+          .select('display_name, username, photo_url')
+          .eq('uid', uid)
+          .maybeSingle();
+      final map = _mapOf(res) ?? const {};
+      final profile = <String, String?>{
+        'display_name': map['display_name'] as String?,
+        'username': map['username'] as String?,
+        'photo_url': map['photo_url'] as String?,
+      };
+      _profileCache[uid] = profile;
+      c.complete(profile);
+    } catch (e) {
+      debugPrint('ChatService.getPublicProfile($uid): $e');
+      c.complete(const {});
+    } finally {
+      _profileInFlight.remove(uid);
+    }
+    return c.future;
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // PUBLIC CHAT ROOMS
+  // ═════════════════════════════════════════════════════════════════════════
+
+  /// All active rooms, most populated first. [query] filters by name.
+  Future<List<ChatRoom>> getRooms({String? query, int limit = 60, int offset = 0}) async {
+    try {
+      var q = _sb
+          .from('chat_rooms')
+          .select('*, creator:users!chat_rooms_created_by_fkey(uid, display_name, username, photo_url)')
+          .eq('is_active', true);
+      if (query != null && query.trim().isNotEmpty) {
+        q = q.ilike('name', '%${query.trim()}%');
+      }
+      final res = await q
+          .order('member_count', ascending: false)
+          .order('created_at', ascending: false)
+          .range(offset, offset + limit - 1);
+      final rows = (res as List).cast<Map<String, dynamic>>();
+      return rows.map((r) => ChatRoom.fromMap(r, _mapOf(r['creator']))).toList();
+    } catch (e) {
+      debugPrint('ChatService.getRooms: $e');
+      return [];
+    }
+  }
+
+  /// Rooms where the caller is an unbanned member (from own membership rows).
+  Future<List<ChatRoom>> getMyRooms() async {
+    final uid = currentUid;
+    if (uid == null) return [];
+    try {
+      final res = await _sb
+          .from('chat_room_members')
+          .select('role, chat_rooms(*, creator:users!chat_rooms_created_by_fkey(uid, display_name, username, photo_url))')
+          .eq('user_uid', uid)
+          .eq('is_banned', false)
+          .order('joined_at', ascending: false);
+      final rows = (res as List).cast<Map<String, dynamic>>();
+      final out = <ChatRoom>[];
+      for (final row in rows) {
+        final roomMap = _mapOf(row['chat_rooms']);
+        if (roomMap == null) continue;
+        final room = ChatRoom.fromMap(roomMap, _mapOf(roomMap['creator']));
+        out.add(room);
+      }
+      return out;
+    } catch (e) {
+      debugPrint('ChatService.getMyRooms: $e');
+      return [];
+    }
+  }
+
+  Future<String> createRoom({required String name, String description = ''}) async {
+    final id = await _rpc('create_chat_room', {
+      'p_name': name,
+      'p_description': description,
+    });
+    return id.toString();
+  }
+
+  Future<void> joinRoom(String roomId) =>
+      _rpc('join_chat_room', {'p_room_id': roomId});
+
+  Future<void> leaveRoom(String roomId) =>
+      _rpc('leave_chat_room', {'p_room_id': roomId});
+
+  Future<void> deleteRoom(String roomId) =>
+      _rpc('delete_chat_room', {'p_room_id': roomId});
+
+  Future<void> appointAdmin(String roomId, String userUid) =>
+      _rpc('appoint_room_admin', {'p_room_id': roomId, 'p_user_uid': userUid});
+
+  Future<void> removeAdmin(String roomId, String userUid) =>
+      _rpc('remove_room_admin', {'p_room_id': roomId, 'p_user_uid': userUid});
+
+  Future<void> banMember(String roomId, String userUid) =>
+      _rpc('ban_room_member', {'p_room_id': roomId, 'p_user_uid': userUid});
+
+  Future<void> unbanMember(String roomId, String userUid) =>
+      _rpc('unban_room_member', {'p_room_id': roomId, 'p_user_uid': userUid});
+
+  Future<String> sendRoomMessage(String roomId, String content) async {
+    final id = await _rpc(
+        'send_room_message', {'p_room_id': roomId, 'p_content': content});
+    return id.toString();
+  }
+
+  Future<void> deleteRoomMessage(String messageId) =>
+      _rpc('delete_room_message', {'p_message_id': messageId});
+
+  /// Newest window first (cursor = oldest message createdAt in the window).
+  Future<List<ChatRoomMessage>> getRoomMessages(
+    String roomId, {
+    int limit = 50,
+    DateTime? before,
+  }) async {
+    try {
+      final params = <String, dynamic>{
+        'p_room_id': roomId,
+        'p_limit': limit,
+      };
+      if (before != null) params['p_before'] = before.toUtc().toIso8601String();
+      final res = await _sb.rpc('get_room_messages', params: params);
+      final rows = (res as List).cast<Map<String, dynamic>>();
+      return rows.map(ChatRoomMessage.fromMap).toList(); // newest → oldest
+    } catch (e) {
+      debugPrint('ChatService.getRoomMessages: $e');
+      return [];
+    }
+  }
+
+  Future<List<ChatRoomMember>> getRoomMembers(
+    String roomId, {
+    int limit = 200,
+    int offset = 0,
+  }) async {
+    try {
+      final res = await _sb.rpc('get_room_members', params: {
+        'p_room_id': roomId,
+        'p_limit': limit,
+        'p_offset': offset,
+      });
+      final rows = (res as List).cast<Map<String, dynamic>>();
+      return rows.map(ChatRoomMember.fromMap).toList();
+    } catch (e) {
+      debugPrint('ChatService.getRoomMembers: $e');
+      return [];
+    }
+  }
+
+  /// 'owner' | 'admin' | 'member' | 'banned' | null (not a member).
+  Future<String?> myRoomRole(String roomId) async {
+    try {
+      final res = await _sb.rpc('my_room_role', params: {'p_room_id': roomId});
+      final role = res?.toString();
+      if (role == null || role.isEmpty) return null;
+      return role;
+    } catch (e) {
+      debugPrint('ChatService.myRoomRole: $e');
+      return null;
+    }
+  }
+
+  // ── Realtime: room messages ──────────────────────────────────────────────
+
+  final Map<String, RealtimeChannel> _roomChannels = {};
+  final Map<String, StreamController<ChatRoomMessage>> _roomStreams = {};
+
+  /// Live INSERT feed for a room (initial history loads via [getRoomMessages]).
+  Stream<ChatRoomMessage> watchRoomMessages(String roomId) {
+    if (_roomStreams.containsKey(roomId)) return _roomStreams[roomId]!.stream;
+
+    final controller = StreamController<ChatRoomMessage>.broadcast();
+    _roomStreams[roomId] = controller;
+
+    final channel = _sb.channel('chat_room_$roomId').onPostgresChanges(
+      event: PostgresChangeEvent.insert,
+      schema: 'public',
+      table: 'chat_room_messages',
+      filter: PostgresChangeFilter(
+        type: PostgresChangeFilterType.eq,
+        column: 'room_id',
+        value: roomId,
+      ),
+      callback: (payload) async {
+        try {
+          final row = payload.newRecord;
+          final msg = ChatRoomMessage.fromMap(row);
+          final profile = await getPublicProfile(msg.senderUid);
+          controller.add(ChatRoomMessage.fromMap(row, profile));
+        } catch (e) {
+          debugPrint('watchRoomMessages($roomId): $e');
+        }
+      },
+    )..subscribe();
+
+    _roomChannels[roomId] = channel;
+
+    controller.onCancel = () {
+      final ch = _roomChannels.remove(roomId);
+      _roomStreams.remove(roomId);
+      if (ch != null) _sb.removeChannel(ch);
+    };
+    return controller.stream;
+  }
+
+  /// Live feed for room metadata (member_count, is_active, deletes).
+  Stream<ChatRoom> watchRoom(String roomId) {
+    StreamController<ChatRoom>? controller;
+    RealtimeChannel? channel;
+
+    controller = StreamController<ChatRoom>(
+      onListen: () async {
+        try {
+          final res = await _sb
+              .from('chat_rooms')
+              .select('*, creator:users!chat_rooms_created_by_fkey(uid, display_name, username, photo_url)')
+              .eq('id', roomId)
+              .maybeSingle();
+          final map = _mapOf(res);
+          if (map != null && !controller!.isClosed) {
+            controller.add(ChatRoom.fromMap(map, _mapOf(map['creator'])));
+          }
+        } catch (_) {}
+
+        channel = _sb.channel('chat_meta_$roomId').onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'chat_rooms',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'id',
+            value: roomId,
+          ),
+          callback: (payload) {
+            if (controller == null || controller.isClosed) return;
+            if (payload.eventType == PostgresChangeEvent.delete) return;
+            final map = payload.newRecord;
+            controller.add(ChatRoom.fromMap(map, null));
+          },
+        )..subscribe();
+      },
+      onCancel: () {
+        final ch = channel;
+        if (ch != null) _sb.removeChannel(ch);
+      },
+    );
+    return controller.stream;
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // DIRECT MESSAGES
+  // ═════════════════════════════════════════════════════════════════════════
+
+  Future<bool> areMutualFollows(String uid) async {
+    try {
+      final res = await _sb.rpc('are_mutual_follows', params: {
+        'p_a': currentUid,
+        'p_b': uid,
+      });
+      return res == true;
+    } catch (e) {
+      debugPrint('ChatService.areMutualFollows: $e');
+      return false;
+    }
+  }
+
+  /// Creates (or re-opens) a pending request. Returns conversation id.
+  Future<String> requestDm(String targetUid, {String intro = ''}) async {
+    final id = await _rpc(
+        'request_dm', {'p_target_uid': targetUid, 'p_intro': intro});
+    return id.toString();
+  }
+
+  Future<void> acceptDm(String conversationId) =>
+      _rpc('accept_dm', {'p_conversation_id': conversationId});
+
+  Future<void> declineDm(String conversationId) =>
+      _rpc('decline_dm', {'p_conversation_id': conversationId});
+
+  Future<String> sendDm(String conversationId, String content) async {
+    final id = await _rpc(
+        'send_dm', {'p_conversation_id': conversationId, 'p_content': content});
+    return id.toString();
+  }
+
+  Future<List<DmConversation>> getConversations() async {
+    try {
+      final res = await _sb.rpc('get_dm_conversations');
+      final rows = (res as List).cast<Map<String, dynamic>>();
+      return rows.map(DmConversation.fromMap).toList();
+    } catch (e) {
+      debugPrint('ChatService.getConversations: $e');
+      return [];
+    }
+  }
+
+  Future<List<DmMessage>> getDmMessages(
+    String conversationId, {
+    int limit = 50,
+    DateTime? before,
+  }) async {
+    try {
+      final params = <String, dynamic>{
+        'p_conversation_id': conversationId,
+        'p_limit': limit,
+      };
+      if (before != null) params['p_before'] = before.toUtc().toIso8601String();
+      final res = await _sb.rpc('get_dm_messages', params: params);
+      final rows = (res as List).cast<Map<String, dynamic>>();
+      return rows.map(DmMessage.fromMap).toList(); // newest → oldest
+    } catch (e) {
+      debugPrint('ChatService.getDmMessages: $e');
+      return [];
+    }
+  }
+
+  Future<void> markDmRead(String conversationId) =>
+      _rpc('mark_dm_read', {'p_conversation_id': conversationId});
+
+  Future<int> pendingDmRequestCount() async {
+    try {
+      final res = await _sb.rpc('dm_pending_request_count');
+      return (res is int) ? res : int.tryParse('$res') ?? 0;
+    } catch (e) {
+      debugPrint('ChatService.pendingDmRequestCount: $e');
+      return 0;
+    }
+  }
+
+  // ── Realtime: DMs ────────────────────────────────────────────────────────
+
+  final Map<String, RealtimeChannel> _dmChannels = {};
+  final Map<String, StreamController<DmMessage>> _dmStreams = {};
+
+  /// Live INSERT feed for one conversation.
+  Stream<DmMessage> watchDmMessages(String conversationId) {
+    if (_dmStreams.containsKey(conversationId)) {
+      return _dmStreams[conversationId]!.stream;
+    }
+
+    final controller = StreamController<DmMessage>.broadcast();
+    _dmStreams[conversationId] = controller;
+
+    final channel = _sb.channel('dm_conv_$conversationId').onPostgresChanges(
+      event: PostgresChangeEvent.insert,
+      schema: 'public',
+      table: 'dm_messages',
+      filter: PostgresChangeFilter(
+        type: PostgresChangeFilterType.eq,
+        column: 'conversation_id',
+        value: conversationId,
+      ),
+      callback: (payload) {
+        try {
+          controller.add(DmMessage.fromMap(payload.newRecord));
+        } catch (e) {
+          debugPrint('watchDmMessages($conversationId): $e');
+        }
+      },
+    )..subscribe();
+
+    _dmChannels[conversationId] = channel;
+
+    controller.onCancel = () {
+      final ch = _dmChannels.remove(conversationId);
+      _dmStreams.remove(conversationId);
+      if (ch != null) _sb.removeChannel(ch);
+    };
+    return controller.stream;
+  }
+
+  /// Conversation-list live feed: fires whenever any of the caller's
+  /// conversations change (new message, accepted, etc.). Two filters because
+  /// either side of the pair can match.
+  Stream<void> watchConversations() {
+    final uid = currentUid;
+    if (uid == null) return const Stream.empty();
+
+    final controller = StreamController<void>.broadcast();
+    final channel = _sb
+        .channel('dm_list_$uid')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'dm_conversations',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'user_a',
+            value: uid,
+          ),
+          callback: (_) => controller.add(null),
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'dm_conversations',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'user_b',
+            value: uid,
+          ),
+          callback: (_) => controller.add(null),
+        )
+        .subscribe();
+
+    controller.onCancel = () => _sb.removeChannel(channel);
+    return controller.stream;
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // BLOCKS & REPORTS
+  // ═════════════════════════════════════════════════════════════════════════
+
+  Future<void> blockUser(String uid) =>
+      _rpc('block_user', {'p_uid': uid});
+
+  Future<void> unblockUser(String uid) =>
+      _rpc('unblock_user', {'p_uid': uid});
+
+  Future<BlockState> getBlockState(String uid) async {
+    try {
+      final res = await _sb.rpc('get_block_state', params: {'p_uid': uid});
+      final map = _mapOf(res) ?? const {};
+      return BlockState(
+        iBlockedThem: map['i_blocked_them'] == true,
+        theyBlockedMe: map['they_blocked_me'] == true,
+      );
+    } catch (e) {
+      debugPrint('ChatService.getBlockState: $e');
+      return const BlockState(iBlockedThem: false, theyBlockedMe: false);
+    }
+  }
+
+  Future<List<BlockedUser>> getMyBlockedUsers() async {
+    try {
+      final res = await _sb.rpc('get_my_blocked_users');
+      final rows = (res as List).cast<Map<String, dynamic>>();
+      return rows.map(BlockedUser.fromMap).toList();
+    } catch (e) {
+      debugPrint('ChatService.getMyBlockedUsers: $e');
+      return [];
+    }
+  }
+
+  Future<void> reportContent({
+    required String targetType, // user | room | room_message | dm_message
+    required String targetId,
+    required String reason,    // spam | abuse | harassment | sexual | violence | other
+    String? details,
+  }) =>
+      _rpc('report_content', {
+        'p_target_type': targetType,
+        'p_target_id': targetId,
+        'p_reason': reason,
+        'p_details': details,
+      });
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// MODELS
+// ═══════════════════════════════════════════════════════════════════════════
+
+class ChatRoom {
+  final String id;
+  final String name;
+  final String description;
+  final String createdBy;
+  final int memberCount;
+  final bool isActive;
+  final DateTime createdAt;
+  final String? creatorName;
+  final String? creatorUsername;
+  final String? creatorPhoto;
+
+  const ChatRoom({
+    required this.id,
+    required this.name,
+    required this.description,
+    required this.createdBy,
+    required this.memberCount,
+    required this.isActive,
+    required this.createdAt,
+    this.creatorName,
+    this.creatorUsername,
+    this.creatorPhoto,
+  });
+
+  factory ChatRoom.fromMap(Map<String, dynamic> map, Map<String, dynamic>? creator) {
+    return ChatRoom(
+      id: map['id'].toString(),
+      name: map['name']?.toString() ?? '',
+      description: map['description']?.toString() ?? '',
+      createdBy: map['created_by']?.toString() ?? '',
+      memberCount: (map['member_count'] as num?)?.toInt() ?? 0,
+      isActive: map['is_active'] != false,
+      createdAt: DateTime.tryParse(map['created_at']?.toString() ?? '') ??
+          DateTime.now(),
+      creatorName: creator?['display_name']?.toString(),
+      creatorUsername: creator?['username']?.toString(),
+      creatorPhoto: creator?['photo_url']?.toString(),
+    );
+  }
+}
+
+class ChatRoomMember {
+  final String userUid;
+  final String role; // owner | admin | member
+  final bool isBanned;
+  final DateTime joinedAt;
+  final String? name;
+  final String? username;
+  final String? photoUrl;
+
+  const ChatRoomMember({
+    required this.userUid,
+    required this.role,
+    required this.isBanned,
+    required this.joinedAt,
+    this.name,
+    this.username,
+    this.photoUrl,
+  });
+
+  factory ChatRoomMember.fromMap(Map<String, dynamic> map) {
+    return ChatRoomMember(
+      userUid: map['user_uid']?.toString() ?? '',
+      role: map['role']?.toString() ?? 'member',
+      isBanned: map['is_banned'] == true,
+      joinedAt: DateTime.tryParse(map['joined_at']?.toString() ?? '') ??
+          DateTime.now(),
+      name: map['name']?.toString(),
+      username: map['username']?.toString(),
+      photoUrl: map['photo_url']?.toString(),
+    );
+  }
+}
+
+class ChatRoomMessage {
+  final String id;
+  final String roomId;
+  final String senderUid;
+  final String content;
+  final DateTime createdAt;
+  final bool isDeleted;
+  final String? senderName;
+  final String? senderUsername;
+  final String? senderPhoto;
+
+  const ChatRoomMessage({
+    required this.id,
+    required this.roomId,
+    required this.senderUid,
+    required this.content,
+    required this.createdAt,
+    required this.isDeleted,
+    this.senderName,
+    this.senderUsername,
+    this.senderPhoto,
+  });
+
+  factory ChatRoomMessage.fromMap(Map<String, dynamic> map,
+      [Map<String, String?>? profile]) {
+    return ChatRoomMessage(
+      id: map['id'].toString(),
+      roomId: map['room_id']?.toString() ?? '',
+      senderUid: map['sender_uid']?.toString() ?? '',
+      content: map['content']?.toString() ?? '',
+      createdAt: DateTime.tryParse(map['created_at']?.toString() ?? '') ??
+          DateTime.now(),
+      isDeleted: map['is_deleted'] == true,
+      senderName: map['sender_name']?.toString() ??
+          profile?['display_name'],
+      senderUsername: map['sender_username']?.toString() ??
+          profile?['username'],
+      senderPhoto: map['sender_photo']?.toString() ?? profile?['photo_url'],
+    );
+  }
+}
+
+class DmConversation {
+  final String id;
+  final String status; // pending | active | declined
+  final String requestedBy;
+  final DateTime createdAt;
+  final DateTime? lastMessageAt;
+  final String? lastMessagePreview;
+  final String? lastSenderUid;
+  final String otherUid;
+  final String? otherName;
+  final String? otherUsername;
+  final String? otherPhoto;
+  final int unreadCount;
+
+  const DmConversation({
+    required this.id,
+    required this.status,
+    required this.requestedBy,
+    required this.createdAt,
+    this.lastMessageAt,
+    this.lastMessagePreview,
+    this.lastSenderUid,
+    required this.otherUid,
+    this.otherName,
+    this.otherUsername,
+    this.otherPhoto,
+    this.unreadCount = 0,
+  });
+
+  bool get isPending => status == 'pending';
+  bool get isActive => status == 'active';
+  bool get incomingPending => isPending && requestedBy != otherUid;
+
+  factory DmConversation.fromMap(Map<String, dynamic> map) {
+    return DmConversation(
+      id: map['id'].toString(),
+      status: map['status']?.toString() ?? 'pending',
+      requestedBy: map['requested_by']?.toString() ?? '',
+      createdAt: DateTime.tryParse(map['created_at']?.toString() ?? '') ??
+          DateTime.now(),
+      lastMessageAt: DateTime.tryParse(map['last_message_at']?.toString() ?? ''),
+      lastMessagePreview: map['last_message_preview']?.toString(),
+      lastSenderUid: map['last_sender_uid']?.toString(),
+      otherUid: map['other_uid']?.toString() ?? '',
+      otherName: map['other_name']?.toString(),
+      otherUsername: map['other_username']?.toString(),
+      otherPhoto: map['other_photo']?.toString(),
+      unreadCount: (map['unread_count'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class DmMessage {
+  final String id;
+  final String conversationId;
+  final String senderUid;
+  final String content;
+  final DateTime createdAt;
+  final bool isRead;
+  final bool isDeleted;
+
+  const DmMessage({
+    required this.id,
+    required this.conversationId,
+    required this.senderUid,
+    required this.content,
+    required this.createdAt,
+    required this.isRead,
+    required this.isDeleted,
+  });
+
+  factory DmMessage.fromMap(Map<String, dynamic> map) {
+    return DmMessage(
+      id: map['id'].toString(),
+      conversationId: map['conversation_id']?.toString() ?? '',
+      senderUid: map['sender_uid']?.toString() ?? '',
+      content: map['content']?.toString() ?? '',
+      createdAt: DateTime.tryParse(map['created_at']?.toString() ?? '') ??
+          DateTime.now(),
+      isRead: map['is_read'] == true,
+      isDeleted: map['is_deleted'] == true,
+    );
+  }
+}
+
+class BlockState {
+  final bool iBlockedThem;
+  final bool theyBlockedMe;
+  const BlockState({required this.iBlockedThem, required this.theyBlockedMe});
+}
+
+class BlockedUser {
+  final String userUid;
+  final String? name;
+  final String? username;
+  final String? photoUrl;
+  final DateTime blockedAt;
+
+  const BlockedUser({
+    required this.userUid,
+    this.name,
+    this.username,
+    this.photoUrl,
+    required this.blockedAt,
+  });
+
+  factory BlockedUser.fromMap(Map<String, dynamic> map) {
+    return BlockedUser(
+      userUid: map['user_uid']?.toString() ?? '',
+      name: map['name']?.toString(),
+      username: map['username']?.toString(),
+      photoUrl: map['photo_url']?.toString(),
+      blockedAt: DateTime.tryParse(map['blocked_at']?.toString() ?? '') ??
+          DateTime.now(),
+    );
+  }
+}

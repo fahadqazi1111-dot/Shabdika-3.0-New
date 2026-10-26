@@ -1,0 +1,496 @@
+// ignore_for_file: deprecated_member_use
+
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import '../../services/chat_service.dart';
+import '../../utils/app_theme.dart';
+import '../../utils/constants.dart';
+import 'create_room_screen.dart';
+import 'dm_list_screen.dart';
+import 'room_chat_screen.dart';
+
+/// ─────────────────────────────────────────────────────────────────────────
+/// SHABDIKA 2.0 — Public chat rooms hub (Phase 2 "Community").
+///   • Discover: browse & join public rooms (text + emoji only)
+///   • My Rooms: rooms you own / admin / joined
+///   • App bar → Messages (DM inbox with requests)
+/// ─────────────────────────────────────────────────────────────────────────
+
+class ChatRoomsScreen extends StatefulWidget {
+  const ChatRoomsScreen({super.key});
+
+  @override
+  State<ChatRoomsScreen> createState() => _ChatRoomsScreenState();
+}
+
+class _ChatRoomsScreenState extends State<ChatRoomsScreen>
+    with SingleTickerProviderStateMixin {
+  final ChatService _chat = ChatService.instance;
+  late final TabController _tabs = TabController(length: 2, vsync: this);
+
+  List<ChatRoom> _discover = [];
+  List<ChatRoom> _myRooms = [];
+  bool _loading = true;
+  bool _loadingMine = false;
+  String _query = '';
+  Timer? _debounce;
+  int _dmRequests = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _tabs.addListener(() {
+      if (_tabs.indexIsChanging) return;
+      if (_tabs.index == 1 && _myRooms.isEmpty) _loadMyRooms();
+    });
+    _load();
+    _loadDmBadge();
+  }
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _tabs.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    final rooms = await _chat.getRooms(query: _query);
+    if (mounted) setState(() {
+      _discover = rooms;
+      _loading = false;
+    });
+  }
+
+  Future<void> _loadMyRooms() async {
+    setState(() => _loadingMine = true);
+    final rooms = await _chat.getMyRooms();
+    if (mounted) setState(() {
+      _myRooms = rooms;
+      _loadingMine = false;
+    });
+  }
+
+  Future<void> _loadDmBadge() async {
+    final n = await _chat.pendingDmRequestCount();
+    if (mounted) setState(() => _dmRequests = n);
+  }
+
+  void _onSearchChanged(String v) {
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 350), () {
+      setState(() => _query = v);
+      _load();
+    });
+  }
+
+  void _openRoom(ChatRoom room, {bool autoJoin = false}) async {
+    if (autoJoin) {
+      try {
+        await _chat.joinRoom(room.id);
+      } on ChatException catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+                content: Text(e.message, style: GoogleFonts.dmSans()),
+                backgroundColor: Colors.redAccent),
+          );
+          return;
+        }
+      }
+    }
+    final opened = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(builder: (_) => RoomChatScreen(room: room)),
+    );
+    if (opened == true && mounted) {
+      _load();
+      _loadMyRooms();
+    }
+  }
+
+  Future<void> _openCreate() async {
+    final created = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(builder: (_) => const CreateRoomScreen()),
+    );
+    if (created == true && mounted) {
+      _load();
+      _tabs.animateTo(1);
+      _loadMyRooms();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final col = AppColors.of(context);
+    return Scaffold(
+      backgroundColor: col.bg,
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _openCreate,
+        backgroundColor: AppConstants.inkColor,
+        foregroundColor: Colors.white,
+        icon: const Icon(Icons.add_comment_rounded, size: 20),
+        label: Text('New Room',
+            style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
+      ),
+      body: NestedScrollView(
+        headerSliverBuilder: (context, innerBoxIsScrolled) => [
+          SliverAppBar(
+            floating: true,
+            pinned: true,
+            backgroundColor: col.surface,
+            surfaceTintColor: Colors.transparent,
+            elevation: 0,
+            leading: IconButton(
+              icon: Icon(Icons.arrow_back_rounded, color: col.text),
+              onPressed: () => Navigator.pop(context),
+            ),
+            title: Text(
+              'Chat Rooms',
+              style: GoogleFonts.playfairDisplay(
+                  fontSize: 22, fontWeight: FontWeight.bold, color: col.text),
+            ),
+            actions: [
+              Stack(
+                children: [
+                  IconButton(
+                    icon: Icon(Icons.chat_bubble_outline_rounded,
+                        color: col.text),
+                    tooltip: 'Messages',
+                    onPressed: () async {
+                      await Navigator.push(context,
+                          MaterialPageRoute(builder: (_) => const DmListScreen()));
+                      _loadDmBadge();
+                    },
+                  ),
+                  if (_dmRequests > 0)
+                    Positioned(
+                      right: 6,
+                      top: 6,
+                      child: Container(
+                        padding: const EdgeInsets.all(4),
+                        constraints:
+                            const BoxConstraints(minWidth: 18, minHeight: 18),
+                        decoration: const BoxDecoration(
+                          color: Colors.redAccent,
+                          shape: BoxShape.circle,
+                        ),
+                        child: Center(
+                          child: Text(
+                            _dmRequests > 9 ? '9+' : '$_dmRequests',
+                            style: GoogleFonts.dmSans(
+                                fontSize: 9,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.white),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(width: 4),
+            ],
+            bottom: TabBar(
+              controller: _tabs,
+              indicatorColor: AppConstants.goldColor,
+              labelColor: col.text,
+              unselectedLabelColor: col.subtext,
+              labelStyle: GoogleFonts.dmSans(
+                  fontWeight: FontWeight.bold, fontSize: 14),
+              unselectedLabelStyle: GoogleFonts.dmSans(fontSize: 14),
+              tabs: const [
+                Tab(text: 'Discover'),
+                Tab(text: 'My Rooms'),
+              ],
+            ),
+          ),
+        ],
+        body: TabBarView(
+          controller: _tabs,
+          children: [
+            _buildDiscover(col),
+            _buildMyRooms(col),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDiscover(AppColors col) {
+    return RefreshIndicator(
+      color: AppConstants.inkColor,
+      onRefresh: _load,
+      child: CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 6),
+              child: TextField(
+                onChanged: _onSearchChanged,
+                style: GoogleFonts.dmSans(fontSize: 14, color: col.text),
+                decoration: InputDecoration(
+                  hintText: 'Search rooms…',
+                  hintStyle: GoogleFonts.dmSans(
+                      fontSize: 13.5, color: col.subtext),
+                  prefixIcon: Icon(Icons.search_rounded,
+                      color: col.subtext, size: 20),
+                  filled: true,
+                  fillColor: col.inputFill,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide(color: col.border),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide:
+                        BorderSide(color: AppConstants.inkColor),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (_loading)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+              sliver: SliverList(
+                delegate: SliverChildBuilderDelegate(
+                  (_, __) => _roomCardSkeleton(col),
+                  childCount: 4,
+                ),
+              ),
+            )
+          else if (_discover.isEmpty)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: _emptyState(
+                col,
+                icon: Icons.forum_outlined,
+                title: _query.isEmpty ? 'No rooms yet' : 'No rooms found',
+                subtitle: _query.isEmpty
+                    ? 'Be the first to create a space for writers!'
+                    : 'Try a different search.',
+              ),
+            )
+          else
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 100),
+              sliver: SliverList(
+                delegate: SliverChildBuilderDelegate(
+                  (context, i) => Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: _roomCard(col, _discover[i]),
+                  ),
+                  childCount: _discover.length,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMyRooms(AppColors col) {
+    if (_loadingMine && _myRooms.isEmpty) {
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 100),
+        children: List.generate(3, (_) => Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: _roomCardSkeleton(col),
+        )),
+      );
+    }
+    if (_myRooms.isEmpty) {
+      return RefreshIndicator(
+        color: AppConstants.inkColor,
+        onRefresh: _loadMyRooms,
+        child: CustomScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: _emptyState(
+                col,
+                icon: Icons.group_outlined,
+                title: "You haven't joined any rooms",
+                subtitle:
+                    'Discover public rooms or create your own literary adda.',
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    return RefreshIndicator(
+      color: AppConstants.inkColor,
+      onRefresh: _loadMyRooms,
+      child: ListView.builder(
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 100),
+        itemCount: _myRooms.length,
+        itemBuilder: (context, i) => Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: _roomCard(col, _myRooms[i], mine: true),
+        ),
+      ),
+    );
+  }
+
+  Widget _roomCard(AppColors col, ChatRoom room, {bool mine = false}) {
+    final isMember = mine;
+    return Container(
+      decoration: BoxDecoration(
+        color: col.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: col.border.withValues(alpha: 0.6)),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: () => _openRoom(room, autoJoin: !isMember),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Container(
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFF4A145C), Color(0xFF6A0DAD)],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    ),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Center(
+                    child: Text(
+                      room.name.isNotEmpty ? room.name[0].toUpperCase() : '#',
+                      style: GoogleFonts.playfairDisplay(
+                          fontSize: 20,
+                          fontWeight: FontWeight.bold,
+                          color: AppConstants.goldColor),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(room.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.dmSans(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                              color: col.text)),
+                      if (room.description.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(room.description,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.dmSans(
+                                fontSize: 12.5, color: col.subtext,
+                                height: 1.3)),
+                      ],
+                      const SizedBox(height: 5),
+                      Row(
+                        children: [
+                          Icon(Icons.people_alt_rounded,
+                              size: 13, color: col.subtext),
+                          const SizedBox(width: 4),
+                          Text('${room.memberCount} members',
+                              style: GoogleFonts.dmSans(
+                                  fontSize: 11.5, color: col.subtext)),
+                          const SizedBox(width: 10),
+                          Icon(Icons.text_fields_rounded,
+                              size: 13, color: col.subtext),
+                          const SizedBox(width: 3),
+                          Text('Text only',
+                              style: GoogleFonts.dmSans(
+                                  fontSize: 11.5, color: col.subtext)),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: isMember
+                        ? AppConstants.goldColor.withValues(alpha: 0.15)
+                        : AppConstants.inkColor,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    isMember ? 'Open' : 'Join',
+                    style: GoogleFonts.dmSans(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.bold,
+                        color: isMember
+                            ? AppConstants.goldColor
+                            : Colors.white),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _roomCardSkeleton(AppColors col) {
+    return Container(
+      height: 96,
+      decoration: BoxDecoration(
+        color: col.shimmer.withValues(alpha: 0.35),
+        borderRadius: BorderRadius.circular(16),
+      ),
+    );
+  }
+
+  Widget _emptyState(AppColors col,
+      {required IconData icon, required String title, required String subtitle}) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 40),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              width: 72,
+              height: 72,
+              decoration: BoxDecoration(
+                color: AppConstants.inkColor.withValues(alpha: 0.08),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, size: 32, color: AppConstants.inkColor),
+            ),
+            const SizedBox(height: 16),
+            Text(title,
+                textAlign: TextAlign.center,
+                style: GoogleFonts.playfairDisplay(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    color: col.text)),
+            const SizedBox(height: 6),
+            Text(subtitle,
+                textAlign: TextAlign.center,
+                style: GoogleFonts.dmSans(
+                    fontSize: 13.5, color: col.subtext, height: 1.4)),
+          ],
+        ),
+      ),
+    );
+  }
+}

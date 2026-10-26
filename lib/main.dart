@@ -1,0 +1,462 @@
+// ignore_for_file: unused_import, deprecated_member_use
+
+import 'dart:async';
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'services/auth_service.dart';
+import 'services/supabase_service.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'screens/auth_screen.dart';
+import 'screens/home_screen.dart';
+import 'screens/profile_setup/profile_info_screen.dart';
+import 'screens/auth/reactivation_screen.dart';
+import 'utils/constants.dart';
+import 'utils/app_theme.dart';
+
+import 'services/connectivity_service.dart';
+import 'screens/error/no_internet_screen.dart';
+import 'screens/main_nav_screen.dart';
+import 'services/notification_service.dart';
+
+import 'package:just_audio_background/just_audio_background.dart';
+import 'utils/sound_util.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'firebase_options.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:app_links/app_links.dart';
+import 'screens/post_detail_screen.dart';
+import 'screens/profile_screen.dart';
+import 'screens/audio/live_room_screen.dart';
+
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(_AppLoader());
+}
+
+class _AppLoader extends StatefulWidget {
+  @override
+  State<_AppLoader> createState() => _AppLoaderState();
+}
+
+class _AppLoaderState extends State<_AppLoader> {
+  String? _error;
+  Widget? _app;
+
+  @override
+  void initState() {
+    super.initState();
+    _boot();
+  }
+
+  Future<void> _boot() async {
+    try {
+      // ── Step 1: Firebase (both platforms) ──────────────────────────────────
+      await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+
+      // ── Step 2: Supabase (both platforms) ─────────────────────────────────
+      const useDevDb = bool.fromEnvironment('USE_DEV_DB', defaultValue: false);
+      await Supabase.initialize(
+        url: useDevDb
+            ? 'https://YOUR_DEV_PROJECT_ID.supabase.co'
+            : 'https://bgfkcspiofokvgkriptv.supabase.co',
+        anonKey: useDevDb
+            ? 'YOUR_DEV_ANON_KEY'
+            : 'sb_publishable_xSVm94tmYLevbThIJUya8Q_srXXQF2z',
+      );
+
+      // ── Step 3: Android-only heavy init ───────────────────────────────────
+      // On iOS every third-party init that touches native audio/sign-in is
+      // deferred to AppBootstrap._initIOS() which runs after the UI is visible.
+      // This prevents any native-thread block from causing a blank launch screen.
+      if (!Platform.isIOS) {
+        try { await NotificationService().init(); } catch (e) { debugPrint('NotificationService: $e'); }
+        try {
+          await JustAudioBackground.init(
+            androidNotificationChannelId: 'com.ryanheise.bg_demo.channel.audio',
+            androidNotificationChannelName: 'Audio playback',
+            androidNotificationOngoing: true,
+          );
+        } catch (e) { debugPrint('JustAudioBackground: $e'); }
+        try { await SoundUtil.init(); } catch (e) { debugPrint('SoundUtil: $e'); }
+      }
+
+      // ── Step 4: Auth cache (both platforms) ───────────────────────────────
+      final session = Supabase.instance.client.auth.currentSession;
+      if (session != null) {
+        try {
+          await AuthService.instance.loadProfile();
+          unawaited(SupabaseService.instance.warmCache());
+          unawaited(SupabaseService.instance.loadBlockCache());
+        } catch (e) { debugPrint('AuthService: $e'); }
+      }
+
+      // ── Step 5: Determine initial route ───────────────────────────────────
+      final prefs = await SharedPreferences.getInstance();
+      final prefsLoggedIn = prefs.getBool('isLoggedIn') ?? false;
+
+      String initRoute = '/';
+      if (session != null || prefsLoggedIn) {
+        initRoute = '/main';
+      } else if (prefs.getBool(AppConstants.onboardingKey) == true) {
+        initRoute = '/auth';
+      }
+
+      setState(() => _app = ShabkadaApp(initialRoute: initRoute));
+    } catch (e, st) {
+      debugPrint('Boot error: $e\n$st');
+      setState(() => _error = e.toString());
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_error != null) {
+      return MaterialApp(
+        home: Scaffold(
+          backgroundColor: Colors.white,
+          body: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Text(
+                'Startup error:\n$_error',
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 13, color: Colors.red),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    if (_app != null) return _app!;
+    // Show branded spinner while booting — never a blank white screen.
+    return const MaterialApp(
+      home: Scaffold(
+        backgroundColor: Color(0xFFFAEBE8),
+        body: Center(child: CircularProgressIndicator(color: Color(0xFF4A145C))),
+      ),
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  AppBootstrap
+//
+//  Sits silently inside the MaterialApp builder.
+//  On iOS: deferred init (notifications, sign-in, sounds) runs here — after
+//  the UI is already rendered, so any hang doesn't block the launch screen.
+//  On Android: full init already done in _boot(); only realtime listeners here.
+// ─────────────────────────────────────────────────────────────────────────────
+class AppBootstrap extends StatefulWidget {
+  final Widget child;
+  const AppBootstrap({super.key, required this.child});
+
+  @override
+  State<AppBootstrap> createState() => _AppBootstrapState();
+}
+
+class _AppBootstrapState extends State<AppBootstrap> {
+  String? _lastSessionUid;
+  StreamSubscription? _linkSub;
+
+  @override
+  void initState() {
+    super.initState();
+
+    // iOS deferred init — fire-and-forget so a hang doesn't freeze the UI.
+    if (Platform.isIOS) {
+      _initIOS();
+    }
+
+    AuthService.instance.onAuthStateChange.listen((authState) {
+      final uid = AuthService.instance.currentUid;
+      if (authState.session != null && uid != null) {
+        NotificationService().startRealtimeListener(uid);
+        if (uid != _lastSessionUid) {
+          _lastSessionUid = uid;
+          AuthService.instance.loadProfile();
+          unawaited(SupabaseService.instance.loadBlockCache());
+          unawaited(SupabaseService.instance.runWeeklyBadgePipeline());
+        }
+      } else {
+        NotificationService().stopRealtimeListener();
+      }
+    });
+    _initDeepLinks();
+  }
+
+  // Runs on iOS only, after the UI is visible.
+  // Each step is individually guarded — one failure never blocks the next.
+  Future<void> _initIOS() async {
+    // Small delay so the splash screen renders before any permission dialogs.
+    await Future.delayed(const Duration(milliseconds: 500));
+
+    try { await NotificationService().init(); }
+    catch (e) { debugPrint('iOS NotificationService: $e'); }
+
+    try { await SoundUtil.init(); }
+    catch (e) { debugPrint('iOS SoundUtil: $e'); }
+  }
+
+  void _initDeepLinks() {
+    final appLinks = AppLinks();
+    // Handle link that launched the app cold.
+    appLinks.getInitialLink().then((uri) {
+      if (uri != null) _handleDeepLink(uri);
+    });
+    // Handle links while the app is already running.
+    _linkSub = appLinks.uriLinkStream.listen(_handleDeepLink);
+  }
+
+  void _handleDeepLink(Uri uri) async {
+    final nav = ShabkadaApp.navigatorKey.currentState;
+    if (nav == null) return;
+
+    // Custom scheme: shabdika://post/<id>  →  host='post', pathSegments=['<id>']
+    // HTTPS App Link: https://shabkda-4a767.web.app/post/<id>  →  pathSegments=['post','<id>']
+    final String? pathType;
+    final String? targetId;
+    if (uri.scheme == 'shabdika') {
+      pathType = uri.host.isNotEmpty ? uri.host : null;
+      targetId = uri.pathSegments.isNotEmpty ? uri.pathSegments.first : null;
+    } else {
+      pathType = uri.pathSegments.length >= 2 ? uri.pathSegments[0] : null;
+      targetId = uri.pathSegments.length >= 2 ? uri.pathSegments[1] : null;
+    }
+
+    if (pathType == 'post' && targetId != null) {
+      final post = await SupabaseService.instance.getPost(targetId);
+      if (post != null) {
+        // Ensure /main is always the back-stack base so pressing back
+        // returns the user to the home feed, not the login screen.
+        if (AuthService.instance.isLoggedIn) {
+          nav.pushNamedAndRemoveUntil('/main', (_) => false);
+        }
+        nav.push(MaterialPageRoute(builder: (_) => PostDetailScreen(post: post)));
+      }
+    } else if (pathType == 'profile' && targetId != null) {
+      if (AuthService.instance.isLoggedIn) {
+        nav.pushNamedAndRemoveUntil('/main', (_) => false);
+      }
+      nav.push(MaterialPageRoute(builder: (_) => ProfileScreen(uid: targetId)));
+    } else if (pathType == 'room' && targetId != null) {
+      final roomId = targetId;
+      final roomMap = await SupabaseService.instance.getLiveRoom(roomId);
+      if (roomMap == null || roomMap['is_live'] != true) return;
+
+      final uid = AuthService.instance.currentUid;
+      if (uid == null) return;
+      final user = await SupabaseService.instance.getUserProfile(uid);
+      if (user == null) return;
+
+      if (AuthService.instance.isLoggedIn) {
+        nav.pushNamedAndRemoveUntil('/main', (_) => false);
+      }
+      nav.push(MaterialPageRoute(
+        builder: (_) => LiveRoomScreen(
+          roomId: roomId,
+          isHost: roomMap['host_uid'] == user.uid,
+          userName: user.name,
+          userId: user.uid,
+          roomTitle: roomMap['title'] as String?,
+        ),
+      ));
+    }
+  }
+
+  @override
+  void dispose() {
+    _linkSub?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Root App Widget
+// ─────────────────────────────────────────────────────────────────────────────
+class ShabkadaApp extends StatefulWidget {
+  final String initialRoute;
+  const ShabkadaApp({super.key, required this.initialRoute});
+
+  static final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
+
+  @override
+  State<ShabkadaApp> createState() => _ShabkadaAppState();
+}
+
+class _ShabkadaAppState extends State<ShabkadaApp> {
+  final ConnectivityService _connectivityService = ConnectivityService();
+  static final GlobalKey<ScaffoldMessengerState> scaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
+  bool _wasOffline = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _connectivityService.statusStream.listen((status) {
+      if (status == ConnectivityStatus.offline) {
+        _wasOffline = true;
+        scaffoldMessengerKey.currentState?.showSnackBar(
+          SnackBar(
+            content: Row(
+              children: [
+                const Icon(Icons.wifi_off_rounded, color: Colors.white, size: 20),
+                const SizedBox(width: 12),
+                Text("You are currently offline.", style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, color: Colors.white)),
+              ],
+            ),
+            backgroundColor: Colors.red.shade800,
+            duration: const Duration(days: 1),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      } else if (status == ConnectivityStatus.online && _wasOffline) {
+        _wasOffline = false;
+        scaffoldMessengerKey.currentState?.hideCurrentSnackBar();
+        scaffoldMessengerKey.currentState?.showSnackBar(
+          SnackBar(
+            content: Row(
+              children: [
+                const Icon(Icons.wifi_rounded, color: Colors.white, size: 20),
+                const SizedBox(width: 12),
+                Text("You are now connected.", style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, color: Colors.white)),
+              ],
+            ),
+            backgroundColor: Colors.green.shade600,
+            duration: const Duration(seconds: 3),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      navigatorKey: ShabkadaApp.navigatorKey,
+      scaffoldMessengerKey: scaffoldMessengerKey,
+      title: AppConstants.appNameEnglish,
+      debugShowCheckedModeBanner: false,
+      theme: AppTheme.light,
+      darkTheme: AppTheme.dark,
+      themeMode: ThemeMode.system,
+      builder: (context, child) {
+        return AppBootstrap(
+          child: child ?? const SizedBox(),
+        );
+      },
+      initialRoute: widget.initialRoute,
+      routes: {
+        '/': (context) => const SplashScreen(),
+        '/auth': (context) => const AuthScreen(),
+        '/main': (context) => const MainNavScreen(),
+        '/reactivate': (context) => const ReactivationScreen(),
+      },
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Splash Screen
+// ─────────────────────────────────────────────────────────────────────────────
+class SplashScreen extends StatefulWidget {
+  const SplashScreen({super.key});
+
+  @override
+  State<SplashScreen> createState() => _SplashScreenState();
+}
+
+class _SplashScreenState extends State<SplashScreen> {
+  Future<void> _handleStart() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(AppConstants.onboardingKey, true);
+    if (!mounted) return;
+    Navigator.pushReplacementNamed(context, '/auth');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppConstants.bgColor,
+      body: Stack(
+        children: [
+          // Background gradient
+          Container(
+            width: double.infinity,
+            height: double.infinity,
+            decoration: const BoxDecoration(
+              gradient: RadialGradient(
+                center: Alignment.topRight,
+                radius: 1.5,
+                colors: [
+                  Color(0xFFF8DAE2),
+                  Color(0xFFFAEBE8),
+                ],
+                stops: [0.0, 0.7],
+              ),
+            ),
+          ),
+          // Background artwork
+          Positioned.fill(
+            child: Image.asset(
+              'assets/images/splash_bg.jpeg',
+              fit: BoxFit.fitWidth,
+              alignment: Alignment.center,
+              color: const Color(0xFFFAEBE8),
+              colorBlendMode: BlendMode.darken,
+            ),
+          ),
+          // Content
+          SafeArea(
+            child: Column(
+              children: [
+                const Spacer(),
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 32, vertical: 48),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton(
+                      onPressed: _handleStart,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF4A145C),
+                        padding:
+                            const EdgeInsets.symmetric(vertical: 18),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        elevation: 8,
+                        shadowColor:
+                            const Color(0xFF4A145C).withOpacity(0.5),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(
+                            "Get Started",
+                            style: GoogleFonts.dmSans(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white,
+                              letterSpacing: 1,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          const Icon(Icons.arrow_forward_rounded,
+                              color: Colors.white, size: 20),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

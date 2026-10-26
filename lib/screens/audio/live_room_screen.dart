@@ -1,0 +1,2177 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:zego_uikit_prebuilt_live_audio_room/zego_uikit_prebuilt_live_audio_room.dart';
+import 'package:zego_uikit/zego_uikit.dart';
+import 'package:zego_uikit_signaling_plugin/zego_uikit_signaling_plugin.dart';
+import '../../services/auth_service.dart';
+import '../../services/supabase_service.dart';
+import '../profile_screen.dart';
+import '../../widgets/user_avatar.dart';
+import '../../widgets/badge_icon.dart';
+ 
+import '../../main.dart';
+import '../../models/live_room_model.dart';
+import '../../models/user_model.dart';
+import '../../utils/constants.dart';
+import '../../utils/app_theme.dart';
+import '../../utils/image_util.dart';
+import '../../widgets/comments_bottom_sheet.dart';
+
+
+// IMPORTANT: Replace these with your real ZEGOCLOUD credentials from admin console
+class ZegoConfig {
+  static const int appId = 304548760;
+  static const String appSign = "30e0233899172bd2e7f0e44a0ca0a679af2278dfca45d9c295119d659b26210d";
+}
+
+/// ZIM rejects user IDs longer than 32 characters (error 50013 "userid length
+/// limit err"). Supabase UUIDs are 36 chars with dashes — stripping the dashes
+/// gives us exactly 32 chars and keeps uniqueness, so every device that joins
+/// a room derives the same short ID and seat ownership stays consistent.
+String _zegoUid(String supabaseUid) => supabaseUid.replaceAll('-', '');
+
+class LiveRoomScreen extends StatefulWidget {
+  final String roomId;
+  final bool isHost;
+  final String userName;
+  final String userId;
+  final String? roomTitle;
+
+  const LiveRoomScreen({
+    super.key,
+    required this.roomId,
+    required this.isHost,
+    required this.userName,
+    required this.userId,
+    this.roomTitle,
+  });
+
+  @override
+  State<LiveRoomScreen> createState() => _LiveRoomScreenState();
+}
+
+class _LiveRoomScreenState extends State<LiveRoomScreen> {
+  final SupabaseService _supabaseService = SupabaseService.instance;
+  final ZegoUIKitPrebuiltLiveAudioRoomController controller =
+      ZegoUIKitPrebuiltLiveAudioRoomController();
+  final Set<String> _invitingIds = {};
+
+  bool _hasTakenSeat = false;
+
+  // Drives all admin-privilege checks in this screen.
+  bool _isAppAdmin = false;
+
+  // PRD §12 — an app admin entering a room they did not create picks where
+  // they sit before the join is finalized: true = Speaker Stage (hot seat),
+  // false = Audience Area (silent listener), null = prompt not answered yet.
+  // The room's host and co-host are never prompted — they already hold
+  // the stage.
+  bool? _adminStageChoice;
+
+  // Guarantees the admin entry prompt shows at most once per room entry.
+  bool _adminPromptShown = false;
+
+  // Set true the moment the user confirms End Room so the !isLive
+  // emission that follows doesn't trigger the host's auto-revive logic.
+  bool _isEndingRoom = false;
+
+  // Tracks signaling-plugin readiness. We init + login ZIM ourselves before
+  // the prebuilt mounts so the prebuilt's later login() short-circuits as
+  // "already logged in". Any genuine init failure (e.g. ZIM service disabled
+  // on the ZegoCloud project) surfaces on screen instead of being swallowed.
+  bool _signalingReady = false;
+  String? _signalingError;
+
+  /// Memoized user-profile lookups. Each uid keeps a single Future for the
+  /// lifetime of the screen so FutureBuilders don't reset to "Loading..." every
+  /// time the room stream emits a new value.
+  final Map<String, Future<UserModel?>> _userFutures = {};
+  Future<UserModel?> _userFor(String uid) =>
+      _userFutures.putIfAbsent(uid, () => _supabaseService.getUserProfile(uid));
+
+  /// Sync cache of profile data keyed by the dash-stripped Zego user ID. The
+  /// seat avatar builder is called dozens of times per second and must return
+  /// synchronously, so we hydrate this map in the background and rebuild via
+  /// setState whenever a new entry resolves. Keyed by Zego ID because that's
+  /// what Zego hands the avatar builder; the value's `uid` is the full UUID.
+  final Map<String, UserModel?> _profileByZegoId = {};
+  final Set<String> _profileLoadsInFlight = {};
+
+  /// Kicks off a profile lookup for a Zego-side user we haven't seen yet.
+  /// Uses [room.participants] (full UUIDs) to map Zego ID → Supabase UID, then
+  /// fetches the profile and triggers a rebuild so the seat shows the avatar.
+  void _ensureProfileForZegoId(String zegoId, LiveRoomModel room) {
+    if (_profileByZegoId.containsKey(zegoId)) return;
+    if (_profileLoadsInFlight.contains(zegoId)) return;
+
+    String? supabaseUid;
+    // First try known UIDs (host + approved participants) for an exact match.
+    for (final uid in [room.hostUid, ...room.participants]) {
+      if (_zegoUid(uid) == zegoId) {
+        supabaseUid = uid;
+        break;
+      }
+    }
+    // Fallback: reconstruct the Supabase UUID from the 32-char dash-stripped
+    // Zego ID. This handles admins who bypass the participants list and any
+    // user whose seat was taken before they were added to room.participants.
+    if (supabaseUid == null && zegoId.length == 32) {
+      supabaseUid = '${zegoId.substring(0, 8)}-${zegoId.substring(8, 12)}'
+          '-${zegoId.substring(12, 16)}-${zegoId.substring(16, 20)}'
+          '-${zegoId.substring(20)}';
+    }
+    if (supabaseUid == null) return;
+
+    _profileLoadsInFlight.add(zegoId);
+    _supabaseService.getUserProfile(supabaseUid).then((user) {
+      if (!mounted) return;
+      setState(() {
+        _profileByZegoId[zegoId] = user;
+        _profileLoadsInFlight.remove(zegoId);
+      });
+    }).catchError((_) {
+      if (!mounted) return;
+      _profileLoadsInFlight.remove(zegoId);
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _bootstrapSignaling();
+    _checkPermissions();
+    _loadCurrentUser();
+  }
+
+  /// Installs the signaling plugin, initializes the ZIM SDK, and connects the
+  /// user — *before* the prebuilt widget mounts. We call `connectUser` on the
+  /// plugin directly (instead of the bool-returning wrapper `login`) so the
+  /// actual ZIM error code surfaces — that tells us whether ZIM is disabled
+  /// on the project, the appSign is wrong, or it's a network issue.
+  Future<void> _bootstrapSignaling() async {
+    try {
+      ZegoUIKit().installPlugins([ZegoUIKitSignalingPlugin()]);
+      await ZegoUIKitSignalingPlugin().init(
+        appID: ZegoConfig.appId,
+        appSign: ZegoConfig.appSign,
+      );
+      final result = await ZegoUIKitSignalingPlugin().connectUser(
+        id: _zegoUid(widget.userId),
+        name: widget.userName,
+      );
+      if (!mounted) return;
+
+      if (result.error == null) {
+        setState(() => _signalingReady = true);
+        return;
+      }
+
+      // ZIM rejected the login. Pull out the platform error code so we can
+      // tell the user (and ourselves) exactly what's wrong.
+      final err = result.error;
+      String code = '';
+      String message = err.toString();
+      if (err is PlatformException) {
+        code = err.code;
+        message = err.message ?? err.toString();
+      }
+
+      String hint;
+      switch (code) {
+        case '6000001': // app id error
+        case '6000002':
+          hint = 'The ZegoCloud appID is invalid or does not match the project. '
+              'Double-check ZegoConfig.appId in lib/screens/audio/live_room_screen.dart.';
+          break;
+        case '6000003': // appSign error
+          hint = 'The ZegoCloud appSign is invalid. Copy the appSign from '
+              'console.zegocloud.com → your project → Project Information.';
+          break;
+        case '6000004': // ZIM service not activated
+        case '6000005':
+          hint = 'In-room Messaging (ZIM) is NOT enabled on your ZegoCloud '
+              'project. Open console.zegocloud.com → your project → Service '
+              'and enable "In-room Messaging" (free tier is fine).';
+          break;
+        case '6000037': // login token expired
+        case '6000038':
+          hint = 'The login token has expired. The project may be configured '
+              'to require token auth instead of appSign.';
+          break;
+        default:
+          hint = 'Open console.zegocloud.com → your project → Service and '
+              'verify both "Voice/Video Call" and "In-room Messaging (ZIM)" '
+              'are enabled. The error code above is from ZIM\'s SDK.';
+      }
+
+      setState(() => _signalingError =
+          'Live signaling rejected the connection.\n\n'
+          'Error code: ${code.isEmpty ? 'unknown' : code}\n'
+          'Reason: $message\n\n$hint');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _signalingError =
+          'Live signaling failed to start: $e\n\n'
+          'If this keeps happening, verify In-room Messaging (ZIM) is enabled '
+          'on the ZegoCloud project (console.zegocloud.com → your project → Service).');
+    }
+  }
+
+  Future<void> _loadCurrentUser() async {
+    final user = await _supabaseService.getUserProfile(widget.userId);
+    if (mounted) {
+      setState(() {
+        _isAppAdmin = user?.role == 'admin';
+      });
+    }
+  }
+
+
+  // ── Seat management ───────────────────────────────────────────────────────
+
+  /// Tracks an in-flight seat attempt so we never have two overlapping takes.
+  bool _takingSeat = false;
+
+  /// True once a seat-take attempt has been scheduled at least once. Prevents
+  /// the build from kicking off a fresh attempt sequence on every emission.
+  bool _seatTakeScheduled = false;
+
+  /// Schedules a seat-take with retries. Zego's `Logined` state-change event
+  /// fires *before* the internal signaling session is authenticated, so any
+  /// `take()` called immediately gets "user is not logged in yet". We wait
+  /// briefly, then retry with backoff up to 8 attempts before giving up
+  /// silently. Idempotent — calling multiple times is harmless.
+  void _scheduleSeatTake({required bool isAdminSeat}) {
+    if (_seatTakeScheduled || _hasTakenSeat) return;
+    _seatTakeScheduled = true;
+    _attemptSeatTake(isAdminSeat: isAdminSeat, attempt: 0);
+  }
+
+  Future<void> _attemptSeatTake({required bool isAdminSeat, required int attempt}) async {
+    if (!mounted || _hasTakenSeat) return;
+    if (_takingSeat) return;
+    _takingSeat = true;
+
+    // Wait long enough for the prebuilt's initial room-attribute batch (avatar
+    // + in-room attribute setup) to fully settle. While that batch is in flight
+    // the seat manager is in "batching" state and silently drops every take.
+    // 2.5 s is the empirical floor on real devices; below that the very first
+    // take always lands while the avatar set is still pending.
+    await Future.delayed(const Duration(milliseconds: 2500));
+
+    // Retry every 500 ms until the take lands or the user leaves. We give up
+    // after 60 attempts (~30 s) so a permanently-stuck signaling layer can't
+    // burn battery forever — but in normal conditions the first or second try
+    // succeeds once batching clears.
+    for (int i = 0; mounted && !_hasTakenSeat && i < 60; i++) {
+      try {
+        bool ok = false;
+
+        if (widget.isHost) {
+          // Host always claims seat 0.
+          ok = await controller.seat.audience.take(0, isForce: true);
+        } else if (_isAppAdmin) {
+          // Admin claims seat 1, falls back to any free seat 2-9.
+          ok = await controller.seat.audience.take(1, isForce: true);
+          if (!ok) {
+            for (int j = 2; j <= 9; j++) {
+              if (await controller.seat.audience.take(j, isForce: false)) {
+                ok = true;
+                break;
+              }
+            }
+          }
+        } else {
+          // Approved speakers grab the first free seat 2-9.
+          // If all 9 regular seats are occupied, seat 10 is the overflow
+          // "11th seat" — any audience member approved to speak lands there.
+          for (int j = 2; j <= 10; j++) {
+            if (await controller.seat.audience.take(j, isForce: false)) {
+              ok = true;
+              break;
+            }
+          }
+        }
+
+        if (ok) {
+          if (mounted) setState(() => _hasTakenSeat = true);
+          if (!widget.isHost && !_isAppAdmin) {
+            ZegoUIKit().turnMicrophoneOn(false); // Speakers join muted.
+          }
+          break;
+        }
+      } catch (_) {
+        // Suppress transient Zego signaling errors and retry.
+      }
+
+      await Future.delayed(const Duration(milliseconds: 500));
+    }
+
+    _takingSeat = false;
+    _seatTakeScheduled = false;
+  }
+
+  Future<void> _checkPermissions() async {
+    final status = await Permission.microphone.request();
+    if (!status.isGranted) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text(
+                  "Microphone permission is required for live rooms.")),
+        );
+      }
+    }
+  }
+
+  // ── Build ─────────────────────────────────────────────────────────────────
+
+  @override
+  Widget build(BuildContext context) {
+    // Show signaling failure banner if ZIM init/login broke. This is the only
+    // way users see actionable info instead of an empty stage and silent retries.
+    if (_signalingError != null) return _buildSignalingErrorView();
+
+    return StreamBuilder<LiveRoomModel?>(
+      stream: _supabaseService.getLiveRoomStream(widget.roomId),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
+          return const Scaffold(
+              body: Center(child: CircularProgressIndicator()));
+        }
+
+        final room = snapshot.data;
+        if (room == null) {
+          return const Scaffold(
+              body: Center(child: CircularProgressIndicator()));
+        }
+
+        // Approval gate: every user (except host and app admins) must request
+        // to join and be accepted before entering the live room.
+        final isApproved = widget.isHost ||
+            _isAppAdmin ||
+            room.participants.contains(widget.userId);
+        if (!isApproved) {
+          return _buildLobby(room);
+        }
+
+        // Hold the prebuilt widget back until ZIM is fully connected.
+        if (!_signalingReady) {
+          return const Scaffold(
+            backgroundColor: Colors.black,
+            body: Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  CircularProgressIndicator(color: Colors.white),
+                  SizedBox(height: 16),
+                  Text("Connecting to the live room...",
+                      style: TextStyle(color: Colors.white70)),
+                ],
+              ),
+            ),
+          );
+        }
+
+        return _buildLiveRoomContent(room);
+      },
+    );
+  }
+
+  Widget _buildSignalingErrorView() {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Icon(Icons.wifi_tethering_error_rounded,
+                  color: Colors.redAccent, size: 56),
+              const SizedBox(height: 16),
+              Text("Live signaling unavailable",
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.playfairDisplay(
+                      color: Colors.white,
+                      fontSize: 22,
+                      fontWeight: FontWeight.bold)),
+              const SizedBox(height: 12),
+              Text(_signalingError ?? '',
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.dmSans(color: Colors.white70, height: 1.45)),
+              const SizedBox(height: 24),
+              ElevatedButton(
+                onPressed: () {
+                  setState(() {
+                    _signalingError = null;
+                    _signalingReady = false;
+                  });
+                  _bootstrapSignaling();
+                },
+                style: ElevatedButton.styleFrom(
+                    backgroundColor: AppConstants.goldColor,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 14)),
+                child: const Text("Retry"),
+              ),
+              const SizedBox(height: 8),
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text("Go back",
+                    style: TextStyle(color: Colors.white60)),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ── Live room content (Zego + sidebar) ───────────────────────────────────
+
+  Widget _buildLiveRoomContent(LiveRoomModel room) {
+    final isHost = room.hostUid == widget.userId;
+
+    // Room is not live:
+    //  - Host re-entering their own room → revive it so they can restart the session.
+    //  - Anyone else → return to the previous screen with a notice.
+    if (!room.isLive) {
+      // If the host just pressed End Room, don't auto-revive — let them leave.
+      if (isHost && !_isEndingRoom) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _supabaseService.updateRoomLiveStatus(widget.roomId, true);
+        });
+        return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          // Always land on home feed regardless of how deep the navigation stack
+          // is (live explore → entry → room can be 3+ levels). Clears the stack
+          // and pushes /main so audience and host both end up on the feed.
+          Navigator.pushNamedAndRemoveUntil(context, '/main', (route) => false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text("The session has been ended by the host."),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        }
+      });
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+
+    // Reactive seat-taking: ensures the right seat is occupied even if the
+    // Zego state-changed event was missed (e.g. on hot-reload, reconnect, or
+    // a listener getting promoted to speaker after the room is already loaded).
+    final myRoleHere = room.roles[widget.userId];
+
+    // PRD §12: an app admin who did not create this room (and is not its
+    // co-host) chooses Stage vs Audience via the entry prompt instead of
+    // being auto-assigned the stage. Until they answer, no seat is taken
+    // on their behalf.
+    final isAdminVisitor =
+        _isAppAdmin && !isHost && room.coHostUid != widget.userId;
+    final shouldOccupyHostSeat = isHost ||
+        room.coHostUid == widget.userId ||
+        (isAdminVisitor && _adminStageChoice == true);
+    final shouldOccupySpeakerSeat =
+        !shouldOccupyHostSeat && !isAdminVisitor && myRoleHere == 'speaker';
+
+    // Admin entry prompt: fired once per entry via post-frame so it never
+    // interrupts the build. Dismissal defaults to the Audience Area.
+    if (isAdminVisitor && !_adminPromptShown && _adminStageChoice == null) {
+      _adminPromptShown = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _showAdminEntryPrompt();
+      });
+    }
+    if (shouldOccupyHostSeat && !_hasTakenSeat) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _scheduleSeatTake(isAdminSeat: true);
+      });
+    } else if (shouldOccupySpeakerSeat && !_hasTakenSeat) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _scheduleSeatTake(isAdminSeat: false);
+      });
+    }
+    final shouldOccupySeat = shouldOccupyHostSeat || shouldOccupySpeakerSeat;
+
+    // If admin demoted a speaker (role flipped to 'listener' or below), release
+    // the seat so they go back to the audience and have to re-request to speak.
+    if (!shouldOccupySeat && _hasTakenSeat && !isHost && !_isAppAdmin) {
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        try {
+          ZegoUIKit().turnMicrophoneOn(false);
+          await controller.seat.speaker.leave(showDialog: false);
+          if (mounted) setState(() => _hasTakenSeat = false);
+        } catch (_) {}
+      });
+    }
+    
+    return Scaffold(
+      backgroundColor: AppColors.of(context).bg,
+      body: SafeArea(
+        child: Stack(
+          children: [
+            ZegoUIKitPrebuiltLiveAudioRoom(
+              appID: ZegoConfig.appId,
+              appSign: ZegoConfig.appSign,
+              // ZIM caps user IDs at 32 chars; Supabase UUIDs are 36. Strip
+              // dashes so RTC + signaling agree on the same ID per user.
+              userID: _zegoUid(widget.userId),
+              userName: widget.userName,
+              roomID: widget.roomId,
+              config: (widget.isHost
+                      ? ZegoUIKitPrebuiltLiveAudioRoomConfig.host()
+                      : ZegoUIKitPrebuiltLiveAudioRoomConfig.audience())
+                ..bottomMenuBar.hostButtons = []
+                ..bottomMenuBar.speakerButtons = []
+                ..bottomMenuBar.audienceButtons = []
+                ..bottomMenuBar.showInRoomMessageButton = true
+                ..topMenuBar.buttons = []
+                ..background = _buildRoomBackground()
+                // 11 seats: 1 + 3 + 3 + 3 + 1
+                // Seat 0  = Host (top center)
+                // Seats 1-9 = regular speaker seats
+                // Seat 10 = overflow "11th seat" (bottom center, mirrors seat 0)
+                // Keeping each row at ≤3 seats prevents the rightmost seat from
+                // sliding under the sidebar panel on narrow phones.
+                ..seat.layout.rowConfigs = [
+                  ZegoLiveAudioRoomLayoutRowConfig(count: 1, alignment: ZegoLiveAudioRoomLayoutAlignment.center), // Seat 0  — Host
+                  ZegoLiveAudioRoomLayoutRowConfig(count: 3, alignment: ZegoLiveAudioRoomLayoutAlignment.center), // Seats 1-3
+                  ZegoLiveAudioRoomLayoutRowConfig(count: 3, alignment: ZegoLiveAudioRoomLayoutAlignment.center), // Seats 4-6
+                  ZegoLiveAudioRoomLayoutRowConfig(count: 3, alignment: ZegoLiveAudioRoomLayoutAlignment.center), // Seats 7-9
+                  ZegoLiveAudioRoomLayoutRowConfig(count: 1, alignment: ZegoLiveAudioRoomLayoutAlignment.center), // Seat 10 — overflow (bottom center)
+                ]
+                // -1 disables the prebuilt's automatic seat-take. The prebuilt
+                // tries to auto-take seat 0 for host while its own avatar
+                // attribute set is still in flight, which puts the seat
+                // manager in "batching" state and silently drops the take.
+                // We drive every seat-take from _attemptSeatTake instead,
+                // after waiting for that batch to settle.
+                ..seat.takeIndexWhenJoining = -1
+                // Default in host() is true, which LOCKS every seat — that's
+                // why approved speakers couldn't occupy any seat. Open them.
+                ..seat.closeWhenJoining = false
+                ..seat.avatarBuilder = (context, size, user, extraInfo) {
+                   // Empty seat — return an empty container.
+                   // IMPORTANT: Do NOT return null, as that spams (null) is null logs in Zego.
+                   if (user == null || user.id.isEmpty) return const SizedBox.shrink();
+
+                   // Resolve the avatar image URL.
+                   // - Local user: use the freshest URL from AuthService so a
+                   //   profile-pic change reflects instantly.
+                   // - Remote user: look up the cached Supabase profile by
+                   //   their Zego ID, kicking off a background fetch the
+                   //   first time we see them. On resolve, setState rebuilds
+                   //   this and the seat picks up the photo automatically.
+                   final isLocal = user.id == _zegoUid(widget.userId);
+                   String? imageUrl;
+                   if (isLocal) {
+                     imageUrl = AuthService.instance.currentProfile?.profileImageUrl;
+                   } else {
+                     final cached = _profileByZegoId[user.id];
+                     imageUrl = cached?.profileImageUrl;
+                     if (cached == null) {
+                       // Kick off async fetch outside this synchronous build.
+                       WidgetsBinding.instance.addPostFrameCallback((_) {
+                         _ensureProfileForZegoId(user.id, room);
+                       });
+                     }
+                   }
+
+                   return Stack(
+                     alignment: Alignment.center,
+                     children: [
+                       // Focus Effect / Sound Wave
+                       if (extraInfo['isTalking'] ?? false)
+                        Container(
+                          width: size.width * 1.1,
+                          height: size.height * 1.1,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            border: Border.all(color: AppConstants.goldColor, width: 3),
+                            boxShadow: [
+                              BoxShadow(color: AppConstants.goldColor.withOpacity(0.4), blurRadius: 10, spreadRadius: 4)
+                            ],
+                          ),
+                        ),
+                       UserAvatar(
+                         name: user.name,
+                         imageUrl: imageUrl,
+                         radius: size.width / 2,
+                       ),
+                     ],
+                   );
+                },
+              events: ZegoUIKitPrebuiltLiveAudioRoomEvents(
+                onLeaveConfirmation: _onLeaveConfirmation,
+                room: ZegoLiveAudioRoomRoomEvents(
+                  onStateChanged: (ZegoUIKitRoomState state) {
+                    if (state.reason == ZegoRoomStateChangedReason.Logined) {
+                      // Drive the take ourselves for everyone — the prebuilt's
+                      // own auto-take races the avatar-attribute batch and
+                      // silently fails. _attemptSeatTake waits for that batch
+                      // to settle, then takes the right seat per role.
+                      // PRD §12: an admin visiting someone else's room only
+                      // takes the stage after picking it in the entry prompt.
+                      final adminStageDecided = _isAppAdmin &&
+                          (!isAdminVisitor || _adminStageChoice == true);
+                      if (widget.isHost || adminStageDecided) {
+                        _scheduleSeatTake(isAdminSeat: true);
+                      } else if (!isAdminVisitor &&
+                          room.participants.contains(widget.userId)) {
+                        _scheduleSeatTake(isAdminSeat: false);
+                      }
+                    } else if (state.reason == ZegoRoomStateChangedReason.Logout ||
+                               state.reason == ZegoRoomStateChangedReason.KickOut) {
+                      _seatTakeScheduled = false;
+                    }
+                  },
+                ),
+              ),
+            ),
+            _buildSidebarOverlay(),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ── Lobby (unauthorized users) ────────────────────────────────────────────
+
+  Widget _buildLobby(LiveRoomModel room) {
+    final isPending = room.pendingRequests.contains(widget.userId);
+    final isInvited = room.invitedFollowers.contains(widget.userId);
+    final speakerCount = room.participants.length;
+
+    return Scaffold(
+      backgroundColor: const Color(0xFF1A0A2E),
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              const SizedBox(height: 16),
+              // Back button
+              Align(
+                alignment: Alignment.centerLeft,
+                child: IconButton(
+                  icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white70),
+                  onPressed: () => Navigator.pop(context),
+                ),
+              ),
+              const Spacer(),
+              // Host avatar + name — fetched live from profile so the lobby
+              // always shows the real name and picture regardless of what's
+              // stored (or not stored) in the live_rooms row.
+              FutureBuilder<UserModel?>(
+                future: _userFor(room.hostUid),
+                builder: (ctx, snap) {
+                  final hostName = snap.data?.name ?? room.hostName;
+                  final hostImage = snap.data?.profileImageUrl ?? room.hostImage;
+                  return Column(
+                    children: [
+                      Stack(
+                        alignment: Alignment.bottomRight,
+                        children: [
+                          Container(
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              border: Border.all(color: AppConstants.goldColor, width: 2.5),
+                            ),
+                            child: UserAvatar(
+                              name: hostName,
+                              imageUrl: hostImage,
+                              radius: 44,
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.all(4),
+                            decoration: const BoxDecoration(
+                              color: AppConstants.goldColor,
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(Icons.mic_rounded, color: Colors.white, size: 14),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        room.title.isEmpty ? 'Live Room' : room.title,
+                        textAlign: TextAlign.center,
+                        style: GoogleFonts.playfairDisplay(
+                          color: Colors.white,
+                          fontSize: 24,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Hosted by $hostName',
+                        style: GoogleFonts.dmSans(color: Colors.white60, fontSize: 14),
+                      ),
+                    ],
+                  );
+                },
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '$speakerCount on stage',
+                style: GoogleFonts.dmSans(color: Colors.white38, fontSize: 13),
+              ),
+              const SizedBox(height: 48),
+              // Action area
+              if (isPending) ...[
+                const CircularProgressIndicator(color: AppConstants.goldColor),
+                const SizedBox(height: 16),
+                Text(
+                  'Request sent — waiting for host approval…',
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.dmSans(color: Colors.white70, fontSize: 14),
+                ),
+                const SizedBox(height: 16),
+                TextButton(
+                  onPressed: () async {
+                    await _supabaseService.rejectJoinRequest(widget.roomId, widget.userId);
+                    if (mounted) Navigator.pop(context);
+                  },
+                  child: Text('Cancel Request',
+                      style: GoogleFonts.dmSans(color: Colors.redAccent, fontSize: 13)),
+                ),
+              ] else if (isInvited) ...[
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    onPressed: () => _supabaseService.acceptRoomInvitation(widget.roomId),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppConstants.goldColor,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                    ),
+                    child: Text('Accept Invitation',
+                        style: GoogleFonts.dmSans(fontSize: 16, fontWeight: FontWeight.bold)),
+                  ),
+                ),
+              ] else ...[
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    onPressed: () => _supabaseService.requestToJoinRoom(widget.roomId),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppConstants.goldColor,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                    ),
+                    child: Text('Request to Join',
+                        style: GoogleFonts.dmSans(fontSize: 16, fontWeight: FontWeight.bold)),
+                  ),
+                ),
+              ],
+              const Spacer(),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ── Admin entry prompt (PRD §12) ──────────────────────────────────────────
+
+  /// Shown to a platform admin entering a room they did not create: pick the
+  /// Speaker Stage (hot seat) or stay in the Audience Area as a silent
+  /// listener. Dismissing the sheet (backdrop tap, swipe down, back) counts
+  /// as Audience — the safe default, as stated in the sheet itself.
+  Future<void> _showAdminEntryPrompt() async {
+    final choice = await showModalBottomSheet<bool>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (sheetContext) {
+        final col = AppColors.of(sheetContext);
+        return Container(
+          decoration: BoxDecoration(
+            color: col.surface,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
+          ),
+          padding: const EdgeInsets.fromLTRB(24, 12, 24, 24),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: col.border,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 20),
+                Text(
+                  "Where would you like to join?",
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.playfairDisplay(
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold,
+                    color: col.text,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  "You're entering as a platform admin. Dismiss this sheet and "
+                  "you'll join the Audience Area (silent listener) by default.",
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.dmSans(
+                    fontSize: 13,
+                    color: col.muted,
+                    height: 1.45,
+                  ),
+                ),
+                const SizedBox(height: 24),
+                _AdminEntryChoiceCard(
+                  icon: Icons.mic_rounded,
+                  title: "🎤 Speaker Stage (Hot Seat)",
+                  subtitle: "Take a seat on stage and join the conversation.",
+                  accent: AppConstants.goldColor,
+                  onTap: () => Navigator.pop(sheetContext, true),
+                ),
+                const SizedBox(height: 12),
+                _AdminEntryChoiceCard(
+                  icon: Icons.hearing_rounded,
+                  title: "👂 Audience Area (Silent Listener)",
+                  subtitle: "Listen quietly from the audience — mic stays off.",
+                  accent: col.ink,
+                  onTap: () => Navigator.pop(sheetContext, false),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+
+    if (!mounted) return;
+    // Dismissal (null) resolves to Audience — the safe choice.
+    final joinStage = choice == true;
+    setState(() => _adminStageChoice = joinStage);
+
+    if (joinStage) {
+      // Existing admin join-as-speaker path: claim seat 1 (force), fall back
+      // to seats 2-9. Idempotent if a seat is already held.
+      _scheduleSeatTake(isAdminSeat: true);
+    } else {
+      // Silent listener: keep the mic firmly off, and if the role-check race
+      // already seated us, step back down so the choice is honored.
+      ZegoUIKit().turnMicrophoneOn(false);
+      if (_hasTakenSeat && !widget.isHost) {
+        try {
+          await controller.seat.speaker.leave(showDialog: false);
+        } catch (_) {}
+        if (mounted) setState(() => _hasTakenSeat = false);
+      }
+    }
+  }
+
+  // ── Sidebar overlay ───────────────────────────────────────────────────────
+
+  Widget _buildSidebarOverlay() {
+    return StreamBuilder<LiveRoomModel?>(
+      stream: _supabaseService.getLiveRoomStream(widget.roomId),
+      builder: (context, snapshot) {
+        if (!snapshot.hasData) return const SizedBox.shrink();
+        final room = snapshot.data!;
+        final isHost = room.hostUid == widget.userId;
+        final isCoHost = room.coHostUid == widget.userId;
+        final canManageRoom = isHost || isCoHost || _isAppAdmin;
+        final myRole = room.roles[widget.userId];
+
+        // Hand raise badge logic: count pendingRequests + speak requests in roles
+        int speakRequests = room.roles.values.where((r) => r == 'request_to_speak').length;
+        int totalHands = room.pendingRequests.length + speakRequests;
+
+        return Stack(
+          children: [
+            Positioned(
+              right: 16,
+              top: 250,
+              child: Material(
+                type: MaterialType.transparency,
+                child: Column(
+                  children: [
+                    // Hide Leave only for the host who has not yet promoted a
+                    // co-host. Once a co-host exists, the host can step away
+                    // and the room keeps running. Audience, app admins, and
+                    // co-hosts always see Leave.
+                    if (!(isHost &&
+                        (room.coHostUid == null || room.coHostUid!.isEmpty))) ...[
+                      _buildSidebarButton(
+                        icon: Icons.logout_rounded,
+                        onTap: () async {
+                          final leave = await _onLeaveConfirmation(
+                            ZegoLiveAudioRoomLeaveConfirmationEvent(context: context),
+                            () async => true,
+                          );
+                          if (leave && mounted) {
+                            Navigator.pushNamedAndRemoveUntil(
+                                context, '/main', (route) => false);
+                          }
+                        },
+                        color: Colors.red.withOpacity(0.7),
+                        label: "Leave",
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+
+                    if (canManageRoom) ...[
+                      _buildSidebarButton(
+                        icon: Icons.stop_circle_rounded,
+                        onTap: () => _confirmEndRoom(),
+                        color: Colors.red.shade700,
+                        label: "End Room",
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+
+                    // Mic toggle with multi-stage permission
+                    // Use _zegoUid(widget.userId) — getLocalUser().id can be empty
+                    // before Zego fully connects, causing the notifier to track the
+                    // wrong user and making the button appear non-responsive.
+                    ValueListenableBuilder<bool>(
+                      valueListenable: ZegoUIKit().getMicrophoneStateNotifier(_zegoUid(widget.userId)),
+                      builder: (context, isMicOn, _) {
+                        final onStage = room.participants.contains(widget.userId) || isHost || _isAppAdmin;
+                        if (!onStage) return const SizedBox.shrink();
+
+                        if (myRole == 'request_to_speak' && !isHost && !_isAppAdmin) {
+                          return _buildSidebarButton(
+                            icon: Icons.front_hand_rounded,
+                            onTap: () => ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Speak request is pending approval."))),
+                            color: Colors.orange,
+                            label: "Pending",
+                          );
+                        }
+
+                        // Muted by host/admin — must request to speak again
+                        if (myRole == 'muted' && !isHost && !_isAppAdmin) {
+                          return _buildSidebarButton(
+                            icon: Icons.mic_off_rounded,
+                            onTap: () {
+                              showDialog(
+                                context: context,
+                                builder: (ctx) => AlertDialog(
+                                  title: const Text("Request to Speak?"),
+                                  content: const Text("You were muted. Request permission to speak again."),
+                                  actions: [
+                                    TextButton(onPressed: () => Navigator.pop(ctx), child: const Text("Cancel")),
+                                    TextButton(
+                                      onPressed: () {
+                                        _supabaseService.requestToSpeak(widget.roomId);
+                                        Navigator.pop(ctx);
+                                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Request sent!")));
+                                      },
+                                      child: const Text("Request"),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
+                            color: Colors.red.shade400,
+                            label: "Muted",
+                          );
+                        }
+
+                        // Audience on stage but no speak permission yet
+                        if (myRole != 'speaker' && !isHost && !_isAppAdmin) {
+                          return _buildSidebarButton(
+                            icon: Icons.mic_none_rounded,
+                            onTap: () {
+                              showDialog(
+                                context: context,
+                                builder: (ctx) => AlertDialog(
+                                  title: const Text("Request to Speak?"),
+                                  content: const Text("Ask the admin for permission to unmute and speak."),
+                                  actions: [
+                                    TextButton(onPressed: () => Navigator.pop(ctx), child: const Text("Cancel")),
+                                    TextButton(
+                                      onPressed: () {
+                                        _supabaseService.requestToSpeak(widget.roomId);
+                                        Navigator.pop(ctx);
+                                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Request sent to admin!")));
+                                      },
+                                      child: const Text("Request"),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
+                            color: Colors.white24,
+                            label: "Speak?",
+                          );
+                        }
+
+                        // Authorized to speak (Host, Admin, or Speaker).
+                        // Do NOT await Permission.microphone.request() here —
+                        // permission was already requested in _checkPermissions()
+                        // at initState. Awaiting again on iOS can silently return
+                        // 'restricted' or 'limited' making isGranted = false and
+                        // the toggle appearing dead. Call turnMicrophoneOn directly.
+                        return _buildSidebarButton(
+                          icon: isMicOn ? Icons.mic_rounded : Icons.mic_off_rounded,
+                          onTap: () {
+                            ZegoUIKit().turnMicrophoneOn(!isMicOn);
+                          },
+                          color: isMicOn ? AppConstants.goldColor : Colors.white24,
+                          label: isMicOn ? "On" : "Muted",
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 16),
+
+                    _buildSidebarButton(
+                      icon: Icons.person_add_rounded,
+                      onTap: () => _showInviteSheet(room),
+                      color: AppConstants.goldColor.withOpacity(0.8),
+                      label: "Invite",
+                    ),
+                    const SizedBox(height: 16),
+
+                    if (canManageRoom)
+                      _buildSidebarButton(
+                        icon: Icons.pan_tool_rounded,
+                        onTap: () => _showRequestsSheet(room),
+                        color: Colors.orange.withOpacity(0.8),
+                        label: "Hands",
+                        badgeCount: totalHands,
+                      ),
+                    const SizedBox(height: 16),
+
+                    _buildSidebarButton(
+                      icon: Icons.info_outline_rounded,
+                      onTap: () => _showRoomDetails(room),
+                      color: Colors.white24,
+                      label: "Details",
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  // ── End-room confirmation (co-host / app admin) ───────────────────────────
+
+  // ── End-room reason presets ────────────────────────────────────────────────
+  static const List<String> _adminEndReasons = [
+    'Inappropriate or abusive language',
+    'Hate speech or harassment',
+    'Sexual or explicit content',
+    'Spam or self-promotion',
+    'Misinformation or harmful claims',
+    'Off-topic or low-quality discussion',
+    'Other community guideline violation',
+  ];
+
+  void _confirmEndRoom() {
+    final isHost = widget.isHost;
+    final isAppAdminEnding = !isHost && _isAppAdmin;
+
+    if (isAppAdminEnding) {
+      _showAdminEndRoomFlow();
+      return;
+    }
+    // Co-hosts can End the room but NOT delete it — the room belongs to its
+    // host. Hosts get both options.
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(
+          isHost ? "End or delete the room?" : "End this room?",
+          style: GoogleFonts.playfairDisplay(fontWeight: FontWeight.bold),
+        ),
+        content: Text(
+          isHost
+              ? "End closes the session for all listeners — you can restart it later.\n\n"
+                "Delete permanently removes the room from your library. This cannot be undone."
+              : "This will end the live session for everyone. The host can restart it later.",
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text("Cancel")),
+          TextButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              if (mounted) setState(() => _isEndingRoom = true);
+              if (mounted) {
+                Navigator.pushNamedAndRemoveUntil(context, '/main', (route) => false);
+              }
+              await _supabaseService.endLiveRoom(widget.roomId);
+            },
+            child: const Text("End",
+                style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+          ),
+          if (isHost)
+            TextButton(
+              onPressed: () async {
+                Navigator.pop(ctx);
+                if (mounted) setState(() => _isEndingRoom = true);
+                if (mounted) {
+                  Navigator.pushNamedAndRemoveUntil(context, '/main', (route) => false);
+                }
+                await _supabaseService.deleteLiveRoomPermanently(widget.roomId);
+              },
+              child: const Text("Delete permanently",
+                  style: TextStyle(color: Colors.red, fontWeight: FontWeight.w900)),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// App admin ending someone else's room: pick a reason, then choose a
+  /// moderation action against the host (ignore / warn / suspend / block).
+  void _showAdminEndRoomFlow() async {
+    String? selectedReason;
+    final reason = await showDialog<String?>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSt) => AlertDialog(
+          title: Text("Why end this room?",
+              style: GoogleFonts.playfairDisplay(fontWeight: FontWeight.bold)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: _adminEndReasons.map((r) => RadioListTile<String>(
+                value: r,
+                groupValue: selectedReason,
+                title: Text(r, style: GoogleFonts.dmSans(fontSize: 14)),
+                onChanged: (v) => setSt(() => selectedReason = v),
+                dense: true,
+                activeColor: AppConstants.goldColor,
+              )).toList(),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, null), child: const Text("Cancel")),
+            TextButton(
+              onPressed: selectedReason == null ? null : () => Navigator.pop(ctx, selectedReason),
+              child: Text("Continue",
+                  style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, color: AppConstants.goldColor)),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (reason == null || !mounted) return;
+
+    // Snapshot the host before destroying the room.
+    final cachedRoom = _supabaseService.getCachedLiveRoom(widget.roomId);
+    final hostUid = cachedRoom?.hostUid;
+
+    // 1) Delete the room permanently and notify the host of the end + reason.
+    final hostNotice = "An admin ended your live room. Reason: $reason";
+    if (mounted) setState(() => _isEndingRoom = true);
+    if (mounted) {
+      Navigator.pushNamedAndRemoveUntil(context, '/main', (route) => false);
+    }
+    await _supabaseService.deleteLiveRoomPermanently(
+      widget.roomId,
+      hostUid: hostUid,
+      hostNotice: hostNotice,
+    );
+
+    // 2) Open the moderation panel against the host.
+    if (hostUid != null && hostUid.isNotEmpty) {
+      _showHostModerationPanel(hostUid, reason);
+    }
+  }
+
+  /// Post-deletion moderation choice (admin only).
+  /// Mirrors the admin-dashboard user actions: ignore / warn / suspend / block.
+  void _showHostModerationPanel(String hostUid, String reason) {
+    final rootContext = ShabkadaApp.navigatorKey.currentContext ?? context;
+    showDialog(
+      context: rootContext,
+      builder: (ctx) => AlertDialog(
+        title: Text("Action against host",
+            style: GoogleFonts.playfairDisplay(fontWeight: FontWeight.bold)),
+        content: const Text("Choose how to follow up with the room host."),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text("Ignore"),
+          ),
+          TextButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              await _supabaseService.sendAdminNotification(
+                recipientUid: hostUid,
+                message: "Warning: $reason. Please follow community guidelines.",
+              );
+            },
+            child: Text("Warn",
+                style: GoogleFonts.dmSans(color: Colors.orange, fontWeight: FontWeight.bold)),
+          ),
+          TextButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              await _supabaseService.blockUser(hostUid,
+                  duration: const Duration(days: 7), reason: reason);
+              await _supabaseService.sendAdminNotification(
+                recipientUid: hostUid,
+                message: "You have been blocked for 7 days. Reason: $reason",
+              );
+            },
+            child: Text("Block 7d",
+                style: GoogleFonts.dmSans(color: Colors.deepOrange, fontWeight: FontWeight.bold)),
+          ),
+          TextButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              await _supabaseService.suspendUser(hostUid, reason: reason);
+              await _supabaseService.sendAdminNotification(
+                recipientUid: hostUid,
+                message: "Your account has been suspended. Reason: $reason",
+              );
+            },
+            child: Text("Suspend",
+                style: GoogleFonts.dmSans(color: Colors.red, fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ── Leave confirmation ────────────────────────────────────────────────────
+
+  Future<bool> _onLeaveConfirmation(
+    ZegoLiveAudioRoomLeaveConfirmationEvent event,
+    Future<bool> Function() defaultAction,
+  ) async {
+    // Leaving never ends the room. The host's Leave button is gated on having
+    // promoted a co-host, so the co-host keeps the session alive while the
+    // host steps away. To permanently end the room the host uses the explicit
+    // "End Room" sidebar button.
+    final isHost = widget.isHost;
+    final body = isHost
+        ? "The room will stay live for everyone else. You can return any time, and the co-host will keep things running."
+        : "You'll need to request again to rejoin the stage.";
+
+    return await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text("Leave Room?",
+                style: GoogleFonts.playfairDisplay(
+                    fontWeight: FontWeight.bold)),
+            content: Text(body),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text("Stay")),
+              TextButton(
+                onPressed: () async {
+                  if (ctx.mounted) Navigator.pop(ctx, true);
+                  await _supabaseService.leaveRoom(widget.roomId);
+                },
+                child: const Text(
+                  "Leave",
+                  style: TextStyle(
+                      color: Colors.red, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+  }
+
+  // ── Room details sheet ────────────────────────────────────────────────────
+
+  void _showRoomDetails(LiveRoomModel initialRoom) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (context) => StreamBuilder<LiveRoomModel?>(
+        stream: _supabaseService.getLiveRoomStream(widget.roomId),
+        initialData: initialRoom,
+        builder: (context, snapshot) {
+          // Always render against the freshest room snapshot — keeps the
+          // Mute/Unmute popup, co-host badge, and speaker list reactive while
+          // the sheet stays open.
+          final room = snapshot.data ?? initialRoom;
+          final isHost = room.hostUid == widget.userId;
+          final isCoHost = room.coHostUid == widget.userId;
+          final canManageRoom = isHost || isCoHost || _isAppAdmin;
+
+          return Container(
+            height: MediaQuery.of(context).size.height * 0.7,
+            decoration: BoxDecoration(
+              color: AppColors.of(context).surface,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
+            ),
+            child: Column(
+              children: [
+                const SizedBox(height: 12),
+                Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                        color: AppColors.of(context).border,
+                        borderRadius: BorderRadius.circular(2))),
+                Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Row(
+                    children: [
+                      Text("Room Details",
+                          style: GoogleFonts.playfairDisplay(
+                              fontSize: 22, fontWeight: FontWeight.bold)),
+                      const Spacer(),
+                      if (!canManageRoom &&
+                          !room.participants.contains(widget.userId))
+                        TextButton(
+                          onPressed: () {
+                            _supabaseService
+                                .requestToJoinRoom(widget.roomId);
+                            Navigator.pop(context);
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                  content: Text("Request sent to host!")),
+                            );
+                          },
+                          child: Text("Request to Speak",
+                              style: GoogleFonts.dmSans(
+                                  fontWeight: FontWeight.bold,
+                                  color: AppConstants.goldColor)),
+                        ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: ListView(
+                    padding: const EdgeInsets.symmetric(horizontal: 24),
+                    children: [
+                      _buildMemberSection(
+                          "Host", [room.hostUid], room, canManageRoom,
+                          isHostSection: true),
+                      if (room.coHostUid != null)
+                        _buildMemberSection("Co-Host", [room.coHostUid!], room,
+                            canManageRoom,
+                            isCoHostSection: true),
+                      _buildMemberSection(
+                        "Speakers",
+                        room.participants
+                            .where((uid) =>
+                                uid != room.hostUid &&
+                                uid != room.coHostUid)
+                            .toList(),
+                        room,
+                        canManageRoom,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildMemberSection(
+    String title,
+    List<String> uids,
+    LiveRoomModel room,
+    bool canManageRoom, {
+    bool isHostSection = false,
+    bool isCoHostSection = false,
+  }) {
+    if (uids.isEmpty) return const SizedBox.shrink();
+    final currentUid = AuthService.instance.currentUid;
+    final isCurrentUserHost = room.hostUid == currentUid;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(title,
+            style: GoogleFonts.dmSans(
+                fontSize: 14,
+                fontWeight: FontWeight.bold,
+                color: AppConstants.mutedColor)),
+        const SizedBox(height: 12),
+        ...uids.map((uid) => FutureBuilder<UserModel?>(
+              future: _userFor(uid),
+
+              builder: (context, snap) {
+                final user = snap.data;
+                // Can manage this member if:
+                //  - you are room manager AND the target is not the host
+                //  - OR you are app admin AND the target is not yourself
+                final canActOnMember = canManageRoom &&
+                    uid != currentUid &&
+                    (!isHostSection);
+
+                return ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: CircleAvatar(
+                    backgroundImage:
+                        ImageUtil.getImageProvider(user?.profileImageUrl),
+                    child: user == null ? const Icon(Icons.person) : null,
+                  ),
+                  title: Row(
+                    children: [
+                      Text(user?.name ?? "Loading…",
+                          style: GoogleFonts.dmSans(
+                              fontWeight: FontWeight.w600)),
+                      if (_isAppAdmin &&
+                          room.roles[uid] == 'admin') ...[
+                        const SizedBox(width: 4),
+                        const Icon(Icons.admin_panel_settings_rounded,
+                            color: AppConstants.roseColor, size: 14),
+                      ],
+                    ],
+                  ),
+                  trailing: canActOnMember
+                      ? PopupMenuButton<String>(
+                          onSelected: (val) async {
+                            // Zego knows users by their dash-stripped ID.
+                            // Supabase still uses the full UUID, so we
+                            // convert only when crossing into Zego.
+                            final zegoTargetId = _zegoUid(uid);
+                            if (val == 'mute') {
+                              ZegoUIKit().muteUserAudio(zegoTargetId, true);
+                              await _supabaseService.muteRoomMember(widget.roomId, uid);
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                      content:
+                                          Text("User muted.")));
+                            } else if (val == 'unmute') {
+                              ZegoUIKit().muteUserAudio(zegoTargetId, false);
+                              await _supabaseService.unmuteRoomMember(widget.roomId, uid);
+                              if (!context.mounted) return;
+                               ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                      content:
+                                          Text("User unmuted.")));
+                            } else if (val == 'kick') {
+                              // Perform instant kick via Zego and Firestore
+                              ZegoUIKit().removeUserFromRoom([zegoTargetId]);
+                              await _supabaseService.kickFromRoom(
+                                  widget.roomId, uid);
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                        content:
+                                            Text("User removed from room.")));
+                              }
+                            } else if (val == 'promote' &&
+                                isCurrentUserHost &&
+                                !isCoHostSection) {
+                              await _supabaseService.promoteToCoHost(
+                                  widget.roomId, uid);
+                              ZegoUIKit().sendInRoomMessage(
+                                  "${user?.name} is now the Co-Host! 🌟");
+                            }
+                          },
+                          itemBuilder: (context) {
+                            final targetRole = room.roles[uid];
+                            final isMuted = targetRole == 'muted';
+                            return [
+                              if (!isMuted)
+                                const PopupMenuItem(
+                                    value: 'mute', child: Text("Mute User")),
+                              if (isMuted)
+                                const PopupMenuItem(
+                                    value: 'unmute', child: Text("Unmute User")),
+                              if (isCurrentUserHost && !isCoHostSection)
+                                const PopupMenuItem(
+                                    value: 'promote',
+                                    child: Text("Make Co-Host")),
+                              const PopupMenuItem(
+                                  value: 'kick',
+                                  child: Text("Remove from room",
+                                      style:
+                                          TextStyle(color: Colors.red))),
+                            ];
+                          },
+                        )
+                      : null,
+                );
+              },
+            )),
+        const Divider(),
+      ],
+    );
+  }
+
+  // ── Requests sheet ────────────────────────────────────────────────────────
+
+  void _showRequestsSheet(LiveRoomModel room) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => StreamBuilder<LiveRoomModel?>(
+        stream: _supabaseService.getLiveRoomStream(widget.roomId),
+        builder: (ctx, snap) {
+          if (!snap.hasData) return const SizedBox.shrink();
+          final liveRoom = snap.data!;
+          final stageRequests = liveRoom.pendingRequests;
+          final speakRequests = liveRoom.roles.entries.where((e) => e.value == 'request_to_speak').toList();
+
+          return Container(
+            constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.7),
+            decoration: BoxDecoration(color: AppColors.of(context).surface, borderRadius: const BorderRadius.vertical(top: Radius.circular(32))),
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                const SizedBox(height: 12),
+                Center(child: Container(width: 40, height: 4, decoration: BoxDecoration(color: AppColors.of(context).border, borderRadius: BorderRadius.circular(2)))),
+                const SizedBox(height: 16),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 24),
+                  child: Text("Stage Requests (${stageRequests.length})", style: GoogleFonts.playfairDisplay(fontSize: 18, fontWeight: FontWeight.bold)),
+                ),
+                ...stageRequests.map((uid) => _buildRequestTile(uid, "stage", room)),
+                if (stageRequests.isEmpty) 
+                   Padding(padding: const EdgeInsets.all(24), child: Text("No stage requests", style: GoogleFonts.dmSans(color: AppColors.of(context).muted, fontSize: 13))),
+                const Divider(),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 24),
+                  child: Text("Speak Requests (${speakRequests.length})", style: GoogleFonts.playfairDisplay(fontSize: 18, fontWeight: FontWeight.bold)),
+                ),
+                ...speakRequests.map((e) => _buildRequestTile(e.key, "speak", room)),
+                if (speakRequests.isEmpty) 
+                   Padding(padding: const EdgeInsets.all(24), child: Text("No speak requests", style: GoogleFonts.dmSans(color: AppColors.of(context).muted, fontSize: 13))),
+                const SizedBox(height: 32),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildRequestTile(String uid, String type, LiveRoomModel room) {
+    return FutureBuilder<UserModel?>(
+      future: _userFor(uid),
+      builder: (context, snap) {
+        final user = snap.data;
+        return ListTile(
+          leading: CircleAvatar(backgroundImage: ImageUtil.getImageProvider(user?.profileImageUrl)),
+          title: Text(user?.name ?? 'Loading…', style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
+          subtitle: Text(type == 'stage' ? "wants to join stage" : "wants to speak", style: GoogleFonts.dmSans(fontSize: 12, color: AppColors.of(context).muted)),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ElevatedButton(
+                onPressed: () async {
+                  try {
+                    if (type == 'stage') {
+                      await _supabaseService.acceptJoinRequest(widget.roomId, uid);
+                      ZegoUIKit().sendInRoomMessage("${user?.name} joined the stage! 👋");
+                    } else {
+                      await _supabaseService.acceptSpeakRequest(widget.roomId, uid);
+                      ZegoUIKit().sendInRoomMessage("${user?.name} is authorized to speak! 🎤");
+                    }
+                  } catch (e) {
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(e.toString().replaceAll('Exception: ', ''))),
+                    );
+                  }
+                },
+                style: ElevatedButton.styleFrom(backgroundColor: Colors.green, foregroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
+                child: const Text("Accept", style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+              ),
+              const SizedBox(width: 8),
+              IconButton(
+                icon: const Icon(Icons.close, color: Colors.red),
+                onPressed: () => type == 'stage'
+                    ? _supabaseService.rejectJoinRequest(widget.roomId, uid)
+                    : _supabaseService.rejectSpeakRequest(widget.roomId, uid),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  // ── Invite sheet ──────────────────────────────────────────────────────────
+
+  void _showInviteSheet(LiveRoomModel room) {
+    final currentUid = AuthService.instance.currentUid;
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setSheetState) => Container(
+          height: MediaQuery.of(context).size.height * 0.7,
+          decoration: BoxDecoration(
+            color: AppColors.of(context).surface,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(32)),
+          ),
+          child: Column(
+            children: [
+              const SizedBox(height: 12),
+              Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                      color: AppColors.of(context).border,
+                      borderRadius: BorderRadius.circular(2))),
+              const SizedBox(height: 16),
+              Text("Invite to Room",
+                  style: GoogleFonts.playfairDisplay(
+                      fontSize: 20, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 12),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.link_rounded, size: 18),
+                        label: Text("Copy Link",
+                            style: GoogleFonts.dmSans(
+                                fontWeight: FontWeight.bold)),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppConstants.inkColor,
+                          side: const BorderSide(
+                              color: AppConstants.inkColor),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10)),
+                          padding:
+                              const EdgeInsets.symmetric(vertical: 10),
+                        ),
+                        onPressed: () {
+                          final link =
+                              'https://shabkda-4a767.web.app/room/${room.id}';
+                          Clipboard.setData(
+                              ClipboardData(text: link));
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                                content: Text('Room link copied!'),
+                                duration: Duration(seconds: 2)),
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        icon: const Icon(Icons.share_rounded,
+                            size: 18, color: Colors.white),
+                        label: Text("Share",
+                            style: GoogleFonts.dmSans(
+                                fontWeight: FontWeight.bold,
+                                color: Colors.white)),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppConstants.inkColor,
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10)),
+                          padding:
+                              const EdgeInsets.symmetric(vertical: 10),
+                        ),
+                        onPressed: () {
+                          final link =
+                              'https://shabkda-4a767.web.app/room/${room.id}';
+                          SharePlus.instance.share(
+                            ShareParams(
+                              text:
+                                  'Join me on शब्दिका Live Room "${room.title}"!\n\n$link',
+                              subject: 'Join my live room on शब्दिका!',
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 24),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text("Invite Followers",
+                      style: GoogleFonts.dmSans(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                          color: AppConstants.mutedColor)),
+                ),
+              ),
+              const SizedBox(height: 4),
+              Expanded(
+                child: StreamBuilder<LiveRoomModel?>(
+                  stream: _supabaseService.getLiveRoomStream(widget.roomId),
+                  builder: (context, roomSnap) {
+                    if (!roomSnap.hasData) {
+                      return const Center(
+                          child: CircularProgressIndicator());
+                    }
+                    final currentRoom = roomSnap.data!;
+
+                    return StreamBuilder<List<UserModel>>(
+                      stream: _supabaseService
+                          .getFollowersStream(currentUid ?? ''),
+                      builder: (context, snapshot) {
+                        if (!snapshot.hasData) {
+                          return const Center(
+                              child: CircularProgressIndicator());
+                        }
+                        final followers = snapshot.data!;
+                        if (followers.isEmpty) {
+                          return Center(
+                            child: Column(
+                              mainAxisAlignment:
+                                  MainAxisAlignment.center,
+                              children: [
+                                Icon(Icons.people_outline,
+                                    size: 48, color: AppColors.of(context).muted),
+                                const SizedBox(height: 12),
+                                Text(
+                                  "You don't have any followers yet!",
+                                  style: GoogleFonts.dmSans(
+                                      color: AppColors.of(context).muted),
+                                ),
+                              ],
+                            ),
+                          );
+                        }
+                        return ListView.builder(
+                          itemCount: followers.length,
+                          itemBuilder: (context, index) {
+                            final follower = followers[index];
+                            final bool isParticipant = currentRoom
+                                .participants
+                                .contains(follower.uid);
+                            final bool isInvited =
+                                currentRoom.invitedFollowers
+                                    .contains(follower.uid) ||
+                                _invitingIds.contains(follower.uid);
+
+                            return ListTile(
+                              leading: CircleAvatar(
+                                backgroundImage:
+                                    ImageUtil.getImageProvider(
+                                        follower.profileImageUrl),
+                              ),
+                              title: Row(
+                                children: [
+                                  Text(follower.name,
+                                      style: GoogleFonts.dmSans(
+                                          fontWeight:
+                                              FontWeight.w600)),
+                                  if (follower.isVerified) ...[
+                                    const SizedBox(width: 4),
+                                    const BadgeIcon(
+                                        badgeId: 'verified',
+                                        size: 14),
+                                  ],
+                                ],
+                              ),
+                              trailing: SizedBox(
+                                width: 90,
+                                height: 36,
+                                child: ElevatedButton(
+                                  onPressed: (isInvited ||
+                                          isParticipant)
+                                      ? null
+                                      : () async {
+                                          setState(() => _invitingIds
+                                              .add(follower.uid));
+                                          try {
+                                            await _supabaseService
+                                                .inviteUserToRoom(
+                                                    widget.roomId,
+                                                    follower.uid);
+                                          } catch (e) {
+                                            setState(() => _invitingIds
+                                                .remove(follower.uid));
+                                            // ignore: use_build_context_synchronously
+                                            if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("Failed: $e")));
+                                          }
+                                        },
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor:
+                                        (isInvited || isParticipant)
+                                            ? AppColors.of(context).border
+                                            : AppConstants.goldColor,
+                                    foregroundColor:
+                                        (isInvited || isParticipant)
+                                            ? AppColors.of(context).muted
+                                            : Colors.white,
+                                    padding: EdgeInsets.zero,
+                                    shape: RoundedRectangleBorder(
+                                        borderRadius:
+                                            BorderRadius.circular(18)),
+                                  ),
+                                  child: Text(
+                                    isParticipant
+                                        ? "Joined ✓"
+                                        : (isInvited
+                                            ? "Invited ✓"
+                                            : "Invite"),
+                                    style: GoogleFonts.dmSans(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold),
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        );
+                      },
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ── Room background ───────────────────────────────────────────────────────
+
+  Widget _buildRoomBackground() {
+    return StreamBuilder<LiveRoomModel?>(
+      stream: _supabaseService.getLiveRoomStream(widget.roomId),
+      builder: (context, snapshot) {
+        final room = snapshot.data;
+        final imageUrl = room?.roomImageUrl;
+        return Container(
+          decoration: BoxDecoration(
+            color: AppColors.of(context).bg,
+            image: imageUrl != null
+                ? DecorationImage(
+                    image: ImageUtil.getImageProvider(imageUrl),
+                    fit: BoxFit.cover,
+                    colorFilter: ColorFilter.mode(
+                        Colors.black.withValues(alpha: 0.7), BlendMode.darken),
+                  )
+                : null,
+          ),
+          child: Stack(
+            children: [
+              if (imageUrl == null)
+                Center(
+                  child: Opacity(
+                    opacity: 0.05,
+                    child: Icon(Icons.history_edu_rounded,
+                        size: 200, color: AppConstants.goldColor),
+                  ),
+                ),
+              Positioned(
+                top: 20,
+                left: 20,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      widget.roomTitle ?? "Soulful Session",
+                      style: GoogleFonts.playfairDisplay(
+                          fontSize: 24,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white),
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.red.withValues(alpha: 0.8),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.circle,
+                                  color: Colors.white, size: 8),
+                              const SizedBox(width: 6),
+                              Text("LIVE",
+                                  style: GoogleFonts.dmSans(
+                                      color: Colors.white,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.bold)),
+                            ],
+                          ),
+                        ),
+                        // PRD §12: elapsed session timer, visible to the
+                        // host, speakers, and audience alike.
+                        if (room != null) ...[
+                          const SizedBox(width: 6),
+                          _RoomElapsedTimer(startedAt: room.createdAt),
+                        ],
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  // ── Shared sidebar button ─────────────────────────────────────────────────
+
+  Widget _buildSidebarButton({
+    required IconData icon,
+    required VoidCallback onTap,
+    required Color color,
+    required String label,
+    int badgeCount = 0,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Column(
+        children: [
+          Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Container(
+                width: 50,
+                height: 50,
+                decoration: BoxDecoration(
+                  color: color,
+                  shape: BoxShape.circle,
+                  boxShadow: const [
+                    BoxShadow(
+                        color: Colors.black26,
+                        blurRadius: 8,
+                        offset: Offset(0, 4))
+                  ],
+                ),
+                child: Icon(icon, color: Colors.white, size: 24),
+              ),
+              if (badgeCount > 0)
+                Positioned(
+                  top: -4,
+                  right: -4,
+                  child: Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: const BoxDecoration(
+                        color: Colors.red, shape: BoxShape.circle),
+                    child: Text(badgeCount.toString(),
+                        style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold)),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(label,
+              style: GoogleFonts.dmSans(
+                  fontSize: 10,
+                  color: Colors.white,
+                  fontWeight: FontWeight.bold)),
+        ],
+      ),
+    );
+  }
+
+  // ignore: unused_element
+  void _showComments() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (context) => CommentsBottomSheet(postId: widget.roomId),
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Elapsed session timer (PRD §12)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Small pill shown in the room header for every participant. Ticks once per
+/// second via [Timer.periodic] and renders "MM:SS", rolling over to
+/// "H:MM:SS" past the first hour. It is a dedicated [StatefulWidget] so the
+/// once-a-second setState re-renders ONLY this badge — never the Zego prebuilt
+/// tree, whose seat manager is documented above as sensitive to extra
+/// rebuilds. The ticker is cancelled in [dispose].
+class _RoomElapsedTimer extends StatefulWidget {
+  /// Session start — the room's server-side `created_at` timestamp (UTC).
+  final DateTime startedAt;
+
+  const _RoomElapsedTimer({required this.startedAt});
+
+  @override
+  State<_RoomElapsedTimer> createState() => _RoomElapsedTimerState();
+}
+
+class _RoomElapsedTimerState extends State<_RoomElapsedTimer> {
+  Timer? _ticker;
+  Duration _elapsed = Duration.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    _elapsed = _currentElapsed();
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      final next = _currentElapsed();
+      if (mounted && next.inSeconds != _elapsed.inSeconds) {
+        setState(() => _elapsed = next);
+      }
+    });
+  }
+
+  /// Elapsed = now (UTC) − room createdAt (Supabase timestamps are UTC).
+  /// Negative values (clock skew) are clamped to zero.
+  Duration _currentElapsed() {
+    final elapsed = DateTime.now().toUtc().difference(widget.startedAt);
+    return elapsed.isNegative ? Duration.zero : elapsed;
+  }
+
+  String get _formatted {
+    String two(int value) => value.toString().padLeft(2, '0');
+    final hours = _elapsed.inHours;
+    if (hours > 0) {
+      return '$hours:${two(_elapsed.inMinutes % 60)}:${two(_elapsed.inSeconds % 60)}';
+    }
+    return '${two(_elapsed.inMinutes)}:${two(_elapsed.inSeconds % 60)}';
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.35),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.schedule_rounded, color: Colors.white70, size: 12),
+          const SizedBox(width: 5),
+          Text(
+            _formatted,
+            style: GoogleFonts.dmSans(
+              color: Colors.white,
+              fontSize: 10,
+              fontWeight: FontWeight.bold,
+              letterSpacing: 0.5,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Admin entry prompt option card (PRD §12)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// One of the two large option cards in the admin entry prompt bottom sheet.
+class _AdminEntryChoiceCard extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final Color accent;
+  final VoidCallback onTap;
+
+  const _AdminEntryChoiceCard({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.accent,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final col = AppColors.of(context);
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: accent.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: accent.withValues(alpha: 0.35)),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 46,
+              height: 46,
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: 0.16),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, color: accent, size: 22),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: GoogleFonts.dmSans(
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
+                      color: col.text,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    subtitle,
+                    style: GoogleFonts.dmSans(
+                      fontSize: 12,
+                      color: col.muted,
+                      height: 1.35,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Icon(Icons.chevron_right_rounded, color: col.muted, size: 20),
+          ],
+        ),
+      ),
+    );
+  }
+}
