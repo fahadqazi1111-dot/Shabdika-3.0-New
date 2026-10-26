@@ -60,7 +60,11 @@ android {
                 signingConfigs.getByName("release")
             else
                 signingConfigs.getByName("debug")
-            isMinifyEnabled = true
+            // R8/minify DISABLED for CI testing builds — R8 with the zego +
+            // ffmpeg-kit native SDKs is a common CI failure and a testing
+            // APK does not need shrinking. Re-enable (with the kept
+            // proguard-rules.pro) for Play Store release builds.
+            isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }

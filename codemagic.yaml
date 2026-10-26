@@ -45,14 +45,29 @@ workflows:
     name: Shabdika Android APK (Testing)
     max_build_duration: 120
     environment:
-      flutter: stable
+      # PINNED — pubspec.lock requires Flutter >= 3.38.1 / Dart >= 3.10.0.
+      # "stable" can resolve to an older cached version on some Codemagic
+      # images, which kills `flutter pub get` with a version solving error.
+      flutter: 3.38.1
       java: 17
     scripts:
+      - name: Show environment (diagnostics)
+        script: |
+          flutter --version
+          flutter doctor -v || true
       - name: Get Flutter packages
         script: flutter pub get
       - name: Build release APK
         # Without android/key.properties the gradle fallback signs the APK
         # with the debug key — perfect for direct-install testing builds.
         script: flutter build apk --release
+      - name: List APK output (diagnostics)
+        script: find build/app/outputs -name "*.apk" -exec ls -lh {} \; || true
     artifacts:
       - build/app/outputs/flutter-apk/*.apk
+    publishing:
+      # Build success/failure email with a direct link to the full log.
+      email:
+        recipients:
+          - fahadqazi1111@gmail.com
+        notify: true
