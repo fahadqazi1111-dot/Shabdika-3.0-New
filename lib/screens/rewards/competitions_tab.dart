@@ -817,7 +817,7 @@ class _SignedImageLoader extends StatefulWidget {
 }
 
 class _SignedImageLoaderState extends State<_SignedImageLoader> {
-  Future<String>? _future;
+  Future<String?>? _future;
 
   @override
   void initState() {
@@ -827,7 +827,7 @@ class _SignedImageLoaderState extends State<_SignedImageLoader> {
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<String>(
+    return FutureBuilder<String?>(
       future: _future,
       builder: (context, snap) {
         if (snap.connectionState != ConnectionState.done) {

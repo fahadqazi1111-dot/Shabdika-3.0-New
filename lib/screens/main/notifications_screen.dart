@@ -390,10 +390,13 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
               return;
             }
             if (call.isRinging && call.calleeUid == uid) {
+              // Closure-safe non-null local: type promotion does not carry
+              // into the builder closure for a try/catch-assigned variable.
+              final activeCall = call;
               Navigator.push(
                 context,
                 MaterialPageRoute(
-                  builder: (_) => VoiceCallScreen(call: call, myUid: uid, isCaller: false),
+                  builder: (_) => VoiceCallScreen(call: activeCall, myUid: uid, isCaller: false),
                 ),
               );
               return;

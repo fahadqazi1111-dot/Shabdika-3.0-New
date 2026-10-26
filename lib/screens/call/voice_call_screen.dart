@@ -485,9 +485,11 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
   Future<void> _toggleMute() async {
     setState(() => _muted = !_muted);
     try {
-      await ZegoExpressEngine.instance.enableMicrophone(!_muted);
+      // zego_express_engine exposes muteMicrophone(bool) — there is no
+      // enableMicrophone on the native Express engine (that's the Web SDK API).
+      await ZegoExpressEngine.instance.muteMicrophone(_muted);
     } catch (e) {
-      debugPrint('enableMicrophone: $e');
+      debugPrint('muteMicrophone: $e');
       if (mounted) setState(() => _muted = !_muted);
     }
   }

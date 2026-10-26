@@ -269,7 +269,9 @@ class RewardsService {
       final fileType = ext == 'pdf' ? 'pdf' : (ext == 'png' ? 'png' : 'jpg');
       final path = '$winnerId/${DateTime.now().millisecondsSinceEpoch}_$fileName';
 
-      await _sb.storage.from('certificates').uploadBinary(path, fileBytes,
+      // uploadBinary requires Uint8List — wrap the List<int> parameter.
+      await _sb.storage.from('certificates').uploadBinary(
+          path, Uint8List.fromList(fileBytes),
           fileOptions: const FileOptions(upsert: false, contentType: 'application/octet-stream'));
 
       final res = await _sb.from('certificates').insert({

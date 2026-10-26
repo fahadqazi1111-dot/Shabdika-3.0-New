@@ -147,10 +147,13 @@ class NotificationService {
         }
         if (!context.mounted) return;
         if (call != null && call.isRinging && call.calleeUid == uid) {
+          // Closure-safe non-null local: type promotion does not carry into
+          // the builder closure for a variable assigned inside try/catch.
+          final activeCall = call;
           Navigator.push(
             context,
             MaterialPageRoute(
-              builder: (_) => VoiceCallScreen(call: call, myUid: uid, isCaller: false),
+              builder: (_) => VoiceCallScreen(call: activeCall, myUid: uid, isCaller: false),
             ),
           );
         }
