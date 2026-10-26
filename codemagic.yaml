@@ -70,4 +70,6 @@ workflows:
       email:
         recipients:
           - fahadqazi1111@gmail.com
-        notify: true
+        notify:
+          success: true
+          failure: true
