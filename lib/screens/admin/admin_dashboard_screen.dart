@@ -1466,13 +1466,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                   const SizedBox(height: 8),
                   Row(
                     children: [
-                      Icon(Icons.favorite_rounded, size: 12, color: AppColors.mutedColor),
+                      Icon(Icons.favorite_rounded, size: 12, color: AppConstants.mutedColor),
                       const SizedBox(width: 3),
-                      Text('${post.likesCount}', style: GoogleFonts.dmSans(fontSize: 11, color: AppColors.mutedColor)),
+                      Text('${post.likesCount}', style: GoogleFonts.dmSans(fontSize: 11, color: AppConstants.mutedColor)),
                       const SizedBox(width: 10),
-                      Icon(Icons.chat_bubble_outline_rounded, size: 12, color: AppColors.mutedColor),
+                      Icon(Icons.chat_bubble_outline_rounded, size: 12, color: AppConstants.mutedColor),
                       const SizedBox(width: 3),
-                      Text('${post.commentsCount}', style: GoogleFonts.dmSans(fontSize: 11, color: AppColors.mutedColor)),
+                      Text('${post.commentsCount}', style: GoogleFonts.dmSans(fontSize: 11, color: AppConstants.mutedColor)),
                       const Spacer(),
                       TextButton(
                         onPressed: () => Navigator.push(context,
