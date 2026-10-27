@@ -9,6 +9,8 @@ import '../../widgets/skeleton_loading.dart';
 import '../../services/supabase_service.dart';
 import '../../services/auth_service.dart';
 import '../../services/connectivity_service.dart';
+import '../../services/chat_service.dart'; // Shabdika 2.0: DM badge on home header
+import '../chat/dm_list_screen.dart'; // Shabdika 2.0: inbox from home header
 import '../../models/post_model.dart';
 import 'notifications_screen.dart';
 import '../../utils/image_util.dart';
@@ -106,6 +108,15 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
   List<UserModel> _myFollowing = [];
   StreamSubscription<List<UserModel>>? _followingSubscription;
 
+  // Shabdika 2.0: pending DM requests — badge on the home header inbox icon.
+  int _dmRequests = 0;
+  final ChatService _chatService = ChatService.instance;
+
+  Future<void> _loadDmBadge() async {
+    final n = await _chatService.pendingDmRequestCount();
+    if (mounted) setState(() => _dmRequests = n);
+  }
+
   bool _isFollowing(String uid) => _myFollowing.any((u) => u.uid == uid);
 
 
@@ -149,6 +160,7 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
       });
     }
     _startSlowLoadTimer();
+    _loadDmBadge(); // Shabdika 2.0: inbox badge on home header
 
     // Refresh time labels every 60 s so "5m ago" etc. stay current between polls.
     _timeRefreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
@@ -601,6 +613,39 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
               ],
             );
           },
+        ),
+        // Shabdika 2.0: inbox (Messages) — sits right after the notification bell.
+        Stack(
+          clipBehavior: Clip.none,
+          children: [
+            IconButton(
+              tooltip: 'Messages',
+              onPressed: () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const DmListScreen()),
+                );
+                _loadDmBadge();
+              },
+              icon: const Icon(Icons.chat_bubble_outline_rounded, color: AppConstants.inkColor),
+            ),
+            if (_dmRequests > 0)
+              Positioned(
+                top: 8,
+                right: 8,
+                child: Container(
+                  padding: const EdgeInsets.all(3),
+                  constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
+                  decoration: const BoxDecoration(color: Colors.red, shape: BoxShape.circle),
+                  child: Center(
+                    child: Text(
+                      _dmRequests > 9 ? '9+' : '$_dmRequests',
+                      style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ),
+              ),
+          ],
         ),
         const SizedBox(width: 8),
       ],
