@@ -1,5 +1,6 @@
 // ignore_for_file: deprecated_member_use, unused_import, prefer_final_fields
 
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -28,29 +29,36 @@ class CommentsBottomSheet extends StatefulWidget {
 
 class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
   final TextEditingController _commentController = TextEditingController();
-  bool _isSending = false;
-
-  // Optimistic local comments — displayed instantly after posting, before the
-  // stream's next poll includes them (avoids the 3-10 s blank window).
-  final List<CommentModel> _localNewComments = [];
 
   String? _replyingToId;
   String? _replyingToName;
   String? _editingCommentId;
   String? _toastMessage;
-  String? _sendingText;
   FocusNode _focusNode = FocusNode();
   Map<String, int> _expandedRepliesCount = {};
   final ScrollController _scrollController = ScrollController();
   UserModel? _cachedCurrentUser;
   final Map<String, UserModel> _userCache = {};
+  // Cancelled in dispose — a bare .listen() here used to leak one polling
+  // controller PER sheet open (they accumulated and kept hitting the DB).
+  StreamSubscription<UserModel?>? _meSub;
+
+  // Stable stream instances — created ONCE per sheet. The liked-ids stream
+  // replaces the old per-comment isCommentLikedStream (N poll loops → 1).
+  // Keeping both as late-final fields matters: the outer liked-ids
+  // StreamBuilder rebuilds on every like tap, and a stream re-created in
+  // build() would resubscribe (and re-fetch) on each of those rebuilds.
+  late final Stream<List<String>> _likedIdsStream =
+      SupabaseService.instance.getLikedCommentIdsStream(widget.postId);
+  late final Stream<List<CommentModel>> _commentsStream =
+      SupabaseService.instance.getCommentsStream(widget.postId);
 
   @override
   void initState() {
     super.initState();
     final uid = AuthService.instance.currentUid;
     if (uid != null) {
-      SupabaseService.instance.getUserStream(uid).listen((user) {
+      _meSub = SupabaseService.instance.getUserStream(uid).listen((user) {
         if (mounted) setState(() => _cachedCurrentUser = user);
       });
     }
@@ -58,6 +66,7 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
 
   @override
   void dispose() {
+    _meSub?.cancel();
     _commentController.dispose();
     _focusNode.dispose();
     _scrollController.dispose();
@@ -129,27 +138,32 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
     final editId = _editingCommentId;
     final parentIdBackup = _replyingToId;
 
+    // Instant UX: input clears and the optimistic comment (managed by
+    // SupabaseService.addComment via the poll-stream cache) appears without
+    // waiting for any network round-trip.
     setState(() {
-      _isSending = true;
-      _sendingText = text;
       _replyingToId = null;
       _replyingToName = null;
       _editingCommentId = null;
+      // Replying? Auto-expand that thread so the new reply is visible at once.
+      if (parentIdBackup != null) _expandedRepliesCount[parentIdBackup] = 9999;
     });
-    
     _commentController.clear();
     _focusNode.unfocus();
 
-    // Automatically jump to top so user sees their optimistic posting UI natively
     if (_scrollController.hasClients) {
       _scrollController.animateTo(0.0, duration: const Duration(milliseconds: 300), curve: Curves.easeOutCubic);
     }
 
     if (isEditing && editId != null) {
-      await SupabaseService.instance.updateComment(widget.postId, editId, text).catchError((_) {});
-      if (mounted) {
-        setState(() { _isSending = false; _sendingText = null; });
-        _showToast("Your comment was updated.");
+      try {
+        await SupabaseService.instance.updateComment(widget.postId, editId, text);
+        if (mounted) _showToast("Your comment was updated.");
+      } catch (_) {
+        if (mounted) {
+          _commentController.text = rawText;
+          _showToast("Couldn't update your comment. Please try again.");
+        }
       }
     } else {
       final uid = AuthService.instance.currentUid;
@@ -164,17 +178,15 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
         parentId: parentIdBackup,
       );
 
-      await SupabaseService.instance.addComment(widget.postId, comment).catchError((_) {});
-
-      if (mounted) {
-        setState(() {
-          _isSending = false;
-          _sendingText = null;
-          // Add optimistic comment so it appears instantly — stream will confirm it.
-          _localNewComments.add(comment);
-        });
-        SoundUtil.playCommentSound();
+      SoundUtil.playCommentSound();
+      final ok = await SupabaseService.instance.addComment(widget.postId, comment);
+      if (!mounted) return;
+      if (ok) {
         _showToast("Your comment was posted.");
+      } else {
+        // Restore the typed text so the user never loses their words.
+        _commentController.text = rawText;
+        _showToast("Couldn't post your comment. Please try again.");
       }
     }
   }
@@ -188,9 +200,11 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
     FocusScope.of(context).requestFocus(_focusNode);
   }
 
-  void _likeComment(String commentId) {
+  /// [comment] — the comment being toggled. [isLiked] — the UI's current
+  /// truth from the batched liked-ids stream (no DB round-trip needed).
+  void _likeComment(CommentModel comment, bool isLiked) {
     SoundUtil.playLikeSound();
-    SupabaseService.instance.toggleCommentLike(widget.postId, commentId);
+    SupabaseService.instance.toggleCommentLike(widget.postId, comment.id, currentlyLiked: isLiked);
   }
 
   Future<String?> _showAdminReasonDialog(BuildContext ctx, {required String title, required String hint}) {
@@ -371,34 +385,24 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
           ),
           const Divider(height: 1),
           Expanded(
-            child: StreamBuilder<List<CommentModel>>(
-              stream: SupabaseService.instance.getCommentsStream(widget.postId),
-              initialData: SupabaseService.instance.getCachedComments(widget.postId),
-              builder: (context, snapshot) {
-                final bool pollDone = snapshot.connectionState == ConnectionState.active;
+            child: StreamBuilder<List<String>>(
+              stream: _likedIdsStream,
+              initialData: SupabaseService.instance.getCachedLikedCommentIds(widget.postId),
+              builder: (context, likedSnap) {
+                final likedIds = Set<String>.from(likedSnap.data ?? const <String>[]);
+                return StreamBuilder<List<CommentModel>>(
+                  stream: _commentsStream,
+                  initialData: SupabaseService.instance.getCachedComments(widget.postId),
+                  builder: (context, snapshot) {
                 final streamComments = snapshot.data ?? [];
+                final comments = streamComments;
 
-                // Merge local optimistic comments that aren't yet in the stream.
-                final localUnconfirmed = _localNewComments.where((lc) =>
-                    !streamComments.any((sc) =>
-                        sc.authorUid == lc.authorUid && sc.content == lc.content)).toList();
-                final comments = [...streamComments, ...localUnconfirmed];
-
-                // Once the stream includes a local comment, remove it from the local list.
-                if (_localNewComments.isNotEmpty && localUnconfirmed.length < _localNewComments.length) {
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (mounted) {
-                      setState(() {
-                        _localNewComments.removeWhere((lc) =>
-                            streamComments.any((sc) => sc.authorUid == lc.authorUid && sc.content == lc.content));
-                      });
-                    }
-                  });
-                }
-
-                // Show skeleton while waiting for the first real poll result.
-                // Skip skeleton only if the post is known to have zero comments.
-                if (!pollDone && comments.isEmpty) {
+                // "Empty" only counts once the first real fetch completed —
+                // before that show the skeleton, never "No comments yet"
+                // (kills the empty-state flash on slow connections).
+                final hydrated = SupabaseService.instance
+                    .isCacheHydrated(SupabaseService.commentsCacheKey(widget.postId));
+                if (comments.isEmpty && !hydrated) {
                   if (widget.commentsCount == 0) return _buildEmptyState();
                   return ListView.builder(
                     padding: const EdgeInsets.all(20),
@@ -407,10 +411,7 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
                   );
                 }
 
-                // Show "Posting..." dummy only while the DB call is in flight.
-                final bool shouldShowDummy = _isSending && _sendingText != null;
-
-                if (comments.isEmpty && !shouldShowDummy) {
+                if (comments.isEmpty) {
                   return _buildEmptyState();
                 }
 
@@ -421,13 +422,9 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
                 return ListView.builder(
                   controller: _scrollController,
                   padding: const EdgeInsets.all(20),
-                  itemCount: roots.length + (shouldShowDummy ? 1 : 0),
+                  itemCount: roots.length,
                   itemBuilder: (context, index) {
-                    if (shouldShowDummy && index == 0) {
-                      return _buildPostingDummy();
-                    }
-                    
-                    final root = roots[shouldShowDummy ? index - 1 : index];
+                    final root = roots[index];
                     var rootReplies = replies.where((r) => r.parentId == root.id).toList();
                     rootReplies.sort((a, b) => a.createdAt.compareTo(b.createdAt));
                     
@@ -436,7 +433,7 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        _buildCommentItem(root),
+                        _buildCommentItem(root, likedIds),
                         if (rootReplies.isNotEmpty) ...[
                           if (visibleCount == 0)
                             Padding(
@@ -451,7 +448,7 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
                               ),
                             )
                           else ...[
-                            ...rootReplies.take(visibleCount).map((r) => _buildCommentItem(r)),
+                            ...rootReplies.take(visibleCount).map((r) => _buildCommentItem(r, likedIds)),
                             Padding(
                               padding: const EdgeInsets.only(left: 48.0, bottom: 24.0),
                               child: Row(
@@ -481,6 +478,8 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
                     );
                   },
                 );
+                  },
+                );
               },
             ),
           ),
@@ -497,57 +496,7 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
     );
   }
 
-  Widget _buildPostingDummy() {
-    final uid = AuthService.instance.currentUid;
-    if (uid == null) return const SizedBox.shrink();
-
-    final imageUrl = _cachedCurrentUser?.profileImageUrl;
-    final name = _cachedCurrentUser?.name ?? AuthService.instance.currentProfile?.name ?? "Someone";
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 24),
-      child: Opacity(
-        opacity: 0.7, // Professional subtle loading state
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            UserAvatar(
-              name: name,
-              imageUrl: imageUrl,
-              radius: 16,
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Text(name, style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 13, color: AppColors.of(context).text)),
-                      const SizedBox(width: 8),
-                      Text("Posting...", style: GoogleFonts.dmSans(fontSize: 11, color: AppConstants.goldColor, fontStyle: FontStyle.italic)),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Text(_sendingText ?? "", style: GoogleFonts.dmSans(fontSize: 14, color: AppColors.of(context).text, height: 1.4)),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Text("Reply", style: GoogleFonts.dmSans(fontSize: 12, color: AppColors.of(context).muted, fontWeight: FontWeight.bold)),
-                      const SizedBox(width: 24),
-                      Icon(Icons.favorite_border, size: 14, color: AppColors.of(context).muted),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildCommentItem(CommentModel comment) {
+  Widget _buildCommentItem(CommentModel comment, Set<String> likedIds) {
     final col = AppColors.of(context);
     final isReply = comment.parentId != null;
     final uid = comment.authorUid;
@@ -614,23 +563,17 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
                         child: Text("Reply", style: GoogleFonts.dmSans(fontSize: 12, color: col.muted, fontWeight: FontWeight.bold)),
                       ),
                       const SizedBox(width: 24),
-                      // Only attach liked-stream if the comment has a real DB id
-                      if (comment.id.isNotEmpty)
+                      // Real DB id required — optimistic temp rows are not likeable yet
+                      if (comment.id.isNotEmpty && !comment.id.startsWith('temp_'))
                         GestureDetector(
-                          onTap: () => _likeComment(comment.id),
-                          child: StreamBuilder<bool>(
-                            stream: SupabaseService.instance.isCommentLikedStream(widget.postId, comment.id),
-                            builder: (context, snapshot) {
-                              final isLiked = snapshot.data ?? false;
-                              return Row(
-                                children: [
-                                  Icon(isLiked ? Icons.favorite : Icons.favorite_border, size: 14, color: isLiked ? AppConstants.roseColor : col.muted),
-                                  const SizedBox(width: 4),
-                                  if (comment.likesCount > 0)
-                                    Text(FormatUtil.formatCount(comment.likesCount), style: GoogleFonts.dmSans(fontSize: 12, color: col.muted)),
-                                ],
-                              );
-                            },
+                          onTap: () => _likeComment(comment, likedIds.contains(comment.id)),
+                          child: Row(
+                            children: [
+                              Icon(likedIds.contains(comment.id) ? Icons.favorite : Icons.favorite_border, size: 14, color: likedIds.contains(comment.id) ? AppConstants.roseColor : col.muted),
+                              const SizedBox(width: 4),
+                              if (comment.likesCount > 0)
+                                Text(FormatUtil.formatCount(comment.likesCount), style: GoogleFonts.dmSans(fontSize: 12, color: col.muted)),
+                            ],
                           ),
                         ),
                     ],
@@ -709,7 +652,7 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
                 ),
               ),
               TextButton(
-                onPressed: _isSending ? null : _submitComment,
+                onPressed: _submitComment,
                 child: Text(
                   "Post",
                   style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, color: AppConstants.goldColor),

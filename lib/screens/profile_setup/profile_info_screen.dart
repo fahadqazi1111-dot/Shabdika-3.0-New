@@ -358,7 +358,12 @@ class _ProfileInfoScreenState extends State<ProfileInfoScreen> {
           validator: validator,
           style: GoogleFonts.dmSans(fontSize: 15, color: AppColors.of(context).text),
           onChanged: (val) {
-            if (label == "Writer Handle") setState(() => _serverUsernameError = null);
+            // Only rebuild when there is actually an error to clear —
+            // unconditional setState here meant a full-screen rebuild on
+            // every keystroke while typing the handle.
+            if (label == "Writer Handle" && _serverUsernameError != null) {
+              setState(() => _serverUsernameError = null);
+            }
           },
           decoration: InputDecoration(
             hintText: hint,

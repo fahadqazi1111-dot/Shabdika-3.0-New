@@ -145,7 +145,9 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
     if (_isHindiMode) {
       _transliterateActiveWord(_contentController);
     }
-    setState(() {}); // refresh tag counts in bottom bar
+    // NOTE: deliberately NO setState here. Nothing in build() depends on the
+    // content text — a full-screen rebuild per keystroke was the main source
+    // of typing lag in the editor (the TextField repaints itself).
 
     // Removed auto-draft saving timer to prevent spam and ensure 
     // only user-submitted drafts are saved.
@@ -705,7 +707,9 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
                         fontWeight: FontWeight.bold,
                         color: _computeTextColor(),
                       ),
-                      onChanged: (val) => setState(() {}),
+                      // No onChanged setState — nothing in the tree depends on
+                      // the title text; rebuilding the whole editor on every
+                      // keystroke caused visible typing lag.
                       decoration: InputDecoration(
                         hintText: "Piece Title (Optional)",
                         hintStyle: TextStyle(color: Colors.white.withOpacity(0.35), fontSize: 14),

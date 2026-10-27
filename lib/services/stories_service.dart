@@ -32,6 +32,19 @@ class StoriesService {
 
   String? get currentUid => _sb.auth.currentUser?.id;
 
+  // Short-TTL cache of the grouped story feed. The tray AND any profile
+  // screen open in the same minute share ONE RPC call instead of firing a
+  // duplicate get_stories_feed per widget — cheaper and snappier profile
+  // opens (the ring state renders from cache immediately).
+  List<StoryGroupModel>? _feedCache;
+  DateTime? _feedCacheAt;
+  static const Duration _feedTtl = Duration(seconds: 30);
+
+  void _invalidateFeed() {
+    _feedCache = null;
+    _feedCacheAt = null;
+  }
+
   /// Theme keys a story background can use — the UI maps these to colors.
   static const List<String> backgroundKeys = [
     'midnight',
@@ -99,9 +112,32 @@ class StoriesService {
 
   /// Active stories grouped by author — own group first, then unviewed
   /// groups by newest, then viewed groups by newest (server-ordered).
+  /// Served from a 30 s in-memory cache when fresh.
   Future<List<StoryGroupModel>> fetchStoryFeed() async {
+    final cached = _feedCache;
+    final at = _feedCacheAt;
+    if (cached != null && at != null && DateTime.now().difference(at) < _feedTtl) {
+      return cached;
+    }
     final res = await _rpc('get_stories_feed', const <String, dynamic>{});
-    return _rowsOf(res).map(StoryGroupModel.fromMap).toList();
+    final groups = _rowsOf(res).map(StoryGroupModel.fromMap).toList();
+    _feedCache = groups;
+    _feedCacheAt = DateTime.now();
+    return groups;
+  }
+
+  /// The active story group of ONE user (or null). Convenience wrapper over
+  /// the cached feed — used by the profile screen for the story ring.
+  Future<StoryGroupModel?> fetchStoryGroupFor(String uid) async {
+    try {
+      final groups = await fetchStoryFeed();
+      for (final g in groups) {
+        if (g.authorUid == uid) return g;
+      }
+    } catch (_) {
+      // Silent — the profile must never fail because of the story ring.
+    }
+    return null;
   }
 
   /// Post a 24-hour story. Returns the new story id.
@@ -125,17 +161,24 @@ class StoriesService {
       'p_background_key': backgroundKey,
       'p_link_post_id': linkPostId,
     });
+    _invalidateFeed();
     return res?.toString() ?? '';
   }
 
   /// Soft-delete one of the caller's own stories.
-  Future<void> deleteStory(String storyId) =>
-      _rpc('delete_story', {'p_story_id': storyId});
+  Future<void> deleteStory(String storyId) async {
+    await _rpc('delete_story', {'p_story_id': storyId});
+    _invalidateFeed();
+  }
 
   /// Mark a story viewed (first view bumps its counter server-side) and
   /// optionally attach one emoji reaction.
-  Future<void> markViewed(String storyId, {String? reaction}) =>
-      _rpc('mark_story_viewed', {'p_story_id': storyId, 'p_reaction': reaction});
+  Future<void> markViewed(String storyId, {String? reaction}) async {
+    await _rpc('mark_story_viewed', {'p_story_id': storyId, 'p_reaction': reaction});
+    // viewed flags drive the ring colours — stale cache would show the old
+    // ring after the viewer closes, so drop it.
+    _invalidateFeed();
+  }
 
   /// Who viewed the given story — only the author may ask.
   /// Rows: {viewer_uid, viewer_name, viewer_image, reaction, created_at}.

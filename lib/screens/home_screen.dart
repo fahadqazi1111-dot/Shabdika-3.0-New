@@ -23,6 +23,9 @@ import '../widgets/writing_stats_widget.dart';
 import '../services/chat_service.dart';
 import '../screens/chat/dm_chat_screen.dart';
 import '../screens/reels/reels_viewer_screen.dart'; // Shabdika 2.0: reels
+import '../services/stories_service.dart';
+import '../screens/stories/story_viewer_screen.dart';
+import 'profile/profile_photo_viewer.dart';
 
 class ProfileScreen extends StatefulWidget {
   final String? uid;
@@ -65,6 +68,9 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
   // Optimistic post count offset (decremented as posts are deleted).
   int _localPostCountOffset = 0;
 
+  // ── Story ring state — the target user's active 24 h story group, if any.
+  StoryGroupModel? _targetStoryGroup;
+
   // ── Shabdika 2.0: profile grid infinite scroll state (per grid key) ─────
   final Map<String, List<PostModel>> _gridExtraPosts = {};
   final Map<String, bool> _gridLoadingMore = {};
@@ -96,6 +102,8 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
 
   void _onProfileRefresh() {
     if (mounted) setState(() => _streamRefreshCount++);
+    // Pull-to-refresh also re-checks the story ring state.
+    _loadTargetStory();
   }
 
   void _onPostMadePrivate() {
@@ -192,6 +200,61 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
         setState(() { _isSelectionMode = false; _selectedPostIds.clear(); });
       }
     });
+    _loadTargetStory();
+  }
+
+  /// Loads (or refreshes) the target user's active story group for the
+  /// Instagram-style ring around the profile photo. Served from the stories
+  /// service's 30 s TTL cache — no extra RPC when the tray already fetched.
+  Future<void> _loadTargetStory() async {
+    final uid = _targetUid;
+    if (uid == null || uid.isEmpty) return;
+    final group = await StoriesService.instance.fetchStoryGroupFor(uid);
+    if (mounted && _targetUid == uid) {
+      setState(() => _targetStoryGroup = group);
+    }
+  }
+
+  /// Instagram behaviour: tapping the avatar with an active story opens the
+  /// story viewer; tapping it without one opens the full-screen photo view.
+  void _onAvatarTap(UserModel user) {
+    final group = _targetStoryGroup;
+    if (group != null && group.stories.isNotEmpty) {
+      _openTargetStory(group);
+    } else {
+      _openProfilePhotoViewer(user);
+    }
+  }
+
+  Future<void> _openTargetStory(StoryGroupModel group) async {
+    try {
+      final groups = await StoriesService.instance.fetchStoryFeed();
+      if (!mounted) return;
+      var index = groups.indexWhere((g) => g.authorUid == group.authorUid);
+      if (index < 0) return;
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => StoryViewerScreen(groups: groups, initialGroupIndex: index),
+        ),
+      );
+    } catch (_) {
+      return;
+    }
+    // Viewed flags changed → refresh the ring colour.
+    if (mounted) _loadTargetStory();
+  }
+
+  void _openProfilePhotoViewer(UserModel user) {
+    ProfilePhotoViewer.open(
+      context,
+      uid: user.uid,
+      name: user.name,
+      username: user.formattedUsername,
+      imageUrl: _pendingImagePath ?? user.profileImageUrl,
+      isOwner: _isOwner,
+      onChangePhoto: _isOwner ? _showImageOptions : null,
+    );
   }
 
   @override
@@ -966,6 +1029,9 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
   }
 
   Widget _buildProfileInfo(UserModel user) {
+    final storyGroup = _targetStoryGroup;
+    final hasStory = storyGroup != null && storyGroup.stories.isNotEmpty;
+    final storyUnviewed = storyGroup?.hasUnviewed ?? false;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
       child: Column(
@@ -975,20 +1041,41 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Stack(
+                clipBehavior: Clip.none,
                 children: [
-                   UserAvatar(
-                    name: user.name,
-                    imageUrl: _pendingImagePath ?? user.profileImageUrl,
-                    radius: 44,
-                    onTap: _isOwner ? _showImageOptions : null,
+                  GestureDetector(
+                    // Instagram behaviour: active story → story viewer,
+                    // otherwise → full-screen profile-photo viewer.
+                    onTap: () => _onAvatarTap(user),
+                    child: Hero(
+                      tag: 'profile-dp-${user.uid}',
+                      child: _ProfileStoryRing(
+                        hasStory: hasStory,
+                        unviewed: storyUnviewed,
+                        child: UserAvatar(
+                          name: user.name,
+                          imageUrl: _pendingImagePath ?? user.profileImageUrl,
+                          radius: 44,
+                        ),
+                      ),
+                    ),
                   ),
                   if (_isOwner)
                     Positioned(
                       bottom: 0, right: 0,
-                      child: Container(
-                        padding: const EdgeInsets.all(4),
-                        decoration: const BoxDecoration(color: AppConstants.inkColor, shape: BoxShape.circle),
-                        child: const Icon(Icons.add, size: 14, color: Colors.white),
+                      child: GestureDetector(
+                        // The badge owns "change photo" — the avatar itself
+                        // now opens the photo viewer / story viewer.
+                        onTap: _showImageOptions,
+                        child: Container(
+                          padding: const EdgeInsets.all(4),
+                          decoration: BoxDecoration(
+                            color: AppConstants.inkColor,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: AppColors.of(context).bg, width: 2),
+                          ),
+                          child: const Icon(Icons.add, size: 14, color: Colors.white),
+                        ),
                       ),
                     ),
                 ],
@@ -1198,7 +1285,14 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
         if (posts.isEmpty && snapshot.connectionState != ConnectionState.active) {
           return _buildGridSkeleton();
         }
-        if (posts.isEmpty && (_gridExtraPosts[gridKey] ?? const <PostModel>[]).isEmpty) {
+        // Only trust "No posts yet" AFTER the first real fetch completed.
+        // Before that the stream's placeholder [] would flash the empty state
+        // on slow connections, even when the user has many posts.
+        final hydrated = SupabaseService.instance
+            .isCacheHydrated(SupabaseService.userPostsCacheKey(uid, privacy: privacy, status: status, limit: _gridPageSize));
+        if (posts.isEmpty &&
+            (_gridExtraPosts[gridKey] ?? const <PostModel>[]).isEmpty) {
+          if (!hydrated) return _buildGridSkeleton();
           return _buildEmptyState(privacy == 'public' ? "No posts yet" : status == 'draft' ? "No drafts" : privacy == 'private' ? "No private posts" : "Nothing here yet");
         }
 
@@ -1779,4 +1873,93 @@ class _TabBarDelegate extends SliverPersistentHeaderDelegate {
 
   @override
   bool shouldRebuild(_TabBarDelegate old) => false;
+}
+
+/// ─────────────────────────────────────────────────────────────────────────
+/// Instagram-style story ring around the profile photo.
+///
+/// Gold sweep while the user has unseen stories, muted grey once all their
+/// stories are viewed, and no ring at all when there is no active story.
+/// Sized for the 88 px profile avatar (ring 100 / gap 92) — same ring
+/// language as the home-feed story tray.
+/// ─────────────────────────────────────────────────────────────────────────
+class _ProfileStoryRing extends StatelessWidget {
+  final bool hasStory;
+  final bool unviewed;
+  final Widget child;
+
+  const _ProfileStoryRing({
+    required this.hasStory,
+    required this.unviewed,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    const double ringSize = 100;
+    const double gapSize = 92;
+    const double avatarSize = 88;
+
+    if (!hasStory) {
+      // No active story — plain avatar at the identical layout size so the
+      // header never jumps when a story appears or expires.
+      return SizedBox(
+        width: ringSize,
+        height: ringSize,
+        child: Center(child: child),
+      );
+    }
+
+    final col = AppColors.of(context);
+    final ring = Container(
+      width: ringSize,
+      height: ringSize,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: unviewed
+            ? const SweepGradient(colors: [
+                Color(0xFFD4AF37), // gold
+                Color(0xFFF1E3A3), // pale gold
+                Color(0xFFD4AF37), // gold
+              ])
+            : const SweepGradient(colors: [
+                Color(0xFF9CA3AF), // grey-400
+                Color(0xFF6B7280), // grey-500
+              ]),
+      ),
+    );
+
+    final Widget ringLayer = unviewed
+        ? TweenAnimationBuilder<double>(
+            tween: Tween(begin: 1.6, end: 0.0),
+            duration: const Duration(milliseconds: 900),
+            curve: Curves.easeOutCubic,
+            builder: (context, angle, cachedRing) =>
+                Transform.rotate(angle: angle, child: cachedRing),
+            child: ring,
+          )
+        : ring;
+
+    return SizedBox(
+      width: ringSize,
+      height: ringSize,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          ringLayer,
+          // Gap ring — matches the profile background so the avatar floats.
+          Container(
+            width: gapSize,
+            height: gapSize,
+            decoration: BoxDecoration(shape: BoxShape.circle, color: col.bg),
+          ),
+          SizedBox(
+            width: avatarSize,
+            height: avatarSize,
+            child: child,
+          ),
+        ],
+      ),
+    );
+  }
 }

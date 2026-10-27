@@ -65,6 +65,18 @@ class SupabaseService {
   // Tracks active poll streams so we can push manual cache updates to them instantly.
   final Map<String, List<StreamController>> _activePolls = {};
 
+  // Cache keys whose FIRST successful fetch has completed. Distinguishes
+  // "empty list because nothing loaded yet" (show skeleton) from "empty list
+  // after a real fetch" (show empty state) — kills the "No posts / No comments"
+  // flash on slow connections.
+  final Set<String> _hydratedKeys = {};
+
+  // Debounce timer for disk persistence — _saveCacheToDisk fires on EVERY
+  // cache change; without coalescing, heavy screens serialize the whole blob
+  // on the UI isolate dozens of times per second (visible typing lag).
+  Timer? _cacheSaveDebounce;
+  bool _cacheSaveInFlight = false;
+
   // Realtime channels keyed by roomId — for live-room rows we push-subscribe
   // instead of polling. Idle traffic drops to ~0.
   final Map<String, RealtimeChannel> _realtimeChannels = {};
@@ -72,6 +84,18 @@ class SupabaseService {
   Future<void> _initPersistence() async {
     await _loadCacheFromDisk();
   }
+
+  /// True once the first real fetch for [cacheKey] completed successfully.
+  /// See [_hydratedKeys].
+  bool isCacheHydrated(String cacheKey) => _hydratedKeys.contains(cacheKey);
+
+  /// Canonical cache key for a user's profile-grid posts stream.
+  static String userPostsCacheKey(String uid,
+      {String? postType, String? privacy, String? status, int? limit}) =>
+      'uposts|$uid|${postType ?? ''}|${privacy ?? ''}|${status ?? ''}|${limit ?? 'all'}';
+
+  /// Canonical cache key for a post's comments stream.
+  static String commentsCacheKey(String postId) => 'cmts|$postId';
 
   /// Polling-based stream. No Realtime WebSocket needed.
   ///
@@ -99,6 +123,9 @@ class SupabaseService {
       try {
         final result = await fetch();
         failures = 0;
+        // Mark this cache key as fetched-at-least-once (even when the result
+        // is an empty list) so screens can tell "still loading" from "empty".
+        if (cacheKey != null) _hydratedKeys.add(cacheKey);
         
         // Deep equality check to prevent "blinking" UI if data hasn't changed
         String currentJson;
@@ -200,14 +227,32 @@ class SupabaseService {
   /// Clears the in-memory cache and persists the empty state.
   /// Should be called on logout to prevent stale data between sessions.
   void clearCache() {
+    // Cancel any pending debounced save — logout must persist the CLEARED
+    // state immediately, never a burst-scheduled snapshot of the old cache.
+    _cacheSaveDebounce?.cancel();
+    _cacheSaveDebounce = null;
     _cache.clear();
+    _hydratedKeys.clear();
     _permanentlyDeletedIds.clear();
     _myBlockedUids.clear();
     _blockedByUids.clear();
-    _saveCacheToDisk();
+    _saveCacheToDiskNow();
   }
 
   Future<void> _saveCacheToDisk() async {
+    // Coalesce bursts: one persistence pass per 3 s window. The blob only
+    // contains posts/users lists, so a 3 s staleness window is harmless —
+    // and it removes a main-isolate jsonEncode+prefs write from every
+    // like/comment/scroll-triggered cache patch.
+    _cacheSaveDebounce?.cancel();
+    _cacheSaveDebounce = Timer(const Duration(seconds: 3), () {
+      _saveCacheToDiskNow();
+    });
+  }
+
+  Future<void> _saveCacheToDiskNow() async {
+    if (_cacheSaveInFlight) return;
+    _cacheSaveInFlight = true;
     try {
       final prefs = await SharedPreferences.getInstance();
       final Map<String, String> serialized = {};
@@ -234,7 +279,9 @@ class SupabaseService {
       if (serialized.isNotEmpty) {
         await prefs.setString('supabase_cache_blob', jsonEncode(serialized));
       }
-    } catch (_) {}
+    } catch (_) {} finally {
+      _cacheSaveInFlight = false;
+    }
   }
 
   Future<void> _loadCacheFromDisk() async {
@@ -1024,7 +1071,7 @@ class SupabaseService {
 
   Stream<List<PostModel>> getUserPostsStream(String uid, {String? postType, String? privacy, String? status, int? limit}) {
     return _pollStream<List<PostModel>>(
-      cacheKey: 'uposts|$uid|${postType ?? ''}|${privacy ?? ''}|${status ?? ''}|${limit ?? 'all'}',
+      cacheKey: userPostsCacheKey(uid, postType: postType, privacy: privacy, status: status, limit: limit),
       defaultValue: [],
       fetch: () async {
         // Block non-followers from fetching posts of a private account.
@@ -1902,7 +1949,7 @@ class SupabaseService {
 
   Stream<List<CommentModel>> getCommentsStream(String postId) {
     return _pollStream<List<CommentModel>>(
-      cacheKey: 'cmts|$postId',
+      cacheKey: commentsCacheKey(postId),
       defaultValue: [],
       interval: const Duration(seconds: 30),
       fetch: () async {
@@ -1914,11 +1961,63 @@ class SupabaseService {
     );
   }
 
-  Future<void> addComment(String postId, CommentModel comment) async {
+  /// IDs of the current user's liked comments for ONE post — fetched as a
+  /// single batch (2 light queries per 30 s per open sheet) instead of the
+  /// old per-comment poll stream (N queries per 30 s — N = comment count).
+  Stream<List<String>> getLikedCommentIdsStream(String postId) {
     final uid = currentUid;
-    if (uid == null) return;
+    if (uid == null) return Stream.value(const <String>[]);
+    return _pollStream<List<String>>(
+      cacheKey: 'clikes|$uid|$postId',
+      defaultValue: const <String>[],
+      interval: const Duration(seconds: 30),
+      fetch: () async {
+        final ids = await _sb.from('comments').select('id').eq('post_id', postId);
+        final idList = ids.map((e) => e['id'].toString()).toList();
+        if (idList.isEmpty) return const <String>[];
+        final data = await _sb.from('comment_likes')
+            .select('comment_id')
+            .eq('user_id', uid)
+            .inFilter('comment_id', idList);
+        final liked = data.map((e) => e['comment_id'].toString()).toList()..sort();
+        return liked;
+      },
+    );
+  }
+
+  /// Cached liked-comment IDs (sync) — used as StreamBuilder initialData so
+  /// hearts render in their true state on the first frame.
+  List<String> getCachedLikedCommentIds(String postId) {
+    final uid = currentUid;
+    if (uid == null) return const <String>[];
+    final cached = _cache['clikes|$uid|$postId'];
+    if (cached is List<String>) return cached;
+    return const <String>[];
+  }
+
+  /// Instantly adjusts a comment's likesCount in the cached comments list.
+  void _adjustCommentLikesInCache(String postId, String commentId, int delta) {
+    final key = commentsCacheKey(postId);
+    final val = _cache[key];
+    if (val is List<CommentModel>) {
+      final updated = val
+          .map((c) => c.id == commentId
+              ? c.copyWith(likesCount: (c.likesCount + delta).clamp(0, 9999999))
+              : c)
+          .toList();
+      _cache[key] = updated;
+      _notifyPollStreams(key, updated);
+    }
+  }
+
+  /// Adds a comment with optimistic UI (temp row goes into the cache and
+  /// appears instantly). Returns false when the insert failed so callers can
+  /// surface a toast / restore the typed text.
+  Future<bool> addComment(String postId, CommentModel comment) async {
+    final uid = currentUid;
+    if (uid == null) return false;
     
-    final cacheKey = 'cmts|$postId';
+    final cacheKey = commentsCacheKey(postId);
     final cached = _cache[cacheKey] as List<CommentModel>? ?? [];
     
     // Create a temporary ID for the 'posting' comment
@@ -1957,15 +2056,22 @@ class SupabaseService {
       unawaited(_upsertWeeklyStats(uid, 'comments_count'));
       _updatePostCommentCount(postId, 1);
       
-      final post = await getPost(postId);
-      if (post != null && post.authorUid != uid) {
-        await triggerNotification(
-          recipientUid: post.authorUid,
-          type: comment.parentId != null ? 'reply' : 'comment',
-          targetId: postId,
-          content: comment.content,
-        );
-      }
+      // Fire-and-forget: the author notification (+ its getPost round-trip)
+      // must never delay the sender's optimistic loop completing.
+      unawaited(() async {
+        try {
+          final post = await getPost(postId);
+          if (post != null && post.authorUid != uid) {
+            await triggerNotification(
+              recipientUid: post.authorUid,
+              type: comment.parentId != null ? 'reply' : 'comment',
+              targetId: postId,
+              content: comment.content,
+            );
+          }
+        } catch (_) {}
+      }());
+      return true;
     } catch (e) {
       // Revert optimistic add
       final latestCached = _cache[cacheKey] as List<CommentModel>? ?? [];
@@ -1974,6 +2080,7 @@ class SupabaseService {
       _notifyPollStreams(cacheKey, reverted);
       _adjustPostStatInCache(postId, 'commentsCount', -1);
       print('SupabaseService.addComment: $e');
+      return false;
     }
   }
 
@@ -1997,39 +2104,60 @@ class SupabaseService {
     }
   }
 
-  Future<void> toggleCommentLike(String postId, String commentId) async {
+  /// Like/unlike a comment with INSTANT UI feedback (same optimistic pattern
+  /// as [toggleLike] for posts): the heart flips and the count adjusts in the
+  /// cache before the network call, then reverts on failure.
+  ///
+  /// [currentlyLiked] — the UI's known state for this comment. Passing it
+  /// avoids a DB round-trip to discover the old state (the old implementation
+  /// did select-then-write, so the highlight lagged by a full poll cycle).
+  Future<void> toggleCommentLike(String postId, String commentId, {bool? currentlyLiked}) async {
     final uid = currentUid;
     if (uid == null) return;
+
+    final likedKey = 'clike|$uid|$commentId';
+    final setKey = 'clikes|$uid|$postId';
+
+    final wasLiked = currentlyLiked ?? (_cache[likedKey] as bool? ?? false);
+    final newLiked = !wasLiked;
+    final prevSet = (_cache[setKey] as List<String>? ?? const <String>[]).toList();
+
+    // ── Optimistic patch: single-comment flag ──
+    _cache[likedKey] = newLiked;
+    _notifyPollStreams(likedKey, newLiked);
+
+    // ── Optimistic patch: batch liked-set for this post ──
+    final nextSet = [...prevSet];
+    if (newLiked) {
+      if (!nextSet.contains(commentId)) nextSet.add(commentId);
+    } else {
+      nextSet.remove(commentId);
+    }
+    nextSet.sort();
+    _cache[setKey] = nextSet;
+    _notifyPollStreams(setKey, nextSet);
+
+    // ── Optimistic patch: likes count on the comment itself ──
+    _adjustCommentLikesInCache(postId, commentId, newLiked ? 1 : -1);
+
     try {
-      final isLiked = await _sb.from('comment_likes').select()
-          .eq('user_id', uid).eq('comment_id', commentId).maybeSingle();
-      if (isLiked != null) {
-        await _sb.from('comment_likes').delete().eq('user_id', uid).eq('comment_id', commentId);
+      if (wasLiked) {
+        await _sb.from('comment_likes').delete()
+            .eq('user_id', uid).eq('comment_id', commentId);
         await _sb.rpc('decrement_comment_likes', params: {'comment_id_param': commentId});
       } else {
         await _sb.from('comment_likes').insert({'user_id': uid, 'comment_id': commentId});
         await _sb.rpc('increment_comment_likes', params: {'comment_id_param': commentId});
       }
     } catch (e) {
+      // Revert all three patches on failure
+      _cache[likedKey] = wasLiked;
+      _notifyPollStreams(likedKey, wasLiked);
+      _cache[setKey] = prevSet;
+      _notifyPollStreams(setKey, prevSet);
+      _adjustCommentLikesInCache(postId, commentId, newLiked ? -1 : 1);
       print('SupabaseService.toggleCommentLike: $e');
     }
-  }
-
-  Stream<bool> isCommentLikedStream(String postId, String commentId) {
-    final uid = currentUid;
-    if (uid == null) return Stream.value(false);
-    return _pollStream<bool>(
-      cacheKey: 'clike|$uid|$commentId',
-      defaultValue: false,
-      interval: const Duration(seconds: 30),
-      fetch: () async {
-        final data = await _sb.from('comment_likes').select()
-            .eq('user_id', uid)
-            .eq('comment_id', commentId)
-            .maybeSingle();
-        return data != null;
-      },
-    );
   }
 
   Future<void> followUser(String targetUid) async {
