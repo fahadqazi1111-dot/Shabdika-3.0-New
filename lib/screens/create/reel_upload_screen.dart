@@ -73,18 +73,20 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
 
     try {
       // 1) Compress — 720p keeps reels ~5–15 MB (Supabase-storage friendly).
-      final sub = VideoCompress.compressProgress$.listen((p) {
+      // video_compress 3.1.4: compressProgress$ is an ObservableBuilder (not a
+      // Stream) — use .subscribe() and keep the Subscription to .unsubscribe().
+      final sub = VideoCompress.compressProgress$.subscribe((p) {
         if (mounted) {
           setState(() => _progress = p <= 1.0 ? p : (p / 100).clamp(0.0, 1.0));
         }
       });
       final MediaInfo? info = await VideoCompress.compressVideo(
         widget.videoPath,
-        quality: VideoQuality.HighQuality, // 720p
+        quality: VideoQuality.Res1280x720Quality, // exactly 1280x720
         deleteOrigin: false, // never touch the user's gallery file
         includeAudio: true,
       );
-      await sub.cancel();
+      sub.unsubscribe();
 
       if (info == null || info.file == null || !info.file!.existsSync()) {
         throw Exception('Could not process this video. Try a different one.');

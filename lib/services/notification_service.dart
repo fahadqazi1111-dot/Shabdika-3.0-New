@@ -151,6 +151,10 @@ class NotificationService {
           uid = AuthService.instance.currentUid;
         }
         if (uid == null || !context.mounted) return;
+        // Closure-safe non-null local: `uid` is a non-final variable (it was
+        // re-assigned inside the retry loop above), so its null-promotion
+        // does NOT carry into the MaterialPageRoute builder closure below.
+        final String me = uid;
         final VoiceCallModel? call;
         try {
           call = await VoiceCallService.instance.getCall(targetId);
@@ -158,14 +162,12 @@ class NotificationService {
           return;
         }
         if (!context.mounted) return;
-        if (call != null && call.isRinging && call.calleeUid == uid) {
-          // Closure-safe non-null local: type promotion does not carry into
-          // the builder closure for a variable assigned inside try/catch.
+        if (call != null && call.isRinging && call.calleeUid == me) {
           final activeCall = call;
           Navigator.push(
             context,
             MaterialPageRoute(
-              builder: (_) => VoiceCallScreen(call: activeCall, myUid: uid, isCaller: false),
+              builder: (_) => VoiceCallScreen(call: activeCall, myUid: me, isCaller: false),
             ),
           );
         }
