@@ -2017,6 +2017,11 @@ class SupabaseService {
     // Optimistic cache update so the next stream poll returns the new state.
     _cache['flwing|$uid|$targetUid'] = true;
     _notifyPollStreams('flwing|$uid|$targetUid', true);
+    // ALSO update the 'flwstatus|' key — getFollowStatusStream (used by the
+    // Follow AND Message buttons) polls THAT key. Without this the Message
+    // button only appeared after the next 20s poll cycle.
+    _cache['flwstatus|$uid|$targetUid'] = 'following';
+    _notifyPollStreams('flwstatus|$uid|$targetUid', 'following');
     
     // Update counts optimistically for both users
     _adjustUserStatInCache(uid, 'followingCount', 1);
@@ -2042,6 +2047,8 @@ class SupabaseService {
     } catch (e) {
       _cache['flwing|$uid|$targetUid'] = false; // revert on error
       _notifyPollStreams('flwing|$uid|$targetUid', false);
+      _cache['flwstatus|$uid|$targetUid'] = 'none'; // revert on error
+      _notifyPollStreams('flwstatus|$uid|$targetUid', 'none');
       _adjustUserStatInCache(uid, 'followingCount', -1);
       _adjustUserStatInCache(targetUid, 'followersCount', -1);
       print('SupabaseService.followUser: $e');
@@ -2054,6 +2061,9 @@ class SupabaseService {
     // Optimistic cache update so the next stream poll returns the new state.
     _cache['flwing|$uid|$targetUid'] = false;
     _notifyPollStreams('flwing|$uid|$targetUid', false);
+    // Keep the flwstatus key (Follow/Message button stream) in sync too.
+    _cache['flwstatus|$uid|$targetUid'] = 'none';
+    _notifyPollStreams('flwstatus|$uid|$targetUid', 'none');
 
     // Update counts optimistically for both users
     _adjustUserStatInCache(uid, 'followingCount', -1);
@@ -2075,6 +2085,8 @@ class SupabaseService {
     } catch (e) {
       _cache['flwing|$uid|$targetUid'] = true; // revert on error
       _notifyPollStreams('flwing|$uid|$targetUid', true);
+      _cache['flwstatus|$uid|$targetUid'] = 'following'; // revert on error
+      _notifyPollStreams('flwstatus|$uid|$targetUid', 'following');
       _adjustUserStatInCache(uid, 'followingCount', 1);
       _adjustUserStatInCache(targetUid, 'followersCount', 1);
       print('SupabaseService.unfollowUser: $e');

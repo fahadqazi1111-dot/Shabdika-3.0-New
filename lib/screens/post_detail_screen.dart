@@ -32,15 +32,129 @@ import '../widgets/clickable_caption.dart';
 import '../widgets/relative_time_text.dart';
 import '../widgets/post_options_sheet.dart';
 
-class PostDetailScreen extends StatefulWidget {
+/// Opens a single post (deep links, notifications, feeds, etc.).
+/// For the Instagram-style vertical pager used on profile grids, see
+/// [UserPostsPagerScreen].
+class PostDetailScreen extends StatelessWidget {
   final PostModel post;
   const PostDetailScreen({super.key, required this.post});
 
   @override
-  State<PostDetailScreen> createState() => _PostDetailScreenState();
+  Widget build(BuildContext context) {
+    return _PostDetailBody(post: post);
+  }
 }
 
-class _PostDetailScreenState extends State<PostDetailScreen> {
+/// Instagram-style vertical pager: swipe up/down to move between ALL posts
+/// of the same author (or any list). Each page is a full
+/// [_PostDetailBody]; long posts scroll inside their page and, once the
+/// inner scroll hits an edge, further dragging flips to the next/previous
+/// post (scroll chaining).
+class UserPostsPagerScreen extends StatefulWidget {
+  final List<PostModel> posts;
+  final int initialIndex;
+  const UserPostsPagerScreen({
+    super.key,
+    required this.posts,
+    this.initialIndex = 0,
+  }) : assert(initialIndex >= 0);
+
+  @override
+  State<UserPostsPagerScreen> createState() => _UserPostsPagerScreenState();
+}
+
+class _UserPostsPagerScreenState extends State<UserPostsPagerScreen> {
+  late final PageController _pageController;
+  late List<PostModel> _posts;
+  int _index = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _posts = List<PostModel>.from(widget.posts);
+    if (_posts.isEmpty) {
+      _index = 0;
+    } else {
+      final maxIdx = _posts.length - 1;
+      _index = widget.initialIndex > maxIdx ? maxIdx : widget.initialIndex;
+    }
+    _pageController = PageController(initialPage: _index);
+  }
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  void _replacePost(PostModel updated) {
+    if (!mounted) return;
+    setState(() {
+      _posts = [
+        for (final p in _posts) p.id == updated.id ? updated : p,
+      ];
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_posts.isEmpty) {
+      // Nothing left to show (e.g. every post got deleted mid-session).
+      return const SizedBox.shrink();
+    }
+    return PageView.builder(
+      controller: _pageController,
+      scrollDirection: Axis.vertical,
+      allowImplicitScrolling: true,
+      itemCount: _posts.length,
+      onPageChanged: (i) {
+        if (mounted) setState(() => _index = i);
+      },
+      itemBuilder: (context, i) {
+        final post = _posts[i];
+        return _PostDetailBody(
+          key: ValueKey('pager-${post.id}'),
+          post: post,
+          pagerCounter: '${i + 1}/${_posts.length}',
+          verticalChain: _pageController,
+          onPostUpdated: _replacePost,
+          onLeave: () => Navigator.of(context).pop(),
+        );
+      },
+    );
+  }
+}
+
+/// The full post detail UI (Scaffold + AppBar + body). Used standalone by
+/// [PostDetailScreen] and as a page inside [UserPostsPagerScreen].
+class _PostDetailBody extends StatefulWidget {
+  final PostModel post;
+  /// Shown in the AppBar (e.g. "2/17") when this body is a pager page.
+  final String? pagerCounter;
+  /// When set, overscroll at the top/bottom edge of this page's content
+  /// flips to the previous/next page of that controller.
+  final PageController? verticalChain;
+  /// Called when this page's post is edited through the options sheet so
+  /// the pager list stays in sync.
+  final ValueChanged<PostModel>? onPostUpdated;
+  /// Called when the post disappears (hidden/blocked/deleted) and the
+  /// whole pager should close.
+  final VoidCallback? onLeave;
+
+  const _PostDetailBody({
+    super.key,
+    required this.post,
+    this.pagerCounter,
+    this.verticalChain,
+    this.onPostUpdated,
+    this.onLeave,
+  });
+
+  @override
+  State<_PostDetailBody> createState() => _PostDetailBodyState();
+}
+
+class _PostDetailBodyState extends State<_PostDetailBody> {
   final SupabaseService _supabaseService = SupabaseService.instance;
   final GlobalKey _contentKey = GlobalKey();
   bool _isDownloading = false;
@@ -50,7 +164,8 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
   bool _isSaved = false;
   int _liveRepostCount = 0;
   late Stream<PostModel?> _repostCountStream;
-  
+  final List<StreamSubscription<dynamic>> _subs = [];
+
   String _displayAuthorUid = '';
   String _displayAuthorName = '';
   String? _displayAuthorImage;
@@ -58,6 +173,11 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
   late Stream<UserModel?> _authorStream;
   late Stream<List<CommentModel>> _commentsStream;
   late Stream<PostModel?> _postStream;
+
+  // Scroll-chaining state (pager mode): accumulated overscroll at the
+  // inner scroll edges drives the vertical PageView.
+  double _chainAccum = 0;
+  bool _chainFired = false;
 
   @override
   void initState() {
@@ -72,7 +192,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
     _authorStream   = _supabaseService.getUserStream(_displayAuthorUid);
     _commentsStream = _supabaseService.getCommentsStream(targetId);
     _postStream     = _supabaseService.getPostStream(targetId);
-    
+
     _repostCountStream = _supabaseService.getPostStream(targetId);
 
     if (_post.originalPostId != null) {
@@ -83,7 +203,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
             _displayAuthorName  = originalPost.authorName;
             _displayAuthorImage = originalPost.authorImage;
             _authorStream = _supabaseService.getUserStream(_displayAuthorUid);
-            
+
             _post = _post.copyWith(
               audioUrl: originalPost.audioUrl,
               coverImageUrl: originalPost.coverImageUrl,
@@ -113,33 +233,43 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
     _checkStatus();
   }
 
+  @override
+  void dispose() {
+    // Pager pages come and go as the user swipes — cancel every manual
+    // stream subscription so realtime listeners don't leak per page.
+    for (final s in _subs) {
+      s.cancel();
+    }
+    _subs.clear();
+    super.dispose();
+  }
 
   void _checkStatus() {
   final targetId = _post.originalPostId ?? _post.id;
-  
-  SupabaseService.instance.isPostSavedStream(targetId).listen((saved) {
+
+  _subs.add(SupabaseService.instance.isPostSavedStream(targetId).listen((saved) {
     if (mounted) setState(() => _isSaved = saved);
-  });
-  
-  SupabaseService.instance.isPostLikedStream(targetId).listen((liked) {
+  }));
+
+  _subs.add(SupabaseService.instance.isPostLikedStream(targetId).listen((liked) {
     if (mounted) setState(() => _isLiked = liked);
-  });
-  
-  SupabaseService.instance.isPostRepostedStream(targetId).listen((reposted) {
+  }));
+
+  _subs.add(SupabaseService.instance.isPostRepostedStream(targetId).listen((reposted) {
     if (mounted) setState(() => _isReposted = reposted);
-  });
-  
+  }));
+
   // Update repost count from stream
-  _repostCountStream.listen((updatedPost) {
+  _subs.add(_repostCountStream.listen((updatedPost) {
     if (mounted && updatedPost != null) {
       setState(() {
         _liveRepostCount = updatedPost.repostsCount;
       });
     }
-  });
-  
+  }));
+
   // Update counts AND content whenever the post row changes.
-  _postStream.listen((updatedPost) {
+  _subs.add(_postStream.listen((updatedPost) {
     if (mounted && updatedPost != null) {
       setState(() => _post = _post.copyWith(
         likesCount:    updatedPost.likesCount,
@@ -152,7 +282,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
         caption:       updatedPost.caption ?? _post.caption,
       ));
     }
-  });
+  }));
 }
 
   void _handleToggleLike() {
@@ -171,16 +301,16 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
 
   void _handleToggleRepost() async {
   SoundUtil.playRepostSound();
-  
+
   // Optimistic update
   final newRepostedState = !_isReposted;
   final newRepostCount = newRepostedState ? _liveRepostCount + 1 : _liveRepostCount - 1;
-  
+
   setState(() {
     _isReposted = newRepostedState;
     _liveRepostCount = newRepostCount;
   });
-  
+
   await _supabaseService.toggleRepost(_post);
 }
 
@@ -198,16 +328,18 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
     PostOptionsSheet.show(
       context: context,
       post: _post,
-      onHide: () => Navigator.pop(context),
-      onDeleted: (_) => Navigator.pop(context),
-      onBlocked: (_) => Navigator.pop(context),
+      onHide: () => _leavePage(),
+      onDeleted: (_) => _leavePage(),
+      onBlocked: (_) => _leavePage(),
       onEdited: (updated) {
         if (mounted) setState(() => _post = updated);
+        widget.onPostUpdated?.call(updated);
       },
       isPublic: _post.isPublic,
       onMakePrivate: () {
         _supabaseService.updatePostStatus(_post.id, isPublic: !_post.isPublic);
         if (mounted) setState(() => _post = _post.copyWith(isPublic: !_post.isPublic));
+        widget.onPostUpdated?.call(_post);
       },
       isDraft: _post.status == 'draft',
       onPublishDraft: () async {
@@ -219,6 +351,42 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
         }
       },
     );
+  }
+
+  /// The post is gone (hidden/blocked/deleted): in the pager close the
+  /// whole pager; standalone the body is the screen root so pop normally.
+  void _leavePage() {
+    if (widget.onLeave != null) {
+      widget.onLeave!();
+      return;
+    }
+    if (mounted && Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
+  }
+
+  /// Pager mode: when the inner scroll view is at its top/bottom edge and
+  /// the user keeps dragging, flip to the previous/next post instead.
+  bool _handleScrollNotification(ScrollNotification n) {
+    final chain = widget.verticalChain;
+    if (chain == null || !chain.hasClients) return false;
+    if (n is OverscrollNotification) {
+      _chainAccum += n.overscroll;
+      if (!_chainFired && _chainAccum.abs() > 64) {
+        _chainFired = true;
+        final duration = const Duration(milliseconds: 260);
+        final curve = Curves.easeOutCubic;
+        if (_chainAccum > 0) {
+          chain.nextPage(duration: duration, curve: curve);
+        } else {
+          chain.previousPage(duration: duration, curve: curve);
+        }
+      }
+    } else if (n is ScrollEndNotification) {
+      _chainAccum = 0;
+      _chainFired = false;
+    }
+    return false;
   }
 
   @override
@@ -236,22 +404,38 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
           onPressed: () => Navigator.pop(context),
         ),
         actions: [
+          if (widget.pagerCounter != null)
+            Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: Center(
+                child: Text(
+                  widget.pagerCounter!,
+                  style: GoogleFonts.dmSans(fontSize: 12, fontWeight: FontWeight.bold, color: col.muted, letterSpacing: 1),
+                ),
+              ),
+            ),
           IconButton(
             icon: Icon(Icons.more_vert, color: col.ink),
             onPressed: _showOptions,
           ),
         ],
       ),
-      body: SingleChildScrollView(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _buildHeader(),
-            _buildContent(),
-            _buildActionButtons(),
-            _buildLikesAndCaption(),
-            const SizedBox(height: 32),
-          ],
+      body: NotificationListener<ScrollNotification>(
+        onNotification: _handleScrollNotification,
+        child: SingleChildScrollView(
+          // Clamping physics reports OverscrollNotifications at the edges,
+          // which powers the swipe-to-next-post chaining in pager mode.
+          physics: widget.verticalChain != null ? const ClampingScrollPhysics() : null,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _buildHeader(),
+              _buildContent(),
+              _buildActionButtons(),
+              _buildLikesAndCaption(),
+              const SizedBox(height: 32),
+            ],
+          ),
         ),
       ),
     );
@@ -273,8 +457,8 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
         ) : null,
         builder: (context, snapshot) {
           final liveUser = snapshot.data;
-          final name     = (liveUser?.name != null && liveUser!.name.isNotEmpty) 
-              ? liveUser.name 
+          final name     = (liveUser?.name != null && liveUser!.name.isNotEmpty)
+              ? liveUser.name
               : (_displayAuthorName != 'Writer' ? _displayAuthorName : "Writer");
           final imageUrl = liveUser?.profileImageUrl ?? _displayAuthorImage;
           final isVerified = liveUser?.isVerified ?? false;
@@ -459,7 +643,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
 
 Widget _buildActionButtons() {
   final originalId = _post.originalPostId ?? _post.id;
-  
+
   return Padding(
     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
     child: Row(
@@ -471,7 +655,7 @@ Widget _buildActionButtons() {
           onTap: _handleToggleLike,
         ),
         const SizedBox(width: 24),
-        
+
         StreamBuilder<List<CommentModel>>(
           stream: _commentsStream,
           builder: (context, snapshot) {
@@ -506,7 +690,7 @@ Widget _buildActionButtons() {
           isShare: true,
         ),
         const Spacer(),
-        
+
         IconButton(
           padding: EdgeInsets.zero,
           constraints: const BoxConstraints(),
@@ -551,7 +735,7 @@ Widget _buildActionButtons() {
                 builder: (context, followingSnap) {
                   final following = followingSnap.data ?? [];
                   String? followedName;
-                  
+
                   for (var likerUid in post.recentLikes) {
                     final f = following.where((u) => u.uid == likerUid).firstOrNull;
                     if (f != null) {
@@ -599,10 +783,10 @@ Widget _buildActionButtons() {
             ) : null,
             builder: (context, snapshot) {
               final liveUser = snapshot.data;
-              final name = (liveUser?.name != null && liveUser!.name.isNotEmpty) 
-                  ? liveUser.name 
+              final name = (liveUser?.name != null && liveUser!.name.isNotEmpty)
+                  ? liveUser.name
                   : (_displayAuthorName != 'Writer' ? _displayAuthorName : "Writer");
-              
+
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -654,4 +838,3 @@ Widget _buildActionButtons() {
   }
 
 }
-

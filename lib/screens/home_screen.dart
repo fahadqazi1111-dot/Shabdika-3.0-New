@@ -1232,7 +1232,12 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
               if (index >= allPosts.length) {
                 return _buildGridSkeletonCell();
               }
-              return _buildGridCell(allPosts[index], selectable: _isOwner);
+              return _buildGridCell(
+                allPosts[index],
+                selectable: _isOwner,
+                pagerPosts: allPosts,
+                pagerIndex: index,
+              );
             },
           ),
         );
@@ -1272,7 +1277,7 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     }
   }
 
-  Widget _buildGridCell(PostModel post, {bool selectable = false}) {
+  Widget _buildGridCell(PostModel post, {bool selectable = false, List<PostModel>? pagerPosts, int pagerIndex = 0}) {
     final isAudio = post.type == 'audio';
     final hasImage = post.coverImageUrl != null && post.coverImageUrl!.isNotEmpty;
     final isSelected = _selectedPostIds.contains(post.id);
@@ -1304,7 +1309,21 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
             }
           });
         } else {
-          Navigator.push(context, MaterialPageRoute(builder: (_) => PostDetailScreen(post: post)));
+          // Instagram-style: open this post inside a vertical pager that
+          // also contains the rest of this grid's posts (swipe up/down).
+          if (pagerPosts != null && pagerPosts.length > 1) {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => UserPostsPagerScreen(
+                  posts: pagerPosts,
+                  initialIndex: pagerIndex,
+                ),
+              ),
+            );
+          } else {
+            Navigator.push(context, MaterialPageRoute(builder: (_) => PostDetailScreen(post: post)));
+          }
         }
       },
       onLongPress: selectable
@@ -1428,7 +1447,11 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
           padding: const EdgeInsets.all(2),
           gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 3, mainAxisSpacing: 2, crossAxisSpacing: 2),
           itemCount: posts.length,
-          itemBuilder: (context, index) => _buildGridCell(posts[index]),
+          itemBuilder: (context, index) => _buildGridCell(
+            posts[index],
+            pagerPosts: posts,
+            pagerIndex: index,
+          ),
         );
       },
     );
@@ -1448,7 +1471,11 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
           padding: const EdgeInsets.all(2),
           gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 3, mainAxisSpacing: 2, crossAxisSpacing: 2),
           itemCount: posts.length,
-          itemBuilder: (context, index) => _buildGridCell(posts[index]),
+          itemBuilder: (context, index) => _buildGridCell(
+            posts[index],
+            pagerPosts: posts,
+            pagerIndex: index,
+          ),
         );
       },
     );
