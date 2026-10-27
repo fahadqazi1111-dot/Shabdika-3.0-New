@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../services/chat_service.dart';
+import '../utils/app_theme.dart';
 import '../utils/constants.dart';
 
 /// ─────────────────────────────────────────────────────────────────────────
@@ -43,13 +44,14 @@ class _VoiceMessageBubbleState extends State<VoiceMessageBubble> {
   static void _bindListeners() {
     if (_bound) return;
     _bound = true;
-    _player.onPositionStream.listen((d) {
+    // audioplayers 5.2.1 API: onPositionChanged (fires ~every 200ms while playing)
+    _player.onPositionChanged.listen((d) {
       if (_playing) {
         _pos = d;
         _tick.value++;
       }
     });
-    _player.onPlayerCompleteStream.listen((_) {
+    _player.onPlayerComplete.listen((_) {
       _playing = false;
       _pos = Duration.zero;
       _tick.value++;
