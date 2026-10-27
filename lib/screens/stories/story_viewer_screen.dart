@@ -11,6 +11,7 @@ import '../../utils/app_theme.dart';
 import '../../widgets/relative_time_text.dart';
 import '../../widgets/user_avatar.dart';
 import '../post_detail_screen.dart';
+import '../home_screen.dart';
 import 'story_backgrounds.dart';
 
 /// ─────────────────────────────────────────────────────────────────────────
@@ -545,51 +546,70 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
   // ── Header row ──────────────────────────────────────────────────────────
 
   Widget _buildHeader(StoryModel story) {
+    // Shabdika 2.0 — tap avatar/name → open that writer's profile
+    // (Instagram behaviour). Own profile has no nav target.
+    final VoidCallback? openProfile = _isOwnGroup
+        ? null
+        : () {
+            final uid = _currentGroup.authorUid;
+            if (uid == null || uid.isEmpty) return;
+            Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => ProfileScreen(uid: uid)),
+            );
+          };
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14),
       child: Row(
         children: [
-          UserAvatar(
-            name: _currentGroup.authorName ?? 'Writer',
-            imageUrl: _currentGroup.authorImage,
-            radius: 17,
+          GestureDetector(
+            onTap: openProfile,
+            child: UserAvatar(
+              name: _currentGroup.authorName ?? 'Writer',
+              imageUrl: _currentGroup.authorImage,
+              radius: 17,
+            ),
           ),
           const SizedBox(width: 10),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  _currentGroup.authorName?.isNotEmpty == true
-                      ? _currentGroup.authorName!
-                      : 'Writer',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.dmSans(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.white,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: openProfile,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _currentGroup.authorName?.isNotEmpty == true
+                        ? _currentGroup.authorName!
+                        : 'Writer',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.dmSans(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                    ),
                   ),
-                ),
-                Row(
-                  children: [
-                    RelativeTimeText(
-                      dateTime: story.createdAt,
-                      style: GoogleFonts.dmSans(
-                          fontSize: 11, color: Colors.white60),
-                    ),
-                    const SizedBox(width: 8),
-                    Icon(Icons.schedule_rounded,
-                        size: 11, color: Colors.white60),
-                    const SizedBox(width: 3),
-                    Text(
-                      _formatRemaining(story.remaining),
-                      style: GoogleFonts.dmSans(
-                          fontSize: 10.5, color: Colors.white60),
-                    ),
-                  ],
-                ),
-              ],
+                  Row(
+                    children: [
+                      RelativeTimeText(
+                        dateTime: story.createdAt,
+                        style: GoogleFonts.dmSans(
+                            fontSize: 11, color: Colors.white60),
+                      ),
+                      const SizedBox(width: 8),
+                      Icon(Icons.schedule_rounded,
+                          size: 11, color: Colors.white60),
+                      const SizedBox(width: 3),
+                      Text(
+                        _formatRemaining(story.remaining),
+                        style: GoogleFonts.dmSans(
+                            fontSize: 10.5, color: Colors.white60),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
           if (_isOwnGroup) ...[

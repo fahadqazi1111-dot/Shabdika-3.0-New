@@ -2,27 +2,31 @@ import 'package:audioplayers/audioplayers.dart' as ap;
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
-import '../services/chat_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/constants.dart';
 
 /// ─────────────────────────────────────────────────────────────────────────
-/// SHABDIKA 2.0 — voice-note bubble for 1:1 DM chats.
-/// One SHARED AudioPlayer for the whole app: starting a note pauses the
-/// previous one. Playback state lives in statics; bubbles rebuild from a
-/// single ValueNotifier tick. Playback always uses the remote URL so both
-/// the sender and the receiver hear the same thing.
+/// SHABDIKA 2.0 — voice-note bubble, shared by 1:1 DM chats AND public
+/// chat rooms. Takes raw fields (not a message model) so both screens can
+/// reuse it. One SHARED AudioPlayer for the whole app: starting a note
+/// pauses the previous one. Playback state lives in statics; bubbles
+/// rebuild from a single ValueNotifier tick. Playback always uses the
+/// remote URL so both the sender and the receiver hear the same thing.
 /// ─────────────────────────────────────────────────────────────────────────
 
 class VoiceMessageBubble extends StatefulWidget {
-  final DmMessage msg;
+  final String id; // stable per-message id (drives shared-player state)
+  final String? mediaUrl;
+  final int durationSeconds;
   final bool mine;
   final DateTime createdAt;
-  final bool read; // read receipt for my own voice notes
+  final bool read; // read receipt for my own voice notes (DMs only)
 
   const VoiceMessageBubble({
     super.key,
-    required this.msg,
+    required this.id,
+    required this.mediaUrl,
+    required this.durationSeconds,
     required this.mine,
     required this.createdAt,
     this.read = false,
@@ -58,7 +62,7 @@ class _VoiceMessageBubbleState extends State<VoiceMessageBubble> {
     });
   }
 
-  bool get _isThis => _activeId == widget.msg.id;
+  bool get _isThis => _activeId == widget.id;
 
   String _fmt(int totalSeconds) {
     final m = (totalSeconds ~/ 60).toString();
@@ -75,7 +79,7 @@ class _VoiceMessageBubbleState extends State<VoiceMessageBubble> {
   }
 
   Future<void> _toggle() async {
-    final url = widget.msg.mediaUrl;
+    final url = widget.mediaUrl;
     if (url == null || url.isEmpty) return;
     _bindListeners();
     try {
@@ -89,7 +93,7 @@ class _VoiceMessageBubbleState extends State<VoiceMessageBubble> {
       } else {
         await _player.stop();
         await _player.play(ap.UrlSource(url));
-        _activeId = widget.msg.id;
+        _activeId = widget.id;
         _playing = true;
         _pos = Duration.zero;
       }
@@ -107,9 +111,8 @@ class _VoiceMessageBubbleState extends State<VoiceMessageBubble> {
     final alignRight = widget.mine;
     final bubbleColor =
         widget.mine ? AppConstants.inkColor : col.card;
-    final fg = widget.mine ? Colors.white : col.text;
 
-    final total = widget.msg.mediaDurationSeconds ?? 0;
+    final total = widget.durationSeconds;
     final double progress = _isThis && total > 0
         ? (_pos.inMilliseconds / (total * 1000)).clamp(0.0, 1.0)
         : 0.0;

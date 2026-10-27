@@ -183,6 +183,18 @@ class ChatService {
     return id.toString();
   }
 
+  /// Shabdika 2.0 — voice note in a public chat room (same guards as
+  /// send_room_message on the server: member + not banned + active room).
+  Future<String> sendRoomVoice(
+      String roomId, String mediaUrl, int durationSeconds) async {
+    final id = await _rpc('send_room_voice', {
+      'p_room_id': roomId,
+      'p_media_url': mediaUrl,
+      'p_duration_seconds': durationSeconds,
+    });
+    return id.toString();
+  }
+
   Future<void> deleteRoomMessage(String messageId) =>
       _rpc('delete_room_message', {'p_message_id': messageId});
 
@@ -636,6 +648,9 @@ class ChatRoomMessage {
   final String? senderName;
   final String? senderUsername;
   final String? senderPhoto;
+  final String messageType; // 'text' | 'voice'
+  final String? mediaUrl;
+  final int? mediaDurationSeconds;
 
   const ChatRoomMessage({
     required this.id,
@@ -647,10 +662,16 @@ class ChatRoomMessage {
     this.senderName,
     this.senderUsername,
     this.senderPhoto,
+    this.messageType = 'text',
+    this.mediaUrl,
+    this.mediaDurationSeconds,
   });
+
+  bool get isVoice => messageType == 'voice' && (mediaUrl ?? '').isNotEmpty;
 
   factory ChatRoomMessage.fromMap(Map<String, dynamic> map,
       [Map<String, String?>? profile]) {
+    final mediaUrl = map['media_url']?.toString();
     return ChatRoomMessage(
       id: map['id'].toString(),
       roomId: map['room_id']?.toString() ?? '',
@@ -664,6 +685,11 @@ class ChatRoomMessage {
       senderUsername: map['sender_username']?.toString() ??
           profile?['username'],
       senderPhoto: map['sender_photo']?.toString() ?? profile?['photo_url'],
+      messageType: map['message_type']?.toString() ?? 'text',
+      mediaUrl: (mediaUrl == null || mediaUrl.isEmpty) ? null : mediaUrl,
+      mediaDurationSeconds: map['media_duration_seconds'] == null
+          ? null
+          : int.tryParse(map['media_duration_seconds'].toString()),
     );
   }
 }

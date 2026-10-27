@@ -1,19 +1,27 @@
 // ignore_for_file: deprecated_member_use
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart'; // Shabdika 2.0: mic permission
+import 'package:record/record.dart'; // Shabdika 2.0: room voice messages
 import '../../services/chat_service.dart';
+import '../../services/supabase_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/constants.dart';
 import '../../widgets/chat_bubble.dart';
 import '../../widgets/report_sheet.dart';
 import '../../widgets/user_avatar.dart';
+import '../../widgets/voice_message_bubble.dart';
 
 /// ─────────────────────────────────────────────────────────────────────────
 /// SHABDIKA 2.0 — Room chat (Phase 2).
 ///   • History via cursor pagination + realtime INSERT feed
+///   • Voice notes (Shabdika 2.0): hold the room to a 120 s cap, sent via
+///     send_room_voice RPC, played through the shared VoiceMessageBubble
 ///   • Owner: appoint/remove admins, delete room, ban anyone
 ///   • Admins: ban members
 ///   • Long-press: delete own message / moderate (owner+admin)
@@ -45,6 +53,13 @@ class _RoomChatScreenState extends State<RoomChatScreen> {
   bool _sending = false;
   StreamSubscription<ChatRoomMessage>? _sub;
 
+  // ── Shabdika 2.0 — room voice messages ────────────────────────────
+  AudioRecorder? _recorder;
+  bool _recording = false;
+  int _recSeconds = 0;
+  Timer? _recTimer;
+  bool _sendingVoice = false;
+
   bool get _canModerate => _myRole == 'owner' || _myRole == 'admin';
   bool get _canChat => _myRole != null && !_banned;
 
@@ -62,6 +77,13 @@ class _RoomChatScreenState extends State<RoomChatScreen> {
     _scroll.dispose();
     _input.dispose();
     _inputFocus.dispose();
+    // Shabdika 2.0: voice recording cleanup (fire-and-forget, sync dispose).
+    _recTimer?.cancel();
+    final rec = _recorder;
+    _recorder = null;
+    if (rec != null) {
+      rec.cancel().whenComplete(() => rec.dispose());
+    }
     super.dispose();
   }
 
@@ -149,6 +171,158 @@ class _RoomChatScreenState extends State<RoomChatScreen> {
         _scroll.jumpTo(target);
       }
     });
+  }
+
+  String get _recLabel {
+    final m = (_recSeconds ~/ 60).toString();
+    final s = (_recSeconds % 60).toString().padLeft(2, '0');
+    return 'Recording $m:$s — send button se bhejein';
+  }
+
+  // ── Shabdika 2.0: room voice messages ──────────────────────────────────
+  Future<void> _startRecording() async {
+    if (_recording || _sendingVoice || !_canChat) return;
+    try {
+      final mic = await Permission.microphone.request();
+      if (!mic.isGranted) {
+        _toast('Voice message ke liye microphone permission chahiye',
+            error: true);
+        return;
+      }
+    } catch (e) {
+      debugPrint('mic permission: $e');
+    }
+    try {
+      final rec = AudioRecorder();
+      if (!await rec.hasPermission()) {
+        if (mounted) _toast('Microphone permission chahiye', error: true);
+        return;
+      }
+      final dir = await getTemporaryDirectory();
+      final path =
+          '${dir.path}/room_voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
+      await rec.start(
+        const RecordConfig(
+          encoder: AudioEncoder.aacLc, // m4a — small and plays everywhere
+          bitRate: 64000,
+          sampleRate: 44100,
+          numChannels: 1,
+        ),
+        path: path,
+      );
+      _recorder = rec;
+      if (mounted) {
+        setState(() {
+          _recording = true;
+          _recSeconds = 0;
+        });
+      }
+      _recTimer?.cancel();
+      _recTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted) return;
+        if (_recSeconds >= 120) {
+          _sendVoice(); // hard cap 120 s — auto-send
+        } else {
+          setState(() => _recSeconds += 1);
+        }
+      });
+    } catch (e) {
+      debugPrint('startRecording: $e');
+      if (mounted) _toast('Recording start nahi ho payi', error: true);
+    }
+  }
+
+  Future<void> _cancelRecording() async {
+    _recTimer?.cancel();
+    _recTimer = null;
+    final rec = _recorder;
+    _recorder = null;
+    if (mounted) setState(() => _recording = false);
+    try {
+      await rec?.cancel(); // stop + discard the temp file
+      await rec?.dispose();
+    } catch (e) {
+      debugPrint('cancelRecording: $e');
+    }
+  }
+
+  Future<void> _sendVoice() async {
+    if (!_recording || _sendingVoice) return;
+    _recTimer?.cancel();
+    _recTimer = null;
+    final rec = _recorder;
+    _recorder = null;
+    final int secs = _recSeconds;
+    if (mounted) {
+      setState(() {
+        _recording = false;
+        _sendingVoice = true;
+      });
+    }
+    String? path;
+    try {
+      path = await rec?.stop();
+      try {
+        await rec?.dispose();
+      } catch (_) {}
+      if (path == null || secs < 1) {
+        if (mounted) _toast('Recording bahut chhoti thi', error: true);
+        return;
+      }
+      final uid = _chat.currentUid;
+      if (uid == null) return;
+      final url = await SupabaseService.instance.uploadMedia(
+        file: File(path),
+        path: 'voice_notes/$uid',
+        bucket: 'post_media',
+      );
+      final id = await _chat.sendRoomVoice(_room.id, url, secs);
+      if (!mounted) return;
+      if (!_ids.contains(id)) {
+        setState(() {
+          _messages.add(ChatRoomMessage(
+            id: id,
+            roomId: _room.id,
+            senderUid: uid,
+            content: '🎙️ Voice message',
+            createdAt: DateTime.now().toUtc(),
+            isDeleted: false,
+            senderName: 'You',
+            messageType: 'voice',
+            mediaUrl: url,
+            mediaDurationSeconds: secs,
+          ));
+          _ids.add(id);
+        });
+        _scrollToBottom();
+      }
+    } on ChatException catch (e) {
+      if (mounted) {
+        _toast(e.message, error: true);
+        if (e.message.toLowerCase().contains('banned')) {
+          setState(() => _banned = true);
+        }
+      }
+    } catch (e) {
+      debugPrint('sendVoice: $e');
+      if (mounted) _toast('Voice message nahi bheja ja saka', error: true);
+    } finally {
+      try {
+        if (path != null) File(path).deleteSync();
+      } catch (_) {}
+      if (mounted) setState(() => _sendingVoice = false);
+    }
+  }
+
+  void _toast(String msg, {bool error = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg, style: GoogleFonts.dmSans()),
+        backgroundColor:
+            error ? Colors.redAccent : AppConstants.inkColor,
+      ),
+    );
   }
 
   Future<void> _send() async {
@@ -459,7 +633,7 @@ class _RoomChatScreenState extends State<RoomChatScreen> {
                       Text(
                           _banned
                               ? 'You are banned'
-                              : '${_room.memberCount} members · text only',
+                              : '${_room.memberCount} members · words & voice',
                           style: GoogleFonts.dmSans(
                               fontSize: 11.5, color: col.subtext)),
                     ],
@@ -576,7 +750,7 @@ class _RoomChatScreenState extends State<RoomChatScreen> {
               const SizedBox(height: 6),
               Text(
                 _canChat
-                    ? 'Words only — no images, no voice. Just shabd.'
+                    ? 'Words & voice notes — bas shabd.'
                     : 'Join the room to start writing here.',
                 textAlign: TextAlign.center,
                 style: GoogleFonts.dmSans(
@@ -633,6 +807,27 @@ class _RoomChatScreenState extends State<RoomChatScreen> {
         final canDeleteThis =
             mine || (_canModerate && !mine);
 
+        // Shabdika 2.0 — voice notes render as a playable bubble.
+        if (msg.isVoice && !msg.isDeleted) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (header != null) header,
+              GestureDetector(
+                onLongPress:
+                    canDeleteThis ? () => _deleteMessage(msg) : null,
+                child: VoiceMessageBubble(
+                  id: msg.id,
+                  mediaUrl: msg.mediaUrl,
+                  durationSeconds: msg.mediaDurationSeconds ?? 0,
+                  mine: mine,
+                  createdAt: msg.createdAt,
+                ),
+              ),
+            ],
+          );
+        }
+
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -654,6 +849,66 @@ class _RoomChatScreenState extends State<RoomChatScreen> {
   }
 
   Widget _buildComposer(AppColors col) {
+    // Shabdika 2.0 — voice recording bar takes over while recording.
+    if (_canChat && (_recording || _sendingVoice)) {
+      return Container(
+        padding: EdgeInsets.fromLTRB(12, 10, 12,
+            10 + MediaQuery.of(context).padding.bottom),
+        decoration: BoxDecoration(
+          color: col.surface,
+          border: Border(top: BorderSide(color: col.border)),
+        ),
+        child: Row(
+          children: [
+            GestureDetector(
+              onTap: _sendingVoice ? null : _cancelRecording,
+              child: Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  color: col.inputFill,
+                  shape: BoxShape.circle,
+                ),
+                child: _sendingVoice
+                    ? const Padding(
+                        padding: EdgeInsets.all(11),
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: AppConstants.goldColor))
+                    : Icon(Icons.close_rounded, color: col.text, size: 20),
+              ),
+            ),
+            const SizedBox(width: 10),
+            if (_recording)
+              const Icon(Icons.fiber_manual_record,
+                  color: Colors.redAccent, size: 15),
+            if (_recording) const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                _sendingVoice ? 'Sending voice message…' : _recLabel,
+                style: GoogleFonts.dmSans(fontSize: 13.5, color: col.text),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(width: 8),
+            GestureDetector(
+              onTap: _sendingVoice ? null : _sendVoice,
+              child: Container(
+                width: 42,
+                height: 42,
+                decoration: const BoxDecoration(
+                  color: AppConstants.inkColor,
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(Icons.send_rounded,
+                    color: Colors.white, size: 19),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     if (!_canChat) {
       return Container(
         width: double.infinity,
@@ -734,6 +989,21 @@ class _RoomChatScreenState extends State<RoomChatScreen> {
                 ),
               ),
               onSubmitted: (_) => _send(),
+            ),
+          ),
+          const SizedBox(width: 8),
+          // Shabdika 2.0 — room voice message mic button
+          GestureDetector(
+            onTap: _canChat ? _startRecording : null,
+            child: Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                color: col.inputFill,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(Icons.mic_none_rounded,
+                  color: AppConstants.inkColor, size: 21),
             ),
           ),
           const SizedBox(width: 8),

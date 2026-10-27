@@ -32,6 +32,7 @@ class _ChatRoomsScreenState extends State<ChatRoomsScreen>
 
   List<ChatRoom> _discover = [];
   List<ChatRoom> _myRooms = [];
+  final Set<String> _joinedIds = {}; // rooms I'm already a member of
   bool _loading = true;
   bool _loadingMine = false;
   String _query = '';
@@ -46,6 +47,7 @@ class _ChatRoomsScreenState extends State<ChatRoomsScreen>
       if (_tabs.index == 1 && _myRooms.isEmpty) _loadMyRooms();
     });
     _load();
+    _loadMyRooms(); // warm the joined set so Discover shows correct badges
     _loadDmBadge();
   }
 
@@ -68,10 +70,15 @@ class _ChatRoomsScreenState extends State<ChatRoomsScreen>
   Future<void> _loadMyRooms() async {
     setState(() => _loadingMine = true);
     final rooms = await _chat.getMyRooms();
-    if (mounted) setState(() {
-      _myRooms = rooms;
-      _loadingMine = false;
-    });
+    if (mounted) {
+      setState(() {
+        _myRooms = rooms;
+        _joinedIds
+          ..clear()
+          ..addAll(rooms.map((r) => r.id));
+        _loadingMine = false;
+      });
+    }
   }
 
   Future<void> _loadDmBadge() async {
@@ -87,28 +94,17 @@ class _ChatRoomsScreenState extends State<ChatRoomsScreen>
     });
   }
 
-  void _openRoom(ChatRoom room, {bool autoJoin = false}) async {
-    if (autoJoin) {
-      try {
-        await _chat.joinRoom(room.id);
-      } on ChatException catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-                content: Text(e.message, style: GoogleFonts.dmSans()),
-                backgroundColor: Colors.redAccent),
-          );
-          return;
-        }
-      }
-    }
-    final opened = await Navigator.push<bool>(
+  /// Shabdika 2.0 — opening a room NEVER auto-joins it. Joining happens
+  /// only when the user explicitly presses "Join room to chat" inside the
+  /// room screen; already-joined rooms open straight into the composer.
+  void _openRoom(ChatRoom room) async {
+    await Navigator.push<bool>(
       context,
       MaterialPageRoute(builder: (_) => RoomChatScreen(room: room)),
     );
-    if (opened == true && mounted) {
+    if (mounted) {
       _load();
-      _loadMyRooms();
+      _loadMyRooms(); // refresh joined badges after join/leave
     }
   }
 
@@ -341,7 +337,9 @@ class _ChatRoomsScreenState extends State<ChatRoomsScreen>
   }
 
   Widget _roomCard(AppColors col, ChatRoom room, {bool mine = false}) {
-    final isMember = mine;
+    // Shabdika 2.0 — Discover cards show the joined state too, so the
+    // "Join" button never appears for a room the user already joined.
+    final isMember = mine || _joinedIds.contains(room.id);
     return Container(
       decoration: BoxDecoration(
         color: col.card,
@@ -352,7 +350,7 @@ class _ChatRoomsScreenState extends State<ChatRoomsScreen>
         color: Colors.transparent,
         child: InkWell(
           borderRadius: BorderRadius.circular(16),
-          onTap: () => _openRoom(room, autoJoin: !isMember),
+          onTap: () => _openRoom(room),
           child: Padding(
             padding: const EdgeInsets.all(14),
             child: Row(
@@ -410,10 +408,10 @@ class _ChatRoomsScreenState extends State<ChatRoomsScreen>
                               style: GoogleFonts.dmSans(
                                   fontSize: 11.5, color: col.subtext)),
                           const SizedBox(width: 10),
-                          Icon(Icons.text_fields_rounded,
+                          Icon(Icons.mic_none_rounded,
                               size: 13, color: col.subtext),
                           const SizedBox(width: 3),
-                          Text('Text only',
+                          Text('Words & voice',
                               style: GoogleFonts.dmSans(
                                   fontSize: 11.5, color: col.subtext)),
                         ],
@@ -431,14 +429,25 @@ class _ChatRoomsScreenState extends State<ChatRoomsScreen>
                         : AppConstants.inkColor,
                     borderRadius: BorderRadius.circular(10),
                   ),
-                  child: Text(
-                    isMember ? 'Open' : 'Join',
-                    style: GoogleFonts.dmSans(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.bold,
-                        color: isMember
-                            ? AppConstants.goldColor
-                            : Colors.white),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (isMember) ...[
+                        const Icon(Icons.check_rounded,
+                            size: 13,
+                            color: AppConstants.goldColor),
+                        const SizedBox(width: 4),
+                      ],
+                      Text(
+                        isMember ? 'Joined' : 'Join',
+                        style: GoogleFonts.dmSans(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.bold,
+                            color: isMember
+                                ? AppConstants.goldColor
+                                : Colors.white),
+                      ),
+                    ],
                   ),
                 ),
               ],

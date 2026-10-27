@@ -23,10 +23,17 @@ class _UserSearchScreenState extends State<UserSearchScreen> {
   String _query = '';
   Timer? _debounce;
 
+  // Shabdika 2.0 — ONE shared directory stream; filtering happens locally
+  // per keystroke. No network on search → zero search lag.
+  Stream<List<UserModel>>? _directory;
+
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _focusNode.requestFocus());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _directory ??= SupabaseService.instance.getUsersDirectoryStream();
+      _focusNode.requestFocus();
+    });
   }
 
   @override
@@ -80,17 +87,32 @@ class _UserSearchScreenState extends State<UserSearchScreen> {
       body: _query.isEmpty
           ? _buildEmptyState()
           : StreamBuilder<List<UserModel>>(
-              stream: SupabaseService.instance.getUsersStream(searchQuery: _query),
+              stream:
+                  _directory ?? SupabaseService.instance.getUsersDirectoryStream(),
               builder: (context, snap) {
-                if (snap.connectionState == ConnectionState.waiting) {
-                  return const Center(child: CircularProgressIndicator(color: AppConstants.goldColor));
+                if (snap.connectionState == ConnectionState.waiting &&
+                    !snap.hasData) {
+                  return const Center(
+                      child: CircularProgressIndicator(
+                          color: AppConstants.goldColor));
                 }
-                final users = snap.data ?? [];
+                // Instant local filter (name or @username contains).
+                final q = _query.toLowerCase().replaceFirst(RegExp('^@'), '');
+                final users = (snap.data ?? [])
+                    .where((u) =>
+                        !SupabaseService.instance.isEitherBlocked(u.uid) &&
+                        (u.name.toLowerCase().contains(q) ||
+                            u.username
+                                .toLowerCase()
+                                .replaceFirst(RegExp('^@'), '')
+                                .contains(q)))
+                    .toList();
                 if (users.isEmpty) return _buildNoResults();
                 return ListView.separated(
                   padding: const EdgeInsets.symmetric(vertical: 8),
                   itemCount: users.length,
-                  separatorBuilder: (_, __) => const Divider(height: 1, indent: 72),
+                  separatorBuilder: (_, __) =>
+                      const Divider(height: 1, indent: 72),
                   itemBuilder: (context, index) => _buildUserTile(users[index]),
                 );
               },

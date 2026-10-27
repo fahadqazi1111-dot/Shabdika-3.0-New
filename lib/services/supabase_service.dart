@@ -889,6 +889,9 @@ class SupabaseService {
           _cache['posts|$cat|'] = _applyFeedFilter(published, category: cat);
         }
         _cache['posts||'] = _applyFeedFilter(published);
+        // Shabdika 2.0: pre-warm the Voice tab (type-based key) so it paints
+        // instantly on first open instead of waiting for its own fetch.
+        _cache['posts||audio'] = _applyFeedFilter(published, type: 'audio');
 
         return _applyFeedFilter(published, category: category, type: type);
       },
@@ -1589,6 +1592,27 @@ class SupabaseService {
     );
   }
 
+  /// Full directory of active users. ONE shared poll (cacheKey without the
+  /// query) — the search screen filters this list locally per keystroke,
+  /// so results are instant with zero per-keystroke network traffic.
+  Stream<List<UserModel>> getUsersDirectoryStream() {
+    return _pollStream<List<UserModel>>(
+      cacheKey: 'users|directory',
+      defaultValue: [],
+      interval: const Duration(seconds: 120),
+      fetch: () async {
+        final data = await _sb
+            .from('users')
+            .select()
+            .neq('status', 'permanently_deleted');
+        return data.map((m) => UserModel.fromSupabase(m)).toList();
+      },
+    );
+  }
+
+  /// Admin-filtered user stream (Verified / Pending / Blocked dashboards).
+  /// Kept separate from the search directory — admins need server-fresh
+  /// moderation fields and their own cache keys.
   Stream<List<UserModel>> getUsersStream({required String searchQuery, String filter = 'All'}) {
     return _pollStream<List<UserModel>>(
       cacheKey: 'users|$searchQuery|$filter',
@@ -1604,9 +1628,7 @@ class SupabaseService {
             u.name.toLowerCase().contains(q) ||
             u.username.toLowerCase().contains(q)).toList();
         }
-        
-        // UI logic for header would go here, provided via build context in Widget
-        
+
         switch (filter) {
           case 'Verified': return users.where((u) => u.isVerified).toList();
           case 'Pending': return users.where((u) => u.verificationStatus == 'pending').toList();
@@ -1615,6 +1637,42 @@ class SupabaseService {
         }
       },
     );
+  }
+
+  /// Shabdika 2.0 — prefetch a user's followers + following lists into the
+  /// poll cache. Called when a profile opens, so tapping the Followers /
+  /// Following stat paints the list INSTANTLY (cached value emitted
+  /// synchronously) instead of waiting for a cold two-query fetch.
+  Future<void> warmFollowLists(String uid) async {
+    try {
+      final maps = await _sb.from('follows').select().eq('following_uid', uid);
+      final uids = maps.map((m) => m['follower_uid'] as String).toList();
+      List<UserModel> followers = [];
+      if (uids.isNotEmpty) {
+        final data = await _sb.from('users').select().inFilter('uid', uids);
+        followers = data.map((m) => UserModel.fromSupabase(m))
+            .where((u) => !isEitherBlocked(u.uid))
+            .toList();
+      }
+      _cache['flwers|$uid'] = followers;
+      _hydratedKeys.add('flwers|$uid');
+      _notifyPollStreams('flwers|$uid', followers);
+    } catch (_) {}
+
+    try {
+      final maps = await _sb.from('follows').select().eq('follower_uid', uid);
+      final uids = maps.map((m) => m['following_uid'] as String).toList();
+      List<UserModel> following = [];
+      if (uids.isNotEmpty) {
+        final data = await _sb.from('users').select().inFilter('uid', uids);
+        following = data.map((m) => UserModel.fromSupabase(m))
+            .where((u) => !isEitherBlocked(u.uid))
+            .toList();
+      }
+      _cache['flwing_list|$uid'] = following;
+      _hydratedKeys.add('flwing_list|$uid');
+      _notifyPollStreams('flwing_list|$uid', following);
+    } catch (_) {}
   }
 
 

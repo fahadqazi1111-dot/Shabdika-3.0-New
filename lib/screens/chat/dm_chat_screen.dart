@@ -750,7 +750,9 @@ class _DmChatScreenState extends State<DmChatScreen> {
         // Shabdika 2.0 — voice notes render as a playable bubble.
         if (msg.isVoice && !msg.isDeleted) {
           return VoiceMessageBubble(
-            msg: msg,
+            id: msg.id,
+            mediaUrl: msg.mediaUrl,
+            durationSeconds: msg.mediaDurationSeconds ?? 0,
             mine: mine,
             createdAt: msg.createdAt,
             read: mine && msg.isRead,

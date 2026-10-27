@@ -201,6 +201,9 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
       }
     });
     _loadTargetStory();
+    // Shabdika 2.0 — prefetch followers/following lists so tapping those
+    // stats opens the list INSTANTLY (no cold two-query wait).
+    SupabaseService.instance.warmFollowLists(_targetUid!);
   }
 
   /// Loads (or refreshes) the target user's active story group for the
@@ -1154,16 +1157,17 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
   }
 
   Widget _buildProfileInfo(UserModel user) {
+    final col = AppColors.of(context);
     final storyGroup = _targetStoryGroup;
     final hasStory = storyGroup != null && storyGroup.stories.isNotEmpty;
     final storyUnviewed = storyGroup?.hasUnviewed ?? false;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               Stack(
                 clipBehavior: Clip.none,
@@ -1205,138 +1209,73 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                     ),
                 ],
               ),
-              const SizedBox(width: 24),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceAround,
-                      children: [
-                        _buildStat("Posts", (user.publicPostsCount + _localPostCountOffset).clamp(0, 999999), onTap: () {}),
-                        _buildStat("Followers", user.followersCount, onTap: () {
-                          Navigator.push(context, MaterialPageRoute(builder: (_) => UserListScreen(title: "Followers", userStream: SupabaseService.instance.getFollowersStream(user.uid), listType: 'followers', isOwner: _isOwner)));
-                        }),
-                        _buildStat("Following", user.followingCount, onTap: () {
-                          Navigator.push(context, MaterialPageRoute(builder: (_) => UserListScreen(title: "Following", userStream: SupabaseService.instance.getFollowingStream(user.uid), listType: 'following', isOwner: _isOwner)));
-                        }),
-                      ],
-                    ),
-                    if (_isOwner) ...[
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Center(
-                              child: GestureDetector(
-                                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => InsightsScreen(uid: _targetUid!))),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                                  decoration: BoxDecoration(
-                                    gradient: const LinearGradient(
-                                      colors: [Color(0xFF4A145C), Color(0xFF9B30D0)],
-                                      begin: Alignment.centerLeft,
-                                      end: Alignment.centerRight,
-                                    ),
-                                    borderRadius: BorderRadius.circular(20),
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: const Color(0xFF4A145C).withOpacity(0.3),
-                                        blurRadius: 8,
-                                        offset: const Offset(0, 3),
-                                      ),
-                                    ],
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      const Icon(Icons.auto_graph_rounded, size: 13, color: Colors.white),
-                                      const SizedBox(width: 5),
-                                      Text(
-                                        'Insights',
-                                        style: GoogleFonts.dmSans(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.bold,
-                                          color: Colors.white,
-                                          letterSpacing: 0.3,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 4),
-                                      const Icon(Icons.arrow_forward_ios_rounded, size: 9, color: Colors.white),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Center(
-                              child: GestureDetector(
-                                onTap: _openRewards,
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                                  decoration: BoxDecoration(
-                                    gradient: const LinearGradient(
-                                      colors: [Color(0xFF8A6D1B), Color(0xFFD4AF37)],
-                                      begin: Alignment.centerLeft,
-                                      end: Alignment.centerRight,
-                                    ),
-                                    borderRadius: BorderRadius.circular(20),
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: const Color(0xFFD4AF37).withOpacity(0.3),
-                                        blurRadius: 8,
-                                        offset: const Offset(0, 3),
-                                      ),
-                                    ],
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      const Icon(Icons.stars_rounded, size: 13, color: Colors.white),
-                                      const SizedBox(width: 5),
-                                      Text(
-                                        'Rewards',
-                                        style: GoogleFonts.dmSans(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.bold,
-                                          color: Colors.white,
-                                          letterSpacing: 0.3,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 4),
-                                      const Icon(Icons.arrow_forward_ios_rounded, size: 9, color: Colors.white),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ],
-                ),
-              ),
+              const SizedBox(width: 18),
+              // Premium stat strip (Shabdika 2.0): soft card with dividers,
+              // tappable cells, Playfair numbers.
+              Expanded(child: _buildStatsCard(user)),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
           Row(
             children: [
-              Text(user.name, style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 15, color: AppColors.of(context).text)),
-              if (user.isVerified || user.badges.contains('admin')) const Padding(padding: EdgeInsets.only(left: 4), child: BadgeIcon(badgeId: 'verified', size: 16)),
-              ...user.badges.where((b) => b != 'verified').map((b) => Padding(padding: const EdgeInsets.only(left: 4), child: BadgeIcon(badgeId: b, size: 16))),
+              Flexible(
+                child: Text(user.name,
+                    style: GoogleFonts.playfairDisplay(
+                        fontWeight: FontWeight.bold, fontSize: 20, color: col.text),
+                    overflow: TextOverflow.ellipsis),
+              ),
+              if (user.isVerified || user.badges.contains('admin'))
+                const Padding(
+                    padding: EdgeInsets.only(left: 5),
+                    child: BadgeIcon(badgeId: 'verified', size: 17)),
+              ...user.badges
+                  .where((b) => b != 'verified')
+                  .map((b) => Padding(
+                      padding: const EdgeInsets.only(left: 5),
+                      child: BadgeIcon(badgeId: b, size: 17))),
             ],
           ),
-          const SizedBox(height: 2),
+          const SizedBox(height: 3),
           Text(user.formattedUsername, style: GoogleFonts.dmSans(fontSize: 13, color: AppConstants.goldColor, fontWeight: FontWeight.w600)),
           if (user.bio != null && user.bio!.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(user.bio!, style: GoogleFonts.dmSans(fontSize: 13, color: AppColors.of(context).text, height: 1.4), maxLines: 3, overflow: TextOverflow.ellipsis),
+            const SizedBox(height: 8),
+            Text(user.bio!, style: GoogleFonts.dmSans(fontSize: 13.5, color: col.text, height: 1.5), maxLines: 4, overflow: TextOverflow.ellipsis),
           ],
-          const SizedBox(height: 12),
-          if (!_isOwner)
+          const SizedBox(height: 14),
+          if (_isOwner)
+            Row(
+              children: [
+                Expanded(
+                  child: _buildOwnerAction(
+                    icon: Icons.auto_graph_rounded,
+                    label: 'Insights',
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFF4A145C), Color(0xFF9B30D0)],
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
+                    ),
+                    shadow: const Color(0xFF4A145C),
+                    onTap: () => Navigator.push(context,
+                        MaterialPageRoute(builder: (_) => InsightsScreen(uid: _targetUid!))),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _buildOwnerAction(
+                    icon: Icons.stars_rounded,
+                    label: 'Rewards',
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFF8A6D1B), Color(0xFFD4AF37)],
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
+                    ),
+                    shadow: const Color(0xFFD4AF37),
+                    onTap: _openRewards,
+                  ),
+                ),
+              ],
+            )
+          else
             _isBlockedByMe
                 ? _buildUnblockRow(user.uid, user.name)
                 : _isBlockedByThem
@@ -1358,20 +1297,144 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     );
   }
 
-  void _openRewards() {
-    Navigator.push(context, MaterialPageRoute(builder: (_) => const RewardsDashboardScreen()));
-  }
-
-  Widget _buildStat(String label, int value, {required VoidCallback onTap}) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Column(
+  // ── Premium stat strip (Shabdika 2.0) — soft card, dividers, ripple ────
+  Widget _buildStatsCard(UserModel user) {
+    final col = AppColors.of(context);
+    return Container(
+      decoration: BoxDecoration(
+        color: col.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: col.border.withValues(alpha: 0.7)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.05),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Row(
         children: [
-          Text(FormatUtil.formatCount(value), style: GoogleFonts.dmSans(fontSize: 18, fontWeight: FontWeight.bold, color: AppColors.of(context).text)),
-          Text(label, style: GoogleFonts.dmSans(fontSize: 12, color: AppColors.of(context).muted)),
+          _buildStatCell(
+            col,
+            "Posts",
+            (user.publicPostsCount + _localPostCountOffset).clamp(0, 999999),
+            null,
+          ),
+          _statDivider(col),
+          _buildStatCell(col, "Followers", user.followersCount, () {
+            Navigator.push(
+                context,
+                MaterialPageRoute(
+                    builder: (_) => UserListScreen(
+                        title: "Followers",
+                        userStream: SupabaseService.instance
+                            .getFollowersStream(user.uid),
+                        listType: 'followers',
+                        isOwner: _isOwner)));
+          }),
+          _statDivider(col),
+          _buildStatCell(col, "Following", user.followingCount, () {
+            Navigator.push(
+                context,
+                MaterialPageRoute(
+                    builder: (_) => UserListScreen(
+                        title: "Following",
+                        userStream: SupabaseService.instance
+                            .getFollowingStream(user.uid),
+                        listType: 'following',
+                        isOwner: _isOwner)));
+          }),
         ],
       ),
     );
+  }
+
+  Widget _statDivider(AppColors col) => Container(
+      width: 1, height: 30, color: col.border.withValues(alpha: 0.6));
+
+  Widget _buildStatCell(
+      AppColors col, String label, int value, VoidCallback? onTap) {
+    return Expanded(
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(18),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(FormatUtil.formatCount(value),
+                    style: GoogleFonts.playfairDisplay(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        color: col.text)),
+                const SizedBox(height: 1),
+                Text(label.toUpperCase(),
+                    style: GoogleFonts.dmSans(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 1.2,
+                        color: col.muted)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Full-width premium gradient action pill (owner: Insights / Rewards).
+  Widget _buildOwnerAction({
+    required IconData icon,
+    required String label,
+    required Gradient gradient,
+    required Color shadow,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          height: 42,
+          decoration: BoxDecoration(
+            gradient: gradient,
+            borderRadius: BorderRadius.circular(14),
+            boxShadow: [
+              BoxShadow(
+                color: shadow.withValues(alpha: 0.35),
+                blurRadius: 10,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 16, color: Colors.white),
+              const SizedBox(width: 7),
+              Text(label,
+                  style: GoogleFonts.dmSans(
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                      letterSpacing: 0.3)),
+              const SizedBox(width: 5),
+              const Icon(Icons.arrow_forward_ios_rounded,
+                  size: 10, color: Colors.white70),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openRewards() {
+    Navigator.push(context, MaterialPageRoute(builder: (_) => const RewardsDashboardScreen()));
   }
 
   Widget _buildTabBar() {
