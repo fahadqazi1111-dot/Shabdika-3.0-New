@@ -1006,6 +1006,12 @@ class SupabaseService {
   /// ── Shabdika 2.0: paginated page of one author's posts (profile grids) ──
   /// Mirrors getUserPostsStream filtering but fetches only [limit] rows from
   /// [offset], enabling infinite scroll on profile publication lists.
+  /// Task 42: ALL filters are applied SERVER-SIDE now, so a full [limit] page
+  /// of matching rows comes back. Previously the DB page was fetched first
+  /// and filtered client-side afterwards — pages shrank whenever drafts,
+  /// private posts or reposts were interleaved, and the profile grid's
+  /// `page.length < limit` has-more heuristic then stopped the infinite
+  /// scroll after ~2 pages even for authors with hundreds of posts.
   Future<List<PostModel>> fetchUserPostsPage(
     String uid, {
     String? postType,
@@ -1016,24 +1022,27 @@ class SupabaseService {
   }) async {
     try {
       if (!await _canViewUserPosts(uid)) return [];
-      final data = await _sb.from('posts').select()
+      var query = _sb.from('posts').select()
           .eq('author_uid', uid)
+          .eq('is_original', true)
+          .eq('is_deleted', false);
+      if (status != null) {
+        query = query.eq('status', status);
+      } else if (privacy == 'public') {
+        query = query.eq('status', 'published').eq('is_public', true);
+      } else if (privacy == 'private') {
+        query = query.eq('status', 'published').eq('is_public', false);
+      }
+      if (postType != null && postType != 'All') {
+        query = query.eq('type', postType.toLowerCase());
+      }
+      final data = await query
           .order('created_at', ascending: false)
           .range(offset, offset + limit - 1);
-      var posts = data.map((m) => PostModel.fromSupabase(Map<String, dynamic>.from(m)))
-          .where((post) => !post.isDeleted && post.isOriginal && !_permanentlyDeletedIds.contains(post.id))
+      return data
+          .map((m) => PostModel.fromSupabase(Map<String, dynamic>.from(m)))
+          .where((post) => !_permanentlyDeletedIds.contains(post.id))
           .toList();
-      if (postType != null && postType != 'All') {
-        posts = posts.where((p) => p.type == postType.toLowerCase()).toList();
-      }
-      if (status != null) {
-        posts = posts.where((p) => p.status == status).toList();
-      } else if (privacy == 'public') {
-        posts = posts.where((p) => p.status == 'published' && p.isPublic).toList();
-      } else if (privacy == 'private') {
-        posts = posts.where((p) => p.status == 'published' && !p.isPublic).toList();
-      }
-      return posts;
     } catch (e) {
       print('SupabaseService.fetchUserPostsPage: $e');
       return [];
@@ -1104,26 +1113,32 @@ class SupabaseService {
       fetch: () async {
         // Block non-followers from fetching posts of a private account.
         if (!await _canViewUserPosts(uid)) return [];
+        // Task 42: filters applied SERVER-SIDE so the optional [limit] page
+        // is filled with matching rows only — the old fetch-then-filter order
+        // could return under-filled pages whenever drafts / private posts /
+        // reposts were interleaved, so grids looked like they "stopped".
         var query = _sb.from('posts').select()
             .eq('author_uid', uid)
-            .order('created_at', ascending: false);
+            .eq('is_original', true)
+            .eq('is_deleted', false);
+        if (status != null) {
+          query = query.eq('status', status);
+        } else if (privacy == 'public') {
+          query = query.eq('status', 'published').eq('is_public', true);
+        } else if (privacy == 'private') {
+          query = query.eq('status', 'published').eq('is_public', false);
+        }
+        if (postType != null && postType != 'All') {
+          query = query.eq('type', postType.toLowerCase());
+        }
         // Shabdika 2.0: optional cap so profile grids stream only the first
         // page; older posts load via fetchUserPostsPage (infinite scroll).
-        if (limit != null) query = query.limit(limit);
-        final data = await query;
-        var posts = data.map((m) => PostModel.fromSupabase(m))
-            .where((post) => !post.isDeleted && post.isOriginal && !_permanentlyDeletedIds.contains(post.id))
+        final data = await (limit != null
+            ? query.order('created_at', ascending: false).limit(limit)
+            : query.order('created_at', ascending: false));
+        final posts = data.map((m) => PostModel.fromSupabase(Map<String, dynamic>.from(m)))
+            .where((post) => !_permanentlyDeletedIds.contains(post.id))
             .toList();
-        if (postType != null && postType != 'All') {
-          posts = posts.where((p) => p.type == postType.toLowerCase()).toList();
-        }
-        if (status != null) {
-          posts = posts.where((p) => p.status == status).toList();
-        } else if (privacy == 'public') {
-          posts = posts.where((p) => p.status == 'published' && p.isPublic).toList();
-        } else if (privacy == 'private') {
-          posts = posts.where((p) => p.status == 'published' && !p.isPublic).toList();
-        }
         return posts;
       },
     );
