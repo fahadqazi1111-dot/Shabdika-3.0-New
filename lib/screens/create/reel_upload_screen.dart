@@ -63,36 +63,107 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
     super.dispose();
   }
 
+  /// video_compress swallows native transcode failures (returns NULL) — e.g.
+  /// some devices/codecs fail MediaCodec scaling. Null/empty = failed attempt.
+  bool _badResult(MediaInfo? info) =>
+      info == null || info.file == null || !info.file!.existsSync();
+
+  /// One compression attempt. Never throws — returns null on any failure so
+  /// the caller can fall back to the next tier.
+  Future<MediaInfo?> _compressAttempt(VideoQuality quality, int? trimMs) async {
+    try {
+      return await VideoCompress.compressVideo(
+        widget.videoPath,
+        quality: quality,
+        deleteOrigin: false, // never touch the user's gallery file
+        includeAudio: true,
+        duration: trimMs,
+      );
+    } on StateError {
+      // Plugin still busy from a previous attempt — give it a beat, retry once.
+      await Future.delayed(const Duration(milliseconds: 800));
+      try {
+        return await VideoCompress.compressVideo(
+          widget.videoPath,
+          quality: quality,
+          deleteOrigin: false,
+          includeAudio: true,
+          duration: trimMs,
+        );
+      } catch (_) {
+        return null;
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> _processAndContinue() async {
     if (_busy) return;
     setState(() {
       _busy = true;
-      _phase = 'Compressing video…';
+      _phase = 'Reading video…';
       _progress = 0;
     });
 
     try {
-      // 1) Compress — 720p keeps reels ~5–15 MB (Supabase-storage friendly).
-      // video_compress 3.1.4: compressProgress$ is an ObservableBuilder (not a
-      // Stream) — use .subscribe() and keep the Subscription to .unsubscribe().
+      // 0) Read source metadata (fast) — needed for the 60 s cap.
+      if (mounted) setState(() => _phase = 'Reading video…');
+      int srcMs = 0;
+      try {
+        final MediaInfo src = await VideoCompress.getMediaInfo(widget.videoPath);
+        srcMs = src.duration?.round() ?? 0;
+      } catch (_) {
+        // metadata unavailable — proceed without cap info
+      }
+
+      // 60 s cap: longer videos are silently trimmed during compression.
+      final int? trimMs = srcMs > 61000 ? 60000 : null;
+
+      // 1) Compress — 720p cap keeps reels ~5–15 MB (Supabase-storage
+      //    friendly). The plugin returns NULL when the native transcoder
+      //    fails (it swallows the real error), so we use a fallback chain:
+      //    a) exact-720p cap → b) plugin default strategy → c) original file
+      //    (only if small enough AND already ≤ 60 s).
+      // video_compress 3.1.4: compressProgress$ is an ObservableBuilder (not
+      // a Stream) — use .subscribe() and keep the Subscription to unsubscribe.
       final sub = VideoCompress.compressProgress$.subscribe((p) {
         if (mounted) {
           setState(() => _progress = p <= 1.0 ? p : (p / 100).clamp(0.0, 1.0));
         }
       });
-      final MediaInfo? info = await VideoCompress.compressVideo(
-        widget.videoPath,
-        quality: VideoQuality.Res1280x720Quality, // exactly 1280x720
-        deleteOrigin: false, // never touch the user's gallery file
-        includeAudio: true,
-      );
+      MediaInfo? info = await _compressAttempt(VideoQuality.Res1280x720Quality, trimMs);
+      if (_badResult(info)) {
+        if (mounted) setState(() => _phase = 'Compressing (retry)…');
+        info = await _compressAttempt(VideoQuality.DefaultQuality, trimMs);
+      }
       sub.unsubscribe();
 
-      if (info == null || info.file == null || !info.file!.existsSync()) {
-        throw Exception('Could not process this video. Try a different one.');
+      File compressed;
+      int durationSec;
+      if (info != null && !_badResult(info)) {
+        compressed = info.file!;
+        durationSec = ((info.duration ?? 0) / 1000).round();
+      } else {
+        // Tier 3 — transcoding failed on this device. Fall back to the
+        // original file ONLY if it is storage-safe (≤ 30 MB) and already
+        // within the 60 s cap (no trim is possible without transcoding).
+        final File origin = File(widget.videoPath);
+        final bool originOk =
+            origin.existsSync() && origin.lengthSync() <= 30 * 1024 * 1024;
+        if (!originOk || srcMs > 61000) {
+          throw Exception(
+              'This video could not be processed on your device. Try a different one (shorter videos from the default camera app work best).');
+        }
+        if (mounted) {
+          setState(() {
+            _phase = 'Preparing upload…';
+            _progress = 0;
+          });
+        }
+        compressed = origin;
+        durationSec = (srcMs / 1000).round();
       }
-      final File compressed = info.file!;
-      final int durationSec = ((info.duration ?? 0) / 1000).round();
 
       // 2) Thumbnail — small JPEG so grids/feeds stay light.
       if (mounted) setState(() => _phase = 'Creating thumbnail…');
