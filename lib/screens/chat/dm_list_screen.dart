@@ -97,6 +97,95 @@ class _DmListScreenState extends State<DmListScreen>
     }
   }
 
+  // ── Task 41 — long-press a chat → Delete chat (for me) ──────────────────
+  void _showChatOptions(DmConversation c) {
+    final col = AppColors.of(context);
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: col.surface,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (sheetCtx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 10),
+            Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                    color: col.border,
+                    borderRadius: BorderRadius.circular(2))),
+            const SizedBox(height: 10),
+            ListTile(
+              leading: const Icon(Icons.delete_outline_rounded,
+                  color: Colors.redAccent),
+              title: Text('Delete chat',
+                  style: GoogleFonts.dmSans(
+                      fontWeight: FontWeight.bold,
+                      color: Colors.redAccent,
+                      fontSize: 15)),
+              subtitle: Text(
+                  'Chat aapki list se hat jayegi — naye message par dobara dikhegi.',
+                  style: GoogleFonts.dmSans(fontSize: 12, color: col.subtext)),
+              onTap: () {
+                Navigator.pop(sheetCtx);
+                _confirmDeleteChat(c);
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _confirmDeleteChat(DmConversation c) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Delete chat?',
+            style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
+        content: Text(
+          '${c.otherName ?? 'Writer'} se poori chat aapki list se hat jayegi. Receiver ki chat pe koi asar nahi hoga.',
+          style: GoogleFonts.dmSans(fontSize: 13, height: 1.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text('CANCEL',
+                style: GoogleFonts.dmSans(
+                    fontWeight: FontWeight.bold,
+                    color: AppColors.of(context).muted)),
+          ),
+          TextButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              // Optimistic: remove from the list at once.
+              setState(() => _all =
+                  _all.where((x) => x.id != c.id).toList());
+              try {
+                await _chat.deleteDmConversationForMe(c.id);
+              } on ChatException catch (e) {
+                await _load();
+                _toast(e.message, error: true);
+                return;
+              } catch (e) {
+                debugPrint('deleteDmConversationForMe: $e');
+              }
+              await _load();
+            },
+            child: Text('DELETE',
+                style: GoogleFonts.dmSans(
+                    fontWeight: FontWeight.bold, color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _toast(String msg, {bool error = false}) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -255,6 +344,7 @@ class _DmListScreenState extends State<DmListScreen>
       ),
       child: ListTile(
         onTap: () => _openChat(c),
+        onLongPress: () => _showChatOptions(c),
         contentPadding:
             const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
         leading: UserAvatar(

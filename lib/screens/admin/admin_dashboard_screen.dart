@@ -35,13 +35,15 @@ class AdminDashboardScreen extends StatefulWidget {
   State<AdminDashboardScreen> createState() => _AdminDashboardScreenState();
 }
 
-enum AdminPage { overview, reports, users, challenges, adminManagement, evergreen, announcements, sendNotification, topUsers, competitions, monthlyAwards }
+enum AdminPage { overview, reports, users, challenges, adminManagement, evergreen, content, announcements, sendNotification, topUsers, competitions, monthlyAwards }
 
 class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   final _supabaseService = SupabaseService.instance;
   AdminPage _currentPage = AdminPage.overview;
   final TextEditingController _userSearchController = TextEditingController();
   String _userFilter = 'All';
+  // Task 41 — Reels & Photos page filter (All / Reels / Photos).
+  String _contentFilter = 'All';
 
   // Pre-loaded data — all streams subscribed at initState so every tab is instant
   Map<String, dynamic> _stats = const {'totalUsers': 0, 'totalPosts': 0, 'pendingReports': 0, 'verifiedUsers': 0};
@@ -168,6 +170,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       case AdminPage.challenges: return "Challenges";
       case AdminPage.adminManagement: return "Admin Management";
       case AdminPage.evergreen: return "Evergreen Posts";
+      case AdminPage.content: return "Reels & Photos";
       case AdminPage.announcements: return "Announcements";
       case AdminPage.sendNotification: return "Send Notification";
       case AdminPage.topUsers: return "Top Users";
@@ -208,6 +211,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                   if (_isSuperAdmin)
                     _buildDrawerItem(AdminPage.adminManagement, Icons.manage_accounts_rounded, "Admin Management"),
                   _buildDrawerItem(AdminPage.evergreen, Icons.auto_awesome_rounded, "Evergreen Posts"),
+                  _buildDrawerItem(AdminPage.content, Icons.movie_filter_rounded, "Reels & Photos"),
                   _buildDrawerItem(AdminPage.announcements, Icons.campaign_rounded, "Announcements"),
                   if (_isSuperAdmin || _hasRole('users'))
                     _buildDrawerItem(AdminPage.sendNotification, Icons.notifications_active_rounded, "Send Notification"),
@@ -290,6 +294,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       case AdminPage.challenges: return _buildChallengesTab();
       case AdminPage.adminManagement: return _buildAdminManagementTab();
       case AdminPage.evergreen: return _buildEvergreenTab();
+      case AdminPage.content: return _buildContentTab();
       case AdminPage.announcements: return _buildAnnouncementsTab();
       case AdminPage.sendNotification: return _buildSendNotificationPage();
       case AdminPage.topUsers:
@@ -1270,6 +1275,233 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
   // ── Evergreen Posts tab ────────────────────────────────────────────────────
   bool _evergreenViewAll = false;
+
+  // ── Task 41 — Reels & Photos: full admin control over media posts ──────
+  void _adminDeletePostConfirm(PostModel post) {
+    showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Remove this ${post.type == 'reel' ? 'reel' : 'photo'}?',
+            style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
+        content: Text(
+          'It will be removed from the app for everyone. The author '
+          '${post.authorName} can be warned separately from the Reports tab.',
+          style: GoogleFonts.dmSans(fontSize: 13, height: 1.5),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('CANCEL')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('REMOVE', style: TextStyle(color: Colors.red))),
+        ],
+      ),
+    ).then((ok) async {
+      if (ok != true) return;
+      // Optimistic removal from the admin list.
+      setState(() => _allPosts = _allPosts.where((p) => p.id != post.id).toList());
+      try {
+        await _supabaseService.adminDeletePost(post.id);
+        if (mounted) _snack('Removed. The author will no longer see this ${post.type}.');
+      } catch (e) {
+        if (mounted) _snack('Remove failed: $e');
+      }
+    });
+  }
+
+  Widget _buildContentTab() {
+    final reels = _allPosts.where((p) => p.type == 'reel').toList();
+    final photos = _allPosts.where((p) => p.type == 'photo').toList();
+    final List<PostModel> display;
+    switch (_contentFilter) {
+      case 'Reels':
+        display = reels;
+        break;
+      case 'Photos':
+        display = photos;
+        break;
+      default:
+        display = _allPosts
+            .where((p) => p.type == 'reel' || p.type == 'photo')
+            .toList();
+    }
+
+    return Column(
+      children: [
+        Container(
+          margin: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: AppColors.of(context).surface,
+            borderRadius: BorderRadius.circular(16),
+            boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 8, offset: const Offset(0, 2))],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.perm_media_rounded, size: 20, color: AppConstants.goldColor),
+                  const SizedBox(width: 8),
+                  Text("Media Control", style: GoogleFonts.playfairDisplay(fontSize: 17, fontWeight: FontWeight.bold)),
+                  const Spacer(),
+                  Text("${reels.length} reels · ${photos.length} photos",
+                      style: GoogleFonts.dmSans(fontSize: 11.5, color: AppColors.of(context).muted)),
+                ],
+              ),
+              const SizedBox(height: 12),
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(value: 'All', label: Text("All")),
+                  ButtonSegment(value: 'Reels', label: Text("Reels"), icon: Icon(Icons.movie_rounded, size: 14)),
+                  ButtonSegment(value: 'Photos', label: Text("Photos"), icon: Icon(Icons.image_rounded, size: 14)),
+                ],
+                selected: {_contentFilter},
+                onSelectionChanged: (s) => setState(() => _contentFilter = s.first),
+                style: ButtonStyle(
+                  textStyle: WidgetStatePropertyAll(GoogleFonts.dmSans(fontSize: 12, fontWeight: FontWeight.bold)),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: display.isEmpty
+              ? _buildEmptyState(Icons.movie_filter_outlined, "No ${_contentFilter == 'All' ? 'media posts' : _contentFilter.toLowerCase()} yet.")
+              : ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                  itemCount: display.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 8),
+                  itemBuilder: (context, i) => _buildContentCard(display[i]),
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildContentCard(PostModel post) {
+    final isReel = post.type == 'reel';
+    final hasCover = post.coverImageUrl != null && post.coverImageUrl!.isNotEmpty;
+    return Container(
+      decoration: BoxDecoration(
+        color: AppColors.of(context).surface,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 8, offset: const Offset(0, 2))],
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Thumbnail (reel cover / photo) with a play badge for reels.
+          SizedBox(
+            width: 96,
+            height: 96,
+            child: hasCover
+                ? Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      CachedNetworkImage(
+                        imageUrl: post.coverImageUrl!,
+                        fit: BoxFit.cover,
+                        placeholder: (_, __) => Container(color: const Color(0xFFF3F4F6)),
+                        errorWidget: (_, __, ___) => Container(color: const Color(0xFFF3F4F6)),
+                      ),
+                      if (isReel)
+                        const Center(
+                          child: Icon(Icons.play_arrow_rounded, color: Colors.white, size: 30),
+                        ),
+                    ],
+                  )
+                : Container(
+                    color: AppConstants.goldColor.withValues(alpha: 0.08),
+                    child: Icon(
+                      isReel ? Icons.movie_rounded : Icons.image_outlined,
+                      color: AppConstants.goldColor,
+                      size: 28,
+                    ),
+                  ),
+          ),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(10, 10, 10, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: isReel
+                              ? Colors.deepPurple.withValues(alpha: 0.1)
+                              : Colors.teal.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Text(
+                          isReel ? 'REEL' : 'PHOTO',
+                          style: GoogleFonts.dmSans(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.bold,
+                              color: isReel ? Colors.deepPurple : Colors.teal),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(post.authorName,
+                            style: GoogleFonts.dmSans(fontWeight: FontWeight.w700, fontSize: 13),
+                            maxLines: 1, overflow: TextOverflow.ellipsis),
+                      ),
+                      Text(TimeUtil.formatRelative(post.createdAt),
+                          style: GoogleFonts.dmSans(fontSize: 10, color: AppConstants.mutedColor)),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    (post.title?.isNotEmpty == true ? post.title! : (post.content ?? 'Untitled')),
+                    style: GoogleFonts.dmSans(fontSize: 12.5, color: AppColors.of(context).text),
+                    maxLines: 2, overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Icon(Icons.favorite_rounded, size: 12, color: AppColors.mutedColor),
+                      const SizedBox(width: 3),
+                      Text('${post.likesCount}', style: GoogleFonts.dmSans(fontSize: 11, color: AppColors.mutedColor)),
+                      const SizedBox(width: 10),
+                      Icon(Icons.chat_bubble_outline_rounded, size: 12, color: AppColors.mutedColor),
+                      const SizedBox(width: 3),
+                      Text('${post.commentsCount}', style: GoogleFonts.dmSans(fontSize: 11, color: AppColors.mutedColor)),
+                      const Spacer(),
+                      TextButton(
+                        onPressed: () => Navigator.push(context,
+                            MaterialPageRoute(builder: (_) => PostDetailScreen(post: post))),
+                        style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 8)),
+                        child: Text("PREVIEW",
+                            style: GoogleFonts.dmSans(fontSize: 11, fontWeight: FontWeight.bold, color: AppConstants.inkColor)),
+                      ),
+                      TextButton(
+                        onPressed: () => _adminDeletePostConfirm(post),
+                        style: TextButton.styleFrom(
+                            foregroundColor: Colors.red,
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 8)),
+                        child: Text("REMOVE",
+                            style: GoogleFonts.dmSans(fontSize: 11, fontWeight: FontWeight.bold)),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _buildEvergreenTab() {
     final evCount = _evergreenPosts.length;

@@ -21,6 +21,7 @@ class VoiceMessageBubble extends StatefulWidget {
   final bool mine;
   final DateTime createdAt;
   final bool read; // read receipt for my own voice notes (DMs only)
+  final VoidCallback? onLongPress; // DM: unsend / delete-for-me options
 
   const VoiceMessageBubble({
     super.key,
@@ -30,6 +31,7 @@ class VoiceMessageBubble extends StatefulWidget {
     required this.mine,
     required this.createdAt,
     this.read = false,
+    this.onLongPress,
   });
 
   @override
@@ -119,7 +121,9 @@ class _VoiceMessageBubbleState extends State<VoiceMessageBubble> {
 
     return Align(
       alignment: alignRight ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
+      child: GestureDetector(
+        onLongPress: widget.onLongPress,
+        child: Container(
         margin: EdgeInsets.only(
           top: 3,
           bottom: 3,
@@ -213,6 +217,7 @@ class _VoiceMessageBubbleState extends State<VoiceMessageBubble> {
               ],
             );
           },
+        ),
         ),
       ),
     );

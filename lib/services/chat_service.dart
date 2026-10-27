@@ -420,6 +420,22 @@ class ChatService {
   Future<void> markDmRead(String conversationId) =>
       _rpc('mark_dm_read', {'p_conversation_id': conversationId});
 
+  // ── Task 41 — delete / unsend ──────────────────────────────────────────────
+
+  /// Sender-only: take back a message for BOTH sides (bubble becomes
+  /// "message unsent"). Voice notes lose their media too.
+  Future<void> unsendDmMessage(String messageId) =>
+      _rpc('unsend_dm_message', {'p_message_id': messageId});
+
+  /// Remove one message from MY view only — the peer still sees it.
+  Future<void> deleteDmMessageForMe(String messageId) =>
+      _rpc('delete_dm_message_for_me', {'p_message_id': messageId});
+
+  /// Hide a whole conversation from MY chat list. It reappears for both
+  /// sides when either person sends a new message.
+  Future<void> deleteDmConversationForMe(String conversationId) =>
+      _rpc('delete_dm_conversation_for_me', {'p_conversation_id': conversationId});
+
   Future<int> pendingDmRequestCount() async {
     try {
       final res = await _sb.rpc('dm_pending_request_count');

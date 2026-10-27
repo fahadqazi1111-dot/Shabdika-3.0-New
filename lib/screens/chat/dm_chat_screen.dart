@@ -160,6 +160,195 @@ class _DmChatScreenState extends State<DmChatScreen> {
     });
   }
 
+  // ── Task 41 — Unsend / Delete for me / Delete chat ────────────────────────
+
+  void _showMessageOptions(DmMessage msg) {
+    final mine = msg.senderUid == _chat.currentUid;
+    if (msg.isDeleted) return; // nothing to do on an already-unsent bubble
+    final col = AppColors.of(context);
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: col.surface,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (sheetCtx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 10),
+            Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                    color: col.border,
+                    borderRadius: BorderRadius.circular(2))),
+            const SizedBox(height: 10),
+            if (mine)
+              ListTile(
+                leading: const Icon(Icons.undo_rounded, color: Colors.orange),
+                title: Text('Unsend',
+                    style: GoogleFonts.dmSans(
+                        fontWeight: FontWeight.bold,
+                        color: Colors.orange,
+                        fontSize: 15)),
+                subtitle: Text('Sab ke liye hata diya jayega',
+                    style:
+                        GoogleFonts.dmSans(fontSize: 12, color: col.subtext)),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  _confirmUnsend(msg);
+                },
+              ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline_rounded,
+                  color: Colors.redAccent),
+              title: Text('Delete for me',
+                  style: GoogleFonts.dmSans(
+                      fontWeight: FontWeight.bold,
+                      color: Colors.redAccent,
+                      fontSize: 15)),
+              subtitle: Text('Sirf aapki chat se hat jayega',
+                  style: GoogleFonts.dmSans(fontSize: 12, color: col.subtext)),
+              onTap: () {
+                Navigator.pop(sheetCtx);
+                _deleteMessageForMe(msg);
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _confirmUnsend(DmMessage msg) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Unsend message?',
+            style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
+        content: Text(
+          'Ye message aapke aur receiver dono ki chat se hat jayega.',
+          style: GoogleFonts.dmSans(fontSize: 13, height: 1.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text('CANCEL',
+                style: GoogleFonts.dmSans(
+                    fontWeight: FontWeight.bold,
+                    color: AppColors.of(context).muted)),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              _unsendMessage(msg);
+            },
+            child: Text('UNSEND',
+                style: GoogleFonts.dmSans(
+                    fontWeight: FontWeight.bold, color: Colors.orange)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _unsendMessage(DmMessage msg) async {
+    // Optimistic: bubble becomes "message unsent" at once.
+    final idx = _messages.indexWhere((m) => m.id == msg.id);
+    if (idx != -1) {
+      setState(() {
+        _messages[idx] = DmMessage(
+          id: msg.id,
+          conversationId: msg.conversationId,
+          senderUid: msg.senderUid,
+          content: 'This message was unsent',
+          createdAt: msg.createdAt,
+          isRead: msg.isRead,
+          isDeleted: true,
+        );
+      });
+    }
+    try {
+      await _chat.unsendDmMessage(msg.id);
+    } on ChatException catch (e) {
+      if (!mounted) return;
+      // Revert on failure
+      final i = _messages.indexWhere((m) => m.id == msg.id);
+      if (i != -1) setState(() => _messages[i] = msg);
+      _toast(e.toString(), error: true);
+    } catch (e) {
+      debugPrint('unsendDmMessage: $e');
+    }
+  }
+
+  Future<void> _deleteMessageForMe(DmMessage msg) async {
+    // Optimistic: remove from my list instantly.
+    setState(() {
+      _messages.removeWhere((m) => m.id == msg.id);
+      _ids.remove(msg.id);
+    });
+    try {
+      await _chat.deleteDmMessageForMe(msg.id);
+    } on ChatException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        if (!_ids.contains(msg.id)) {
+          _messages.add(msg);
+          _ids.add(msg.id);
+          _messages.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+        }
+      });
+      _toast(e.toString(), error: true);
+    } catch (e) {
+      debugPrint('deleteDmMessageForMe: $e');
+    }
+  }
+
+  void _confirmDeleteChat() {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Delete chat?',
+            style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
+        content: Text(
+          'Poori chat aapki list se hat jayegi. Naya message aane par chat dobara dikhegi. Ye receiver ki chat ko affect nahi karta.',
+          style: GoogleFonts.dmSans(fontSize: 13, height: 1.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text('CANCEL',
+                style: GoogleFonts.dmSans(
+                    fontWeight: FontWeight.bold,
+                    color: AppColors.of(context).muted)),
+          ),
+          TextButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              try {
+                await _chat.deleteDmConversationForMe(_conv.id);
+              } on ChatException catch (e) {
+                if (mounted) _toast(e.toString(), error: true);
+                return;
+              } catch (e) {
+                debugPrint('deleteDmConversationForMe: $e');
+              }
+              if (mounted) Navigator.of(context).pop();
+            },
+            child: Text('DELETE',
+                style: GoogleFonts.dmSans(
+                    fontWeight: FontWeight.bold, color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _jumpToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.maxScrollExtent);
@@ -602,6 +791,9 @@ class _DmChatScreenState extends State<DmChatScreen> {
                       targetId: _conv.otherUid,
                       targetLabel: _peerName);
                   break;
+                case 'delete_chat':
+                  _confirmDeleteChat();
+                  break;
               }
             },
             itemBuilder: (_) => [
@@ -626,6 +818,16 @@ class _DmChatScreenState extends State<DmChatScreen> {
                       size: 18, color: Colors.redAccent),
                   const SizedBox(width: 10),
                   Text('Report user',
+                      style: GoogleFonts.dmSans(fontSize: 14)),
+                ]),
+              ),
+              PopupMenuItem(
+                value: 'delete_chat',
+                child: Row(children: [
+                  const Icon(Icons.delete_outline_rounded,
+                      size: 18, color: Colors.redAccent),
+                  const SizedBox(width: 10),
+                  Text('Delete chat',
                       style: GoogleFonts.dmSans(fontSize: 14)),
                 ]),
               ),
@@ -747,6 +949,8 @@ class _DmChatScreenState extends State<DmChatScreen> {
         final index = i - ((_loadingOlder || _hasMore) ? 1 : 0);
         final msg = _messages[index];
         final mine = msg.senderUid == _chat.currentUid;
+        // Task 41 — long-press: Unsend (mine) / Delete for me.
+        void onMsgLongPress() => _showMessageOptions(msg);
         // Shabdika 2.0 — voice notes render as a playable bubble.
         if (msg.isVoice && !msg.isDeleted) {
           return VoiceMessageBubble(
@@ -756,6 +960,7 @@ class _DmChatScreenState extends State<DmChatScreen> {
             mine: mine,
             createdAt: msg.createdAt,
             read: mine && msg.isRead,
+            onLongPress: onMsgLongPress,
           );
         }
         return ChatBubble(
@@ -764,7 +969,7 @@ class _DmChatScreenState extends State<DmChatScreen> {
           deleted: msg.isDeleted,
           createdAt: msg.createdAt,
           read: mine && msg.isRead,
-          onLongPress: null,
+          onLongPress: onMsgLongPress,
         );
       },
     );

@@ -654,6 +654,15 @@ class SupabaseService {
     }
   }
 
+  /// Task 41 — admin moderation: remove ANY post/reel/photo through the
+  /// SECURITY DEFINER RPC (the admin's own token can't delete others' rows
+  /// through RLS). Mirrors resolveReport's delete_post path.
+  Future<void> adminDeletePost(String postId) async {
+    await _sb.rpc('admin_delete_post', params: {'p_id': postId});
+    _removePostFromAllCaches(postId);
+    postDeletedNotifier.value = postId;
+  }
+
   Future<void> publishDraft(String postId) async {
     await _sb.from('posts').update({'status': 'published', 'is_public': true}).eq('id', postId);
     final uid = currentUid;
@@ -892,6 +901,9 @@ class SupabaseService {
         // Shabdika 2.0: pre-warm the Voice tab (type-based key) so it paints
         // instantly on first open instead of waiting for its own fetch.
         _cache['posts||audio'] = _applyFeedFilter(published, type: 'audio');
+        // Task 41: keep the reels feed hot too — opening Reels is then
+        // instant (cache paints, fresh list refreshes in background).
+        unawaited(getReelsPosts());
 
         return _applyFeedFilter(published, category: category, type: type);
       },
@@ -961,6 +973,10 @@ class SupabaseService {
   /// Instagram-style vertical feed source: published public ORIGINAL reel
   /// posts, newest first. Reels are normal posts (type='reel') so all social
   /// features (likes/comments/reposts) already work on them.
+  ///
+  /// Every successful fetch is mirrored into the in-memory 'reels' cache so
+  /// the viewer OPENS INSTANTLY on repeat visits (stale-while-revalidate —
+  /// the fresh list replaces it behind the scenes).
   Future<List<PostModel>> getReelsPosts({int limit = 50, int offset = 0}) async {
     try {
       final data = await _sb.from('posts').select()
@@ -971,11 +987,20 @@ class SupabaseService {
           .eq('is_deleted', false)
           .order('created_at', ascending: false)
           .range(offset, offset + limit - 1);
-      return await _filterFeedPosts(data);
+      final reels = await _filterFeedPosts(data);
+      if (offset == 0) _cache['reels'] = reels;
+      return reels;
     } catch (e) {
       print('SupabaseService.getReelsPosts: $e');
       return [];
     }
+  }
+
+  /// Last fetched reels list (sync) — lets ReelsViewerScreen paint the feed
+  /// on frame one instead of a full-screen loader.
+  List<PostModel>? getCachedReels() {
+    final v = _cache['reels'];
+    return v is List<PostModel> ? v : null;
   }
 
   /// ── Shabdika 2.0: paginated page of one author's posts (profile grids) ──
@@ -2039,6 +2064,11 @@ class SupabaseService {
   /// IDs of the current user's liked comments for ONE post — fetched as a
   /// single batch (2 light queries per 30 s per open sheet) instead of the
   /// old per-comment poll stream (N queries per 30 s — N = comment count).
+  ///
+  /// The result is MERGED with pending optimistic flags (clike|… keys):
+  /// a poll that started BEFORE a like-tap can otherwise resolve with stale
+  /// data and visibly flip the heart back off (the "like kabhi kabhi lagta
+  /// hai" bug). Optimistic truth always wins over an in-flight fetch.
   Stream<List<String>> getLikedCommentIdsStream(String postId) {
     final uid = currentUid;
     if (uid == null) return Stream.value(const <String>[]);
@@ -2054,8 +2084,13 @@ class SupabaseService {
             .select('comment_id')
             .eq('user_id', uid)
             .inFilter('comment_id', idList);
-        final liked = data.map((e) => e['comment_id'].toString()).toList()..sort();
-        return liked;
+        final liked = data.map((e) => e['comment_id'].toString()).toSet();
+        // Merge optimistic per-comment flags over the DB truth.
+        liked.retainWhere((id) => _cache['clike|$uid|$id'] != false);
+        for (final id in idList) {
+          if (_cache['clike|$uid|$id'] == true) liked.add(id);
+        }
+        return liked.toList()..sort();
       },
     );
   }
@@ -2221,7 +2256,21 @@ class SupabaseService {
             .eq('user_id', uid).eq('comment_id', commentId);
         await _sb.rpc('decrement_comment_likes', params: {'comment_id_param': commentId});
       } else {
-        await _sb.from('comment_likes').insert({'user_id': uid, 'comment_id': commentId});
+        try {
+          await _sb.from('comment_likes').insert({'user_id': uid, 'comment_id': commentId});
+        } on PostgrestException catch (e) {
+          // 23505 = already liked (double-tap / lost optimistic state). The
+          // like EXISTS — keep the heart ON, only drop the duplicate count
+          // bump; never punish the user with a visible revert.
+          if (e.code != '23505') rethrow;
+          final setNow = List<String>.from(
+              _cache[setKey] as List<String>? ?? const <String>[])
+            ..remove(commentId);
+          _adjustCommentLikesInCache(postId, commentId, -1);
+          _cache[setKey] = [...setNow, commentId]..sort();
+          _notifyPollStreams(setKey, _cache[setKey]);
+          return;
+        }
         await _sb.rpc('increment_comment_likes', params: {'comment_id_param': commentId});
       }
     } catch (e) {

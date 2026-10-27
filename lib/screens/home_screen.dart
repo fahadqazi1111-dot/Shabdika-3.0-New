@@ -260,6 +260,71 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     );
   }
 
+  /// Task 41 — long-press on the DP gives an EXPLICIT choice between the
+  /// story and the full-screen photo, even when a story is active.
+  void _onAvatarLongPress(UserModel user) {
+    final group = _targetStoryGroup;
+    final hasStory = group != null && group.stories.isNotEmpty;
+    final col = AppColors.of(context);
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: col.surface,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (sheetCtx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 10),
+            Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                    color: col.border,
+                    borderRadius: BorderRadius.circular(2))),
+            const SizedBox(height: 10),
+            if (hasStory)
+              ListTile(
+                leading: Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                      color: AppConstants.goldColor.withValues(alpha: 0.12),
+                      shape: BoxShape.circle),
+                  child: const Icon(Icons.auto_stories_rounded,
+                      color: AppConstants.goldColor, size: 20),
+                ),
+                title: Text('View Story',
+                    style: GoogleFonts.dmSans(
+                        fontWeight: FontWeight.bold, fontSize: 15)),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  _openTargetStory(group);
+                },
+              ),
+            ListTile(
+              leading: Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                    color: AppConstants.inkColor.withValues(alpha: 0.08),
+                    shape: BoxShape.circle),
+                child: const Icon(Icons.photo_camera_outlined,
+                    color: AppConstants.inkColor, size: 20),
+              ),
+              title: Text('View Profile Pic',
+                  style: GoogleFonts.dmSans(
+                      fontWeight: FontWeight.bold, fontSize: 15)),
+              onTap: () {
+                Navigator.pop(sheetCtx);
+                _openProfilePhotoViewer(user);
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   void dispose() {
     AuthService.instance.profileNotifier.removeListener(_onAuthProfileChanged);
@@ -1175,7 +1240,9 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                   GestureDetector(
                     // Instagram behaviour: active story → story viewer,
                     // otherwise → full-screen profile-photo viewer.
+                    // Task 41: long-press → explicit View Story / View Pic sheet.
                     onTap: () => _onAvatarTap(user),
+                    onLongPress: () => _onAvatarLongPress(user),
                     child: Hero(
                       tag: 'profile-dp-${user.uid}',
                       child: _ProfileStoryRing(
@@ -1297,86 +1364,86 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     );
   }
 
-  // ── Premium stat strip (Shabdika 2.0) — soft card, dividers, ripple ────
+  // ── Stats strip v2 (Task 41) — open, editorial, NEVER wraps ────────────
+  // The old floating card cramped three cells beside the avatar, so the
+  // uppercase letterspaced labels broke mid-word ("FOLLOWER S"). Plain
+  // columns with hairline dividers read cleaner and can't overflow.
   Widget _buildStatsCard(UserModel user) {
     final col = AppColors.of(context);
-    return Container(
-      decoration: BoxDecoration(
-        color: col.surface,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: col.border.withValues(alpha: 0.7)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.05),
-            blurRadius: 14,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          _buildStatCell(
-            col,
-            "Posts",
-            (user.publicPostsCount + _localPostCountOffset).clamp(0, 999999),
-            null,
-          ),
-          _statDivider(col),
-          _buildStatCell(col, "Followers", user.followersCount, () {
-            Navigator.push(
-                context,
-                MaterialPageRoute(
-                    builder: (_) => UserListScreen(
-                        title: "Followers",
-                        userStream: SupabaseService.instance
-                            .getFollowersStream(user.uid),
-                        listType: 'followers',
-                        isOwner: _isOwner)));
-          }),
-          _statDivider(col),
-          _buildStatCell(col, "Following", user.followingCount, () {
-            Navigator.push(
-                context,
-                MaterialPageRoute(
-                    builder: (_) => UserListScreen(
-                        title: "Following",
-                        userStream: SupabaseService.instance
-                            .getFollowingStream(user.uid),
-                        listType: 'following',
-                        isOwner: _isOwner)));
-          }),
-        ],
-      ),
+    return Row(
+      children: [
+        _buildStatCell(
+          col,
+          FormatUtil.formatCount(
+              (user.publicPostsCount + _localPostCountOffset)
+                  .clamp(0, 999999)
+                  .toInt()),
+          "Posts",
+          null,
+        ),
+        _statDivider(col),
+        _buildStatCell(col, FormatUtil.formatCount(user.followersCount),
+            "Followers", () {
+          Navigator.push(
+              context,
+              MaterialPageRoute(
+                  builder: (_) => UserListScreen(
+                      title: "Followers",
+                      userStream: SupabaseService.instance
+                          .getFollowersStream(user.uid),
+                      listType: 'followers',
+                      isOwner: _isOwner)));
+        }),
+        _statDivider(col),
+        _buildStatCell(col, FormatUtil.formatCount(user.followingCount),
+            "Following", () {
+          Navigator.push(
+              context,
+              MaterialPageRoute(
+                  builder: (_) => UserListScreen(
+                      title: "Following",
+                      userStream: SupabaseService.instance
+                          .getFollowingStream(user.uid),
+                      listType: 'following',
+                      isOwner: _isOwner)));
+        }),
+      ],
     );
   }
 
   Widget _statDivider(AppColors col) => Container(
-      width: 1, height: 30, color: col.border.withValues(alpha: 0.6));
+      width: 1,
+      height: 26,
+      margin: const EdgeInsets.symmetric(vertical: 10),
+      color: col.border.withValues(alpha: 0.55));
 
   Widget _buildStatCell(
-      AppColors col, String label, int value, VoidCallback? onTap) {
+      AppColors col, String value, String label, VoidCallback? onTap) {
     return Expanded(
       child: Material(
         color: Colors.transparent,
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(12),
           child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12),
+            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(FormatUtil.formatCount(value),
+                Text(value,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: GoogleFonts.playfairDisplay(
-                        fontSize: 18,
+                        fontSize: 19,
                         fontWeight: FontWeight.bold,
                         color: col.text)),
-                const SizedBox(height: 1),
-                Text(label.toUpperCase(),
+                const SizedBox(height: 2),
+                Text(label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: GoogleFonts.dmSans(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: 1.2,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
                         color: col.muted)),
               ],
             ),

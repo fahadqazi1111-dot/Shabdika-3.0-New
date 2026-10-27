@@ -10,6 +10,7 @@ import '../../services/auth_service.dart';
 import '../../services/supabase_service.dart';
 import '../../utils/image_util.dart';
 import '../../widgets/comments_bottom_sheet.dart';
+import '../../widgets/post_options_sheet.dart';
 import '../../widgets/user_avatar.dart';
 import '../home_screen.dart'; // ProfileScreen
 
@@ -49,6 +50,10 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
   void initState() {
     super.initState();
     final uid = AuthService.instance.currentUid;
+    // Task 41 — stale-while-revalidate: paint the cached list on frame ONE
+    // (no full-screen loader), then refresh in the background.
+    final cached = _supabaseService.getCachedReels();
+    if (cached != null && cached.isNotEmpty) _reels = List<PostModel>.from(cached);
     _future = _supabaseService.getReelsPosts();
     _future.then((reels) async {
       if (!mounted) return;
@@ -75,6 +80,30 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
         }
       }
     });
+  }
+
+  /// Task 41 — report / hide / (own) delete via the shared post options
+  /// sheet. Reports land in the same post_reports pipeline the admin
+  /// dashboard already reviews.
+  void _openReelOptions(PostModel post) {
+    PostOptionsSheet.show(
+      context: context,
+      post: post,
+      onHide: () => _removeReelLocally(post.id),
+      onDeleted: (_) => _removeReelLocally(post.id),
+      onBlocked: (_) => _removeReelLocally(post.id),
+    );
+  }
+
+  void _removeReelLocally(String postId) {
+    if (!mounted) return;
+    setState(() {
+      _reels.removeWhere((r) => r.id == postId);
+      if (_activeIndex >= _reels.length) {
+        _activeIndex = _reels.isEmpty ? 0 : _reels.length - 1;
+      }
+    });
+    if (_reels.isEmpty && mounted) Navigator.pop(context);
   }
 
   @override
@@ -159,6 +188,9 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
               PageView.builder(
                 controller: _pageController,
                 scrollDirection: Axis.vertical,
+                // Pre-build the next page so its video initializes while the
+                // current one plays — swiping down never shows a loader.
+                allowImplicitScrolling: true,
                 itemCount: _reels.length,
                 onPageChanged: (i) => setState(() => _activeIndex = i),
                 itemBuilder: (context, i) {
@@ -174,6 +206,7 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
                     onOpenComments: () => _openComments(post),
                     onShare: () => _share(post),
                     onOpenProfile: () => _openAuthorProfile(post),
+                    onOpenOptions: () => _openReelOptions(post),
                   );
                 },
               ),
@@ -255,6 +288,7 @@ class _ReelPage extends StatefulWidget {
   final VoidCallback onOpenComments;
   final VoidCallback onShare;
   final VoidCallback onOpenProfile;
+  final VoidCallback onOpenOptions;
 
   const _ReelPage({
     super.key,
@@ -267,6 +301,7 @@ class _ReelPage extends StatefulWidget {
     required this.onOpenComments,
     required this.onShare,
     required this.onOpenProfile,
+    required this.onOpenOptions,
   });
 
   @override
@@ -507,6 +542,13 @@ class _ReelPageState extends State<_ReelPage> {
                 color: Colors.white,
                 label: _formatCount(post.sharesCount),
                 onTap: widget.onShare,
+              ),
+              const SizedBox(height: 18),
+              _railButton(
+                icon: Icons.more_vert_rounded,
+                color: Colors.white,
+                label: '',
+                onTap: widget.onOpenOptions,
               ),
               const SizedBox(height: 18),
               Container(
