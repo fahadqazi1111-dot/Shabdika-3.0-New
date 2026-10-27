@@ -61,6 +61,9 @@ class _DmChatScreenState extends State<DmChatScreen> {
   bool _sendingVoice = false;
   bool _iBlockedThem = false;
   bool _theyBlockedMe = false;
+  // Task 38 — peer's calls privacy (null = not yet fetched). Drives the
+  // dimmed call icon; the authoritative check is server-side.
+  bool? _peerCallsEnabled;
   StreamSubscription<DmMessage>? _sub;
 
   String? get _peerName => _conv.otherName ?? widget.peerName;
@@ -93,6 +96,15 @@ class _DmChatScreenState extends State<DmChatScreen> {
   }
 
   Future<void> _bootstrap() async {
+    // Task 38 — peer's calls preference (getUserProfile is cache-backed, so
+    // this is one cheap query; instant on repeat opens).
+    try {
+      final peer = await SupabaseService.instance.getUserProfile(_conv.otherUid);
+      if (mounted && peer != null) {
+        setState(() => _peerCallsEnabled = peer.callsEnabled);
+      }
+    } catch (_) {}
+
     final newest = await _chat.getDmMessages(_conv.id, limit: 50);
     if (!mounted) return;
     setState(() {
@@ -439,8 +451,9 @@ class _DmChatScreenState extends State<DmChatScreen> {
   }
 
   /// PRD §10 — start a 1:1 voice call from the chat app bar.
-  /// Server-side guards (mutual follow, blocks, busy, kill-switch) live in
-  /// start_voice_call; this only pre-checks the cheap ones for snappy UX.
+  /// Server-side guards (mutual follow, blocks, busy, per-user calls
+  /// privacy, kill-switch) live in start_voice_call; this only pre-checks
+  /// the cheap ones for snappy UX.
   Future<void> _startVoiceCall() async {
     if (_iBlockedThem || _theyBlockedMe) {
       _toast('Call not available');
@@ -448,6 +461,18 @@ class _DmChatScreenState extends State<DmChatScreen> {
     }
     final uid = _chat.currentUid;
     if (uid == null) return;
+
+    // Task 38 — peer turned calls off? Fresh check (cache-backed → instant
+    // when we already fetched it in _bootstrap). The RPC enforces this too,
+    // so a stale cache can never let a call through.
+    final peer = await SupabaseService.instance.getUserProfile(_conv.otherUid);
+    if (peer != null && !peer.callsEnabled) {
+      if (mounted) {
+        setState(() => _peerCallsEnabled = false);
+        _toast('${_peerName ?? 'This user'} has turned off calls', error: true);
+      }
+      return;
+    }
 
     // Shabdika 2.0: mic permission BEFORE the call screen opens — Android
     // never prompts on its own, and without it the call connects silently
@@ -549,8 +574,15 @@ class _DmChatScreenState extends State<DmChatScreen> {
         ),
         actions: [
           IconButton(
-            icon: Icon(Icons.call_rounded, color: col.subtext),
-            tooltip: 'Voice call',
+            icon: Icon(
+              Icons.call_rounded,
+              color: _peerCallsEnabled == false
+                  ? col.subtext.withOpacity(0.35)
+                  : col.subtext,
+            ),
+            tooltip: _peerCallsEnabled == false
+                ? 'Calls are turned off by this user'
+                : 'Voice call',
             onPressed: _startVoiceCall,
           ),
           PopupMenuButton<String>(

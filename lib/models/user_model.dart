@@ -31,6 +31,11 @@ class UserModel {
   final bool isBlockedByAdmin;
   final bool isPrivate;
 
+  /// Task 38 — per-user calls privacy. When false, other users cannot call
+  /// this account (start_voice_call rejects with "This user has turned off
+  /// calls"). Default true for legacy rows / cached maps without the key.
+  final bool callsEnabled;
+
   UserModel({
     required this.uid,
     required this.name,
@@ -59,6 +64,7 @@ class UserModel {
     this.blockReason,
     this.isBlockedByAdmin = false,
     this.isPrivate = false,
+    this.callsEnabled = true,
   });
 
   /// Full factory from Supabase public.users row.
@@ -106,6 +112,7 @@ class UserModel {
           ((data['username'] as String?)?.isNotEmpty == true &&
               (data['display_name'] as String? ?? data['name'] as String?)?.isNotEmpty == true),
       isPrivate: data['is_private'] as bool? ?? false,
+      callsEnabled: data['calls_enabled'] as bool? ?? true,
     );
   }
 
@@ -132,6 +139,7 @@ class UserModel {
     String? blockReason,
     bool? isBlockedByAdmin,
     bool? isPrivate,
+    bool? callsEnabled,
   }) {
     return UserModel(
       uid: uid,
@@ -160,6 +168,7 @@ class UserModel {
       blockReason: blockReason ?? this.blockReason,
       isBlockedByAdmin: isBlockedByAdmin ?? this.isBlockedByAdmin,
       isPrivate: isPrivate ?? this.isPrivate,
+      callsEnabled: callsEnabled ?? this.callsEnabled,
     );
   }
 
@@ -201,6 +210,7 @@ class UserModel {
       'block_reason': blockReason,
       'is_blocked': isBlockedByAdmin,
       'is_private': isPrivate,
+      'calls_enabled': callsEnabled,
     };
   }
 }

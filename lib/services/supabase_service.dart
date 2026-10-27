@@ -1764,6 +1764,23 @@ class SupabaseService {
     unawaited(AuthService.instance.loadProfile());
   }
 
+  /// Task 38 — per-user voice-calls privacy (Settings → Privacy & Security).
+  /// Persisted to users.calls_enabled (DEFAULT true); the server-side guard
+  /// in start_voice_call enforces it for every caller.
+  Future<void> updateCallsEnabled(bool enabled) async {
+    final uid = currentUid;
+    if (uid == null) throw Exception('Not signed in');
+    await _sb.from('users').update({'calls_enabled': enabled}).eq('uid', uid);
+    // Instant cache patch — settings screen + any profile UI reflects at once.
+    final cached = _cache['user|$uid'];
+    if (cached is UserModel) {
+      final updated = cached.copyWith(callsEnabled: enabled);
+      _cache['user|$uid'] = updated;
+      _notifyPollStreams('user|$uid', updated);
+    }
+    unawaited(AuthService.instance.loadProfile());
+  }
+
   Future<void> updateProfileImage(String? imagePath) async {
     final uid = currentUid;
     if (uid == null) return;

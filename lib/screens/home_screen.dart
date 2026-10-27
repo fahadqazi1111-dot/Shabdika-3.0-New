@@ -417,6 +417,15 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                 ),
                 const SizedBox(height: 12),
                 _buildSettingsOption(
+                  icon: Icons.shield_outlined,
+                  label: "Privacy & Security",
+                  onTap: () {
+                    Navigator.pop(sheetCtx);
+                    _showPrivacySecuritySheet();
+                  },
+                ),
+                const SizedBox(height: 12),
+                _buildSettingsOption(
                   icon: Icons.pause_circle_outline_rounded,
                   label: "Deactivate Account",
                   color: Colors.orange,
@@ -444,6 +453,122 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                     Navigator.pop(sheetCtx);
                     _confirmLogout();
                   },
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  /// Task 38 — Privacy & Security sheet. Currently hosts the per-user
+  /// Voice Calls switch (users.calls_enabled, server-enforced in
+  /// start_voice_call). Default: calls ON.
+  void _showPrivacySecuritySheet() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (sheetCtx, setSheetState) {
+          // Source of truth = live profile; optimistic flip while persisting.
+          bool callsOn = AuthService.instance.currentProfile?.callsEnabled ?? true;
+          bool busy = false;
+
+          Future<void> handleCallsToggle() async {
+            if (busy) return;
+            final newValue = !callsOn;
+            setSheetState(() { callsOn = newValue; busy = true; });
+            try {
+              await SupabaseService.instance.updateCallsEnabled(newValue);
+              if (sheetCtx.mounted) setSheetState(() => busy = false);
+            } catch (_) {
+              // Revert on failure.
+              if (sheetCtx.mounted) setSheetState(() { callsOn = !newValue; busy = false; });
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text("Couldn't update the calls setting. Please try again.", style: GoogleFonts.dmSans()),
+                    backgroundColor: Colors.redAccent,
+                  ),
+                );
+              }
+            }
+          }
+
+          return Container(
+            decoration: BoxDecoration(
+              color: AppColors.of(sheetCtx).surface,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+            ),
+            padding: const EdgeInsets.fromLTRB(24, 16, 24, 40),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(child: Container(width: 40, height: 4, decoration: BoxDecoration(color: AppColors.of(sheetCtx).border, borderRadius: BorderRadius.circular(2)))),
+                const SizedBox(height: 20),
+                Text("Privacy & Security", style: GoogleFonts.playfairDisplay(fontSize: 22, fontWeight: FontWeight.bold, color: AppColors.of(sheetCtx).text)),
+                const SizedBox(height: 4),
+                Text("Control who can reach you on \u0936\u092c\u094d\u0926\u093f\u0915\u093e", style: GoogleFonts.dmSans(fontSize: 13, color: AppColors.of(sheetCtx).muted)),
+                const SizedBox(height: 20),
+                // ── Section: CALLS ─────────────────────────────────────
+                Text("CALLS", style: GoogleFonts.dmSans(fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.2, color: AppConstants.goldColor)),
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  decoration: BoxDecoration(
+                    color: AppConstants.inkColor.withOpacity(0.05),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: AppConstants.inkColor.withOpacity(0.12)),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 40, height: 40,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: (callsOn ? AppConstants.inkColor : AppConstants.mutedColor).withOpacity(0.1),
+                        ),
+                        child: Icon(
+                          callsOn ? Icons.phone_in_talk_rounded : Icons.phone_disabled_rounded,
+                          color: callsOn ? AppConstants.inkColor : AppConstants.mutedColor,
+                          size: 20,
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              "Voice Calls",
+                              style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 15, color: AppColors.of(sheetCtx).text),
+                            ),
+                            Text(
+                              callsOn
+                                  ? "Other writers can call you"
+                                  : "Nobody can call you \u2014 they'll see that calls are off",
+                              style: GoogleFonts.dmSans(fontSize: 12, color: AppColors.of(sheetCtx).muted),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Switch(
+                        value: callsOn,
+                        onChanged: (_) => handleCallsToggle(),
+                        activeColor: AppConstants.inkColor,
+                        activeTrackColor: AppConstants.inkColor.withOpacity(0.4),
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  "When calls are off, nobody can start a call with you \u2014 they'll see \u201cThis user has turned off calls\u201d instead. Your other activity is not affected.",
+                  style: GoogleFonts.dmSans(fontSize: 11.5, color: AppColors.of(sheetCtx).muted, height: 1.5),
                 ),
               ],
             ),
