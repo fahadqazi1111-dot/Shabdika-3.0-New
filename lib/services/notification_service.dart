@@ -8,6 +8,7 @@ import 'package:flutter/services.dart'; // Shabdika 2.0: SystemSound + HapticFee
 import './auth_service.dart';
 import './supabase_service.dart';
 import '../main.dart';
+import '../utils/call_ringtone.dart';
 import '../screens/audio/live_room_screen.dart';
 import '../screens/call/voice_call_screen.dart';
 import '../services/voice_call_service.dart';
@@ -265,19 +266,17 @@ class NotificationService {
 
   void _startRingLoop() {
     _stopRingLoop();
-    _ringOnce();
-    _ringTimer = Timer.periodic(const Duration(milliseconds: 1500), (_) => _ringOnce());
-  }
-
-  void _ringOnce() {
-    // Zero new dependencies: system alert sound + strong haptic pulse.
-    SystemSound.play(SystemSoundType.alert);
-    HapticFeedback.heavyImpact();
+    // Proper ringing: bundled looping ringtone (audioplayers) instead of the
+    // near-silent system alert "tick". Haptic pulse stays on the loop.
+    CallRingtone.startIncoming();
+    _ringTimer = Timer.periodic(
+        const Duration(milliseconds: 1800), (_) => HapticFeedback.heavyImpact());
   }
 
   void _stopRingLoop() {
     _ringTimer?.cancel();
     _ringTimer = null;
+    CallRingtone.stopIncoming();
   }
 
   /// Stops the incoming-call ringtone. Called by VoiceCallScreen once the

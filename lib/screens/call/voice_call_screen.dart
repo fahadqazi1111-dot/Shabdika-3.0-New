@@ -11,6 +11,7 @@ import 'package:zego_express_engine/zego_express_engine.dart';
 
 import '../../services/voice_call_service.dart';
 import '../../services/notification_service.dart'; // Shabdika 2.0: stop ring loop
+import '../../utils/call_ringtone.dart'; // Shabdika 2.0: ringback tone
 import '../../utils/constants.dart';
 import '../../utils/time_util.dart';
 import '../../widgets/user_avatar.dart';
@@ -107,6 +108,13 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
     _startedAt = _call.startedAt;
     _state = _call.isAccepted ? CallUiState.connected : CallUiState.ringing;
 
+    // Caller ringback tone while "Ringing…" (the callee gets the full-volume
+    // ring via NotificationService). Stopped on accept / decline / timeout /
+    // dispose below.
+    if (_state == CallUiState.ringing && _call.iAmCaller(widget.myUid)) {
+      CallRingtone.startRingback();
+    }
+
     _pulse = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1600),
@@ -154,6 +162,7 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
   void dispose() {
     _ringPoll?.cancel();
     NotificationService().stopIncomingRing(); // Shabdika 2.0: ring loop off
+    CallRingtone.stopAll(); // Shabdika 2.0: ringback too (screen gone)
     _pulse.dispose();
     if (_callChannel != null) {
       VoiceCallService.unsubscribe(_callChannel!);
@@ -249,6 +258,7 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
     if (_connecting || _finished || !mounted) return;
     _connecting = true;
     NotificationService().stopIncomingRing(); // Shabdika 2.0: ring loop off
+    CallRingtone.stopRingback(); // Shabdika 2.0: ringback off
     setState(() {
       _state = CallUiState.connecting;
       _statusLine = null;
@@ -296,6 +306,7 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
   void _finish(String reason) {
     if (_finished || !mounted) return;
     _finished = true;
+    CallRingtone.stopAll(); // Shabdika 2.0: any ring tone off
     setState(() {
       _state = CallUiState.ended;
       _endText = _textForReason(reason);

@@ -96,18 +96,25 @@ class VoiceCallService {
   Future<VoiceCallModel> startCall(String calleeUid) async {
     final res = await _rpc('start_voice_call', {'p_callee_uid': calleeUid});
     final map = _mapOf(res) ?? const {};
-    // start_voice_call returns {call_id, room_id, max_seconds, callee_*, status}
-    // — normalize call_id → id so VoiceCallModel.fromMap can parse it.
+    final myUid = currentUid;
+    final me = AuthService.instance.currentProfile;
+    // start_voice_call returns {call_id, room_id, max_seconds, callee_*,
+    // status} — it does NOT echo the caller fields. Fill caller_uid/name/
+    // image from the local session, otherwise iAmCaller() is false on the
+    // caller's own device and the screen renders the CALLEE UI ("Incoming
+    // call" + Accept/Decline) instead of "Calling…" + Cancel.
     final call = VoiceCallModel.fromMap(<String, dynamic>{
       ...map,
       'id': map['call_id'] ?? map['id'],
+      'caller_uid': myUid ?? '',
+      'caller_name': (me?.name.isNotEmpty == true) ? me!.name : 'Writer',
+      'caller_image': me?.profileImageUrl,
     });
 
     // Shabdika 2.0: wake the callee's device. The server RPC only inserts a
     // notifications row — FCM push is client-dispatched in this app (same
     // pattern as likes/comments). Without this, a backgrounded/killed
     // callee never sees the call, and even a foreground callee gets no ring.
-    final myUid = currentUid;
     if (myUid != null) {
       SupabaseService.instance.dispatchCallPush(
         recipientUid: calleeUid,

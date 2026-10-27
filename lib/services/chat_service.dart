@@ -362,6 +362,18 @@ class ChatService {
     return id.toString();
   }
 
+  /// Shabdika 2.0 — send a voice note (m4a already uploaded to post_media
+  /// by the chat screen). Guards live in the send_dm_voice RPC.
+  Future<String> sendDmVoice(
+      String conversationId, String mediaUrl, int durationSeconds) async {
+    final id = await _rpc('send_dm_voice', {
+      'p_conversation_id': conversationId,
+      'p_media_url': mediaUrl,
+      'p_duration_seconds': durationSeconds,
+    });
+    return id.toString();
+  }
+
   Future<List<DmConversation>> getConversations() async {
     try {
       final res = await _sb.rpc('get_dm_conversations');
@@ -717,6 +729,11 @@ class DmMessage {
   final bool isRead;
   final bool isDeleted;
 
+  // Shabdika 2.0 — voice notes ('text' | 'voice').
+  final String messageType;
+  final String? mediaUrl;
+  final int? mediaDurationSeconds;
+
   const DmMessage({
     required this.id,
     required this.conversationId,
@@ -725,9 +742,15 @@ class DmMessage {
     required this.createdAt,
     required this.isRead,
     required this.isDeleted,
+    this.messageType = 'text',
+    this.mediaUrl,
+    this.mediaDurationSeconds,
   });
 
+  bool get isVoice => messageType == 'voice' && (mediaUrl ?? '').isNotEmpty;
+
   factory DmMessage.fromMap(Map<String, dynamic> map) {
+    final mediaUrl = map['media_url']?.toString();
     return DmMessage(
       id: map['id'].toString(),
       conversationId: map['conversation_id']?.toString() ?? '',
@@ -737,6 +760,10 @@ class DmMessage {
           DateTime.now(),
       isRead: map['is_read'] == true,
       isDeleted: map['is_deleted'] == true,
+      messageType: map['message_type']?.toString() ?? 'text',
+      mediaUrl: (mediaUrl == null || mediaUrl.isEmpty) ? null : mediaUrl,
+      mediaDurationSeconds:
+          (map['media_duration_seconds'] as num?)?.toInt(),
     );
   }
 }
