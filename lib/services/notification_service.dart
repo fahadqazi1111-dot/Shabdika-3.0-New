@@ -1,8 +1,10 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart'; // Shabdika 2.0: SystemSound + HapticFeedback (call ring)
 import './auth_service.dart';
 import './supabase_service.dart';
 import '../main.dart';
@@ -64,6 +66,10 @@ class NotificationService {
     );
 
     FirebaseMessaging.onMessage.listen((RemoteMessage message) {
+      // Shabdika 2.0: foreground call invites are handled by the realtime
+      // INSERT listener below (full-screen ringing UI) — showing a local
+      // notification too would double up the UI.
+      if (message.data['type'] == 'call') return;
       final notification = message.notification;
       if (notification == null) return;
       // Use FCM message ID for deduplication — same message won't stack.
@@ -137,7 +143,13 @@ class NotificationService {
       // The voice_calls SELECT policy restricts rows to participants, so a
       // stale/expired call surfaces as null or a non-ringing status.
       if (type == 'call' && targetId != null) {
-        final uid = AuthService.instance.currentUid;
+        // Shabdika 2.0: cold-start race — session restore may still be in
+        // flight when the user taps a call notification. Retry briefly.
+        String? uid = AuthService.instance.currentUid;
+        for (int i = 0; i < 6 && uid == null; i++) {
+          await Future.delayed(const Duration(milliseconds: 500));
+          uid = AuthService.instance.currentUid;
+        }
         if (uid == null || !context.mounted) return;
         final VoiceCallModel? call;
         try {
@@ -246,6 +258,53 @@ class NotificationService {
 
   RealtimeChannel? _notificationChannel;
 
+  // ── Shabdika 2.0: incoming-call ring loop ────────────────────────────
+  Timer? _ringTimer;
+
+  void _startRingLoop() {
+    _stopRingLoop();
+    _ringOnce();
+    _ringTimer = Timer.periodic(const Duration(milliseconds: 1500), (_) => _ringOnce());
+  }
+
+  void _ringOnce() {
+    // Zero new dependencies: system alert sound + strong haptic pulse.
+    SystemSound.play(SystemSoundType.alert);
+    HapticFeedback.heavyImpact();
+  }
+
+  void _stopRingLoop() {
+    _ringTimer?.cancel();
+    _ringTimer = null;
+  }
+
+  /// Stops the incoming-call ringtone. Called by VoiceCallScreen once the
+  /// call is accepted/declined/ended (or its dispose).
+  void stopIncomingRing() => _stopRingLoop();
+
+  /// Shabdika 2.0: a 'call' notifications row was INSERTed live → fetch the
+  /// voice_calls row and open the full-screen ringing UI with a ring loop.
+  /// (Before this, foreground callees only got a tappable banner — the
+  /// "ring" everyone expects.)
+  Future<void> _handleIncomingCallRealtime(String callId) async {
+    try {
+      final uid = AuthService.instance.currentUid;
+      if (uid == null) return;
+      final call = await VoiceCallService.instance.getCall(callId);
+      if (call == null || !call.isRinging || call.calleeUid != uid) return;
+      final nav = ShabkadaApp.navigatorKey.currentState;
+      if (nav == null) return;
+      _startRingLoop();
+      await nav.push(MaterialPageRoute(
+        builder: (_) => VoiceCallScreen(call: call, myUid: uid, isCaller: false),
+      ));
+      _stopRingLoop();
+    } catch (e) {
+      debugPrint('NotificationService._handleIncomingCallRealtime: $e');
+      _stopRingLoop();
+    }
+  }
+
   void startRealtimeListener(String uid) {
     _notificationChannel?.unsubscribe();
 
@@ -269,6 +328,12 @@ class NotificationService {
             final targetId = data['target_id']?.toString();
             final senderName = data['sender_name']?.toString() ?? 'Someone';
             final content = data['content']?.toString();
+
+            // Shabdika 2.0: full-screen incoming call — NOT a banner.
+            if (type == 'call' && targetId != null) {
+              _handleIncomingCallRealtime(targetId);
+              return;
+            }
 
             String title = 'शब्दिका';
             String body = 'You have a new interaction';
@@ -309,11 +374,6 @@ class NotificationService {
               case 'admin':
                 title = senderName; // admin stores the custom notification title in sender_name
                 body = content ?? 'You have a message from admin';
-                break;
-              case 'call':
-                // PRD §10 — foreground incoming-call heads-up.
-                title = senderName;
-                body = content ?? 'Incoming voice call 📞';
                 break;
               default:
                 if (data['title'] != null) title = data['title'].toString();

@@ -126,24 +126,44 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Preview card
+                // Preview card — photo/reel posts preview their media;
+                // text posts preview the poem body.
                 Container(
-                  height: 120,
+                  height: 140,
                   width: double.infinity,
                   decoration: BoxDecoration(
                     color: _parseBgColor(widget.post.backgroundColor),
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  padding: const EdgeInsets.all(16),
-                  child: Center(
-                    child: Text(
-                      widget.post.content ?? "",
-                      maxLines: 4,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: GoogleFonts.getFont(widget.post.fontStyle ?? 'DM Sans', color: Colors.white, fontSize: 12),
-                    ),
-                  ),
+                  padding: const EdgeInsets.all(8),
+                  child: (widget.post.type == 'photo' || widget.post.type == 'reel') &&
+                          (widget.post.coverImageUrl?.isNotEmpty ?? false)
+                      ? ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              Image(
+                                image: ImageUtil.getImageProvider(widget.post.coverImageUrl!),
+                                fit: BoxFit.cover,
+                              ),
+                              if (widget.post.type == 'reel')
+                                const Center(
+                                  child: Icon(Icons.play_circle_fill_rounded,
+                                      color: Colors.white70, size: 42),
+                                ),
+                            ],
+                          ),
+                        )
+                      : Center(
+                          child: Text(
+                            widget.post.content ?? "",
+                            maxLines: 4,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: GoogleFonts.getFont(widget.post.fontStyle ?? 'DM Sans', color: Colors.white, fontSize: 12),
+                          ),
+                        ),
                 ),
                 const SizedBox(height: 24),
                 Text("Caption", style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 16, color: col.text)),

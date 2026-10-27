@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:permission_handler/permission_handler.dart'; // Shabdika 2.0: mic permission
 import '../../services/chat_service.dart';
 import '../../services/voice_call_service.dart';
 import '../../utils/app_theme.dart';
@@ -293,6 +294,19 @@ class _DmChatScreenState extends State<DmChatScreen> {
     }
     final uid = _chat.currentUid;
     if (uid == null) return;
+
+    // Shabdika 2.0: mic permission BEFORE the call screen opens — Android
+    // never prompts on its own, and without it the call connects silently
+    // with no audio.
+    try {
+      final mic = await Permission.microphone.request();
+      if (!mic.isGranted) {
+        _toast('Call ke liye microphone permission chahiye', error: true);
+        return;
+      }
+    } catch (e) {
+      debugPrint('mic permission: $e');
+    }
 
     // Small loading dialog while the RPCs run.
     showDialog(

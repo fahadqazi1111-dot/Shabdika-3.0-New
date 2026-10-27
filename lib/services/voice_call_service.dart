@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../utils/time_util.dart';
+import 'auth_service.dart'; // Shabdika 2.0: call-invite push
+import 'supabase_service.dart'; // Shabdika 2.0: call-invite push
 
 /// ─────────────────────────────────────────────────────────────────────────
 /// SHABDIKA 2.0 — 1:1 voice call service (Phase 4, PRD §10).
@@ -96,10 +98,25 @@ class VoiceCallService {
     final map = _mapOf(res) ?? const {};
     // start_voice_call returns {call_id, room_id, max_seconds, callee_*, status}
     // — normalize call_id → id so VoiceCallModel.fromMap can parse it.
-    return VoiceCallModel.fromMap(<String, dynamic>{
+    final call = VoiceCallModel.fromMap(<String, dynamic>{
       ...map,
       'id': map['call_id'] ?? map['id'],
     });
+
+    // Shabdika 2.0: wake the callee's device. The server RPC only inserts a
+    // notifications row — FCM push is client-dispatched in this app (same
+    // pattern as likes/comments). Without this, a backgrounded/killed
+    // callee never sees the call, and even a foreground callee gets no ring.
+    final myUid = currentUid;
+    if (myUid != null) {
+      SupabaseService.instance.dispatchCallPush(
+        recipientUid: calleeUid,
+        senderName: AuthService.instance.currentProfile?.name ?? 'Someone',
+        callId: call.id,
+        senderUid: myUid,
+      );
+    }
+    return call;
   }
 
   /// Callee accepts a ringing call (status → accepted, started_at set).

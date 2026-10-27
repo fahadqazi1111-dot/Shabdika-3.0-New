@@ -907,6 +907,27 @@ class SupabaseService {
     }
   }
 
+  /// ── Shabdika 2.0: Reels ────────────────────────────────────────────
+  /// Instagram-style vertical feed source: published public ORIGINAL reel
+  /// posts, newest first. Reels are normal posts (type='reel') so all social
+  /// features (likes/comments/reposts) already work on them.
+  Future<List<PostModel>> getReelsPosts({int limit = 50, int offset = 0}) async {
+    try {
+      final data = await _sb.from('posts').select()
+          .eq('type', 'reel')
+          .eq('status', 'published')
+          .eq('is_public', true)
+          .eq('is_original', true)
+          .eq('is_deleted', false)
+          .order('created_at', ascending: false)
+          .range(offset, offset + limit - 1);
+      return await _filterFeedPosts(data);
+    } catch (e) {
+      print('SupabaseService.getReelsPosts: $e');
+      return [];
+    }
+  }
+
   /// ── Shabdika 2.0: paginated page of one author's posts (profile grids) ──
   /// Mirrors getUserPostsStream filtering but fetches only [limit] rows from
   /// [offset], enabling infinite scroll on profile publication lists.
@@ -2349,7 +2370,9 @@ class SupabaseService {
           'author_uid': post.authorUid, 'author_name': post.authorName,
           'author_image': post.authorImage, 'title': post.title, 'content': post.content,
           'type': post.type, 'category': post.category, 'cover_image_url': post.coverImageUrl,
-          'audio_url': post.audioUrl, 'original_post_id': targetId, 'reposted_by_uid': uid,
+          'audio_url': post.audioUrl, 'video_url': post.videoUrl,
+          'video_duration_seconds': post.videoDurationSeconds,
+          'original_post_id': targetId, 'reposted_by_uid': uid,
           'reposted_by_name': AuthService.instance.currentProfile?.name ?? 'Someone',
           'reposted_by_image': AuthService.instance.currentProfile?.profileImageUrl,
           'created_at': DateTime.now().toUtc().toIso8601String(),
@@ -2831,6 +2854,10 @@ class SupabaseService {
           title = 'Someone loves your work!';
           body = '$senderName liked your post';
           break;
+        case 'call': // Shabdika 2.0 — voice-call invite (high priority)
+          title = senderName;
+          body = content ?? 'Incoming voice call 📞';
+          break;
         case 'comment':
           title = 'New comment on your post';
           body = '$senderName commented: ${content ?? ''}';
@@ -2949,6 +2976,27 @@ class SupabaseService {
     } catch (e) {
       print('SupabaseService._dispatchPushNotification: $e');
     }
+  }
+
+  /// Shabdika 2.0 — voice-call invite push.
+  /// Fired by VoiceCallService.startCall right after the server RPC inserts
+  /// the ringing row. Without this the callee's device NEVER wakes up when
+  /// the app is backgrounded/terminated (the push pipeline is
+  /// client-dispatched for this app — same pattern as likes/comments).
+  void dispatchCallPush({
+    required String recipientUid,
+    required String senderName,
+    required String callId,
+    required String senderUid,
+  }) {
+    _dispatchPushNotification(
+      recipientUid: recipientUid,
+      senderName: senderName,
+      type: 'call',
+      targetId: callId,
+      content: 'Incoming voice call 📞',
+      senderUid: senderUid,
+    );
   }
 
   Stream<Map<String, dynamic>> getAdminStatsStream() {

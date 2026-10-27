@@ -24,6 +24,7 @@ import '../../utils/sound_util.dart';
 import '../profile/user_list_screen.dart';
 import '../post_detail_screen.dart';
 import '../audio/live_explore_screen.dart';
+import '../reels/reels_viewer_screen.dart'; // Shabdika 2.0: reels
 import 'user_search_screen.dart';
 import '../edit_post_screen.dart';
 import '../../widgets/badge_icon.dart';
@@ -614,6 +615,16 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
             );
           },
         ),
+        // Shabdika 2.0: Reels — Instagram-style vertical video feed,
+        // placed right BEFORE the inbox (Messages) bubble.
+        IconButton(
+          tooltip: 'Reels',
+          onPressed: () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const ReelsViewerScreen()),
+          ),
+          icon: const Icon(Icons.movie_filter_rounded, color: AppConstants.inkColor),
+        ),
         // Shabdika 2.0: inbox (Messages) — sits right after the notification bell.
         Stack(
           clipBehavior: Clip.none,
@@ -1102,11 +1113,15 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
     final post = _localPostUpdates[rawPost.id] ?? rawPost;
     // Guard: never render a visually empty post card
     final bool isAudio = post.type == 'audio';
+    final bool isReel = post.type == 'reel'; // Shabdika 2.0
+    final bool isPhoto = post.type == 'photo'; // Shabdika 2.0
     final hasImage = post.coverImageUrl != null && post.coverImageUrl!.isNotEmpty;
     final bool isRepost = post.repostedByUid != null;
     final bool hasContent = isAudio
         ? (post.audioUrl != null && post.audioUrl!.isNotEmpty)
-        : (hasImage || (post.content != null && post.content!.trim().isNotEmpty) || (post.title != null && post.title!.trim().isNotEmpty));
+        : isReel
+            ? (post.videoUrl != null && post.videoUrl!.isNotEmpty)
+            : (hasImage || (post.content != null && post.content!.trim().isNotEmpty) || (post.title != null && post.title!.trim().isNotEmpty));
     if (!hasContent) return const SizedBox.shrink();
 
     return Container(
@@ -1121,9 +1136,20 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
               child: Row(
                 children: [
-                  // Reposters avatars (up to 3)
+                  // Reposters avatars (up to 3) — deduped: when this card IS a
+                  // repost row (original not in feed), `post` itself is also in
+                  // `reposters`, which used to render the same DP twice.
                   ...(() {
-                    final allReposters = isRepost ? [post, ...reposters] : reposters;
+                    final seen = <String>{};
+                    final allReposters = <PostModel>[
+                      if (isRepost) post,
+                      ...reposters,
+                    ].where((r) {
+                      final key = (r.repostedByUid != null && r.repostedByUid!.isNotEmpty)
+                          ? r.repostedByUid!
+                          : r.id;
+                      return seen.add(key);
+                    }).toList();
                     return allReposters.take(3).map((r) => Padding(
                       padding: const EdgeInsets.only(right: 4),
                       child: CircleAvatar(
@@ -1282,6 +1308,85 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
                     padding: const EdgeInsets.all(16),
                     child: SoulfulAudioPlayer(post: post),
                   ),
+                ] else if (isReel) ...[
+                  // Shabdika 2.0: reel preview — tap opens the Instagram-style
+                  // vertical reels viewer (inner GestureDetector wins the tap).
+                  AspectRatio(
+                    aspectRatio: 0.9,
+                    child: GestureDetector(
+                      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ReelsViewerScreen(initialPostId: post.id))),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          hasImage
+                              ? Image(image: ImageUtil.getImageProvider(post.coverImageUrl!), fit: BoxFit.cover)
+                              : Container(color: Colors.black),
+                          // Bottom gradient + duration badge
+                          Positioned(
+                            left: 0, right: 0, bottom: 0,
+                            child: Container(
+                              height: 70,
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [Colors.transparent, Colors.black.withValues(alpha: 0.55)],
+                                ),
+                              ),
+                            ),
+                          ),
+                          Center(
+                            child: Container(
+                              width: 62,
+                              height: 62,
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.45),
+                                shape: BoxShape.circle,
+                                border: Border.all(color: Colors.white70, width: 1.6),
+                              ),
+                              child: const Icon(Icons.play_arrow_rounded, size: 40, color: Colors.white),
+                            ),
+                          ),
+                          Positioned(
+                            right: 12,
+                            bottom: 12,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.55),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.movie_rounded, size: 12, color: Colors.white70),
+                                  const SizedBox(width: 4),
+                                  Text('REEL', style: GoogleFonts.dmSans(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.white70, letterSpacing: 1)),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ] else if (isPhoto) ...[
+                  // Shabdika 2.0: photo post — the picture IS the post.
+                  AspectRatio(
+                    aspectRatio: 0.9,
+                    child: Image(
+                      image: ImageUtil.getImageProvider(post.coverImageUrl!),
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  if ((post.caption ?? post.content ?? post.title ?? '').trim().isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                      child: Text(
+                        (post.caption ?? post.content ?? post.title!).trim(),
+                        style: GoogleFonts.dmSans(fontSize: 13.5, height: 1.45, color: AppColors.of(context).text),
+                      ),
+                    ),
                 ] else ...[
                   // Large Poetry Impact Card (Instagram style)
                   AspectRatio(

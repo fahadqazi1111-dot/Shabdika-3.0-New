@@ -6,9 +6,10 @@ class PostModel {
   final String authorName;
   final String? authorUsername;
   final String? authorImage;
-  final String type; // 'poetry', 'audio'
+  final String type; // 'poetry', 'audio', 'photo', 'reel'
   final String? content; 
   final String? audioUrl; 
+  final String? videoUrl; // Shabdika 2.0: reels — uploaded MP4 (post_media bucket)
   final String? title;
   final String category;
   final List<String> tags;
@@ -36,6 +37,7 @@ class PostModel {
   final String? backgroundColor;
   final String? textColor;
   final int? audioDurationSeconds;
+  final int? videoDurationSeconds; // Shabdika 2.0: reels
   final bool authorIsVerified;
   final bool authorIsAdmin;
   final String? caption;
@@ -51,6 +53,7 @@ class PostModel {
     required this.type,
     this.content,
     this.audioUrl,
+    this.videoUrl,
     this.title,
     required this.category,
     this.tags = const [],
@@ -78,6 +81,7 @@ class PostModel {
     this.backgroundColor,
     this.textColor,
     this.audioDurationSeconds,
+    this.videoDurationSeconds,
     this.authorIsVerified = false,
     this.authorIsAdmin = false,
     this.mentions = const [],
@@ -94,6 +98,7 @@ class PostModel {
     String? type,
     String? content,
     String? audioUrl,
+    String? videoUrl,
     String? title,
     String? category,
     List<String>? tags,
@@ -121,6 +126,7 @@ class PostModel {
     String? backgroundColor,
     String? textColor,
     int? audioDurationSeconds,
+    int? videoDurationSeconds,
     bool? authorIsVerified,
     bool? authorIsAdmin,
     List<String>? mentions,
@@ -136,6 +142,7 @@ class PostModel {
       type: type ?? this.type,
       content: content ?? this.content,
       audioUrl: audioUrl ?? this.audioUrl,
+      videoUrl: videoUrl ?? this.videoUrl,
       title: title ?? this.title,
       category: category ?? this.category,
       tags: tags ?? this.tags,
@@ -163,6 +170,7 @@ class PostModel {
       backgroundColor: backgroundColor ?? this.backgroundColor,
       textColor: textColor ?? this.textColor,
       audioDurationSeconds: audioDurationSeconds ?? this.audioDurationSeconds,
+      videoDurationSeconds: videoDurationSeconds ?? this.videoDurationSeconds,
       authorIsVerified: authorIsVerified ?? this.authorIsVerified,
       authorIsAdmin: authorIsAdmin ?? this.authorIsAdmin,
       mentions: mentions ?? this.mentions,
@@ -181,6 +189,7 @@ class PostModel {
       type: data['type'] ?? 'poetry',
       content: data['content'],
       audioUrl: data['audio_url'],
+      videoUrl: data['video_url'],
       title: data['title'],
       category: data['category'] ?? 'Poetry',
       tags: List<String>.from(data['tags'] ?? []),
@@ -210,6 +219,7 @@ class PostModel {
       backgroundColor: data['background_color'],
       textColor: data['text_color'],
       audioDurationSeconds: data['audio_duration_seconds'] as int?,
+      videoDurationSeconds: data['video_duration_seconds'] as int?,
       authorIsVerified: data['author_is_verified'] ?? false,
       authorIsAdmin: data['author_is_admin'] ?? false,
       mentions: List<String>.from(data['mentions'] ?? []),
@@ -229,6 +239,7 @@ class PostModel {
       'type': type,
       'content': content,
       'audio_url': audioUrl,
+      'video_url': videoUrl,
       'title': title,
       'category': category,
       'tags': tags,
@@ -246,6 +257,7 @@ class PostModel {
       'background_color': backgroundColor,
       'text_color': textColor,
       'audio_duration_seconds': audioDurationSeconds,
+      'video_duration_seconds': videoDurationSeconds,
       'author_is_verified': authorIsVerified,
       'author_is_admin': authorIsAdmin,
       'mentions': mentions,
@@ -264,6 +276,7 @@ class PostModel {
       'type': type,
       'content': content,
       'audio_url': audioUrl,
+      'video_url': videoUrl,
       'title': title,
       'category': category,
       'tags': tags,
@@ -291,6 +304,7 @@ class PostModel {
       'background_color': backgroundColor,
       'text_color': textColor,
       'audio_duration_seconds': audioDurationSeconds,
+      'video_duration_seconds': videoDurationSeconds,
       'author_is_verified': authorIsVerified,
       'author_is_admin': authorIsAdmin,
       'mentions': mentions,

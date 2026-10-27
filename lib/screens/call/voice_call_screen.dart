@@ -5,10 +5,12 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:permission_handler/permission_handler.dart'; // Shabdika 2.0: mic runtime permission
 import 'package:supabase_flutter/supabase_flutter.dart' show RealtimeChannel;
 import 'package:zego_express_engine/zego_express_engine.dart';
 
 import '../../services/voice_call_service.dart';
+import '../../services/notification_service.dart'; // Shabdika 2.0: stop ring loop
 import '../../utils/constants.dart';
 import '../../utils/time_util.dart';
 import '../../widgets/user_avatar.dart';
@@ -83,6 +85,11 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
   // RINGING pulse/glow loop (1.6s repeat-reverse, per spec).
   late final AnimationController _pulse;
 
+  // Shabdika 2.0: ringing-state reconciliation poll — if the realtime
+  // UPDATE is missed (websocket drop/Doze), poll the row so accept/decline
+  // still lands and the caller doesn't hang on "Ringing…" forever.
+  Timer? _ringPoll;
+
   String get _otherUid => _call.otherUid(widget.myUid);
   String get _peerName => _call.otherName(widget.myUid);
   String get _peerImage => _call.otherImage(widget.myUid) ?? '';
@@ -114,6 +121,22 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
       onError: () {},
     );
 
+    // Shabdika 2.0: reconciliation poll while ringing (see _ringPoll note).
+    if (_state == CallUiState.ringing) {
+      _ringPoll = Timer.periodic(const Duration(seconds: 3), (_) async {
+        if (!mounted || _finished || _state != CallUiState.ringing) return;
+        try {
+          final fresh = await VoiceCallService.instance.getCall(_call.id);
+          if (fresh == null || !mounted || _finished) return;
+          if (fresh.isAccepted && _state == CallUiState.ringing) {
+            _beginConnect();
+          } else if (!fresh.isActive) {
+            _finish(fresh.status);
+          }
+        } catch (_) {}
+      });
+    }
+
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (_call.isAccepted) {
@@ -129,6 +152,8 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
 
   @override
   void dispose() {
+    _ringPoll?.cancel();
+    NotificationService().stopIncomingRing(); // Shabdika 2.0: ring loop off
     _pulse.dispose();
     if (_callChannel != null) {
       VoiceCallService.unsubscribe(_callChannel!);
@@ -191,6 +216,7 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
   /// Callee ACCEPT → server accept → connect → start engine.
   Future<void> _accept() async {
     if (_state != CallUiState.ringing) return;
+    NotificationService().stopIncomingRing(); // Shabdika 2.0: silence the ring
     try {
       await VoiceCallService.instance.answerCall(_call.id);
     } on VoiceCallException catch (e) {
@@ -208,6 +234,7 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
 
   /// Callee DECLINE → record reason → leave immediately (per spec).
   Future<void> _decline() async {
+    NotificationService().stopIncomingRing(); // Shabdika 2.0: silence the ring
     await _endCallOnServer(VoiceCallService.reasonDeclined);
     if (mounted) Navigator.pop(context);
   }
@@ -221,6 +248,7 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
   void _beginConnect() {
     if (_connecting || _finished || !mounted) return;
     _connecting = true;
+    NotificationService().stopIncomingRing(); // Shabdika 2.0: ring loop off
     setState(() {
       _state = CallUiState.connecting;
       _statusLine = null;
@@ -326,6 +354,19 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
   Future<void> _startEngine() async {
     if (_engineStarted) return;
     _engineStarted = true;
+
+    // Shabdika 2.0: RECORD_AUDIO runtime permission — Android only prompts
+    // when explicitly requested, and this call flow never did, so Zego's
+    // startPublishingStream failed silently ("connected" call, no audio).
+    try {
+      final mic = await Permission.microphone.request();
+      if (!mic.isGranted) {
+        throw Exception('Microphone permission is required for calls.');
+      }
+    } catch (e) {
+      debugPrint('mic permission: $e');
+      rethrow;
+    }
 
     final myZegoId = _zegoUid(widget.myUid);
     final peerZegoId = _zegoUid(_otherUid);

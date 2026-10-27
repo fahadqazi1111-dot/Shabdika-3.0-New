@@ -22,6 +22,7 @@ import '../screens/rewards/rewards_dashboard_screen.dart';
 import '../widgets/writing_stats_widget.dart';
 import '../services/chat_service.dart';
 import '../screens/chat/dm_chat_screen.dart';
+import '../screens/reels/reels_viewer_screen.dart'; // Shabdika 2.0: reels
 
 class ProfileScreen extends StatefulWidget {
   final String? uid;
@@ -1279,6 +1280,7 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
 
   Widget _buildGridCell(PostModel post, {bool selectable = false, List<PostModel>? pagerPosts, int pagerIndex = 0}) {
     final isAudio = post.type == 'audio';
+    final isReel = post.type == 'reel'; // Shabdika 2.0
     final hasImage = post.coverImageUrl != null && post.coverImageUrl!.isNotEmpty;
     final isSelected = _selectedPostIds.contains(post.id);
 
@@ -1309,6 +1311,14 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
             }
           });
         } else {
+          // Shabdika 2.0: reels open in the Instagram-style reels viewer.
+          if (isReel) {
+            Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => ReelsViewerScreen(initialPostId: post.id)),
+            );
+            return;
+          }
           // Instagram-style: open this post inside a vertical pager that
           // also contains the rest of this grid's posts (swipe up/down).
           if (pagerPosts != null && pagerPosts.length > 1) {
@@ -1357,6 +1367,20 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                         ),
                       ),
           ),
+          // Shabdika 2.0: reel badge on grid cells
+          if (isReel)
+            Positioned(
+              top: 5,
+              right: 5,
+              child: Container(
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(5),
+                ),
+                child: const Icon(Icons.play_arrow_rounded, size: 14, color: Colors.white),
+              ),
+            ),
           // Selection overlay
           if (selectable && _isSelectionMode) ...[
             Positioned.fill(child: Container(color: isSelected ? AppConstants.inkColor.withValues(alpha: 0.35) : Colors.transparent)),

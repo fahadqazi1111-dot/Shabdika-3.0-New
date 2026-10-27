@@ -7,6 +7,7 @@ import '../../utils/app_theme.dart';
 
 import 'poetry_editor_screen.dart';
 import 'audio_recorder_screen.dart';
+import 'media_upload_flow.dart'; // Shabdika 2.0: photo posts + reels
 import '../audio/live_room_entry_screen.dart';
 import '../main/home_feed_screen.dart';
 import '../../services/firestore_service.dart';
@@ -106,6 +107,31 @@ class CreateChoiceSheet extends StatelessWidget {
                   subtitle: "Narrated Journeys",
                   color: const Color(0xFF4CAF50),
                   onTap: () => _handlePoetryCreate(context, 'Story'),
+                ),
+                // Shabdika 2.0: gallery photo posts + Instagram-style reels
+                _buildOption(
+                  context: context,
+                  icon: Icons.photo_rounded,
+                  label: "Upload Photo",
+                  subtitle: "Share a picture",
+                  color: const Color(0xFF00897B),
+                  onTap: () {
+                    final nav = Navigator.of(context);
+                    nav.pop(); // close the sheet first
+                    startPhotoPost(nav.context);
+                  },
+                ),
+                _buildOption(
+                  context: context,
+                  icon: Icons.movie_creation_rounded,
+                  label: "Add Reel",
+                  subtitle: "Short videos",
+                  color: const Color(0xFFE91E63),
+                  onTap: () {
+                    final nav = Navigator.of(context);
+                    nav.pop(); // close the sheet first
+                    startReelPost(nav.context);
+                  },
                 ),
               ],
             ),

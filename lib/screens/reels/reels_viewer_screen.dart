@@ -1,0 +1,552 @@
+// ignore_for_file: deprecated_member_use, use_build_context_synchronously
+
+import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:video_player/video_player.dart';
+
+import '../../models/post_model.dart';
+import '../../services/auth_service.dart';
+import '../../services/supabase_service.dart';
+import '../../utils/image_util.dart';
+import '../../widgets/comments_bottom_sheet.dart';
+import '../../widgets/user_avatar.dart';
+import '../home_screen.dart'; // ProfileScreen
+
+/// ─────────────────────────────────────────────────────────────────────────
+/// SHABDIKA 2.0 — Reels viewer (Instagram-style).
+///   • Full-screen vertical snap pager of `type='reel'` posts
+///   • Video plays on the ACTIVE page only (loop, tap = play/pause,
+///     double-tap = like); neighbours stay on their thumbnail
+///   • Reuses the whole posts social graph: like / comments / share
+/// ─────────────────────────────────────────────────────────────────────────
+
+class ReelsViewerScreen extends StatefulWidget {
+  /// Optional: scroll to this reel when the viewer opens (profile-grid taps).
+  final String? initialPostId;
+  const ReelsViewerScreen({super.key, this.initialPostId});
+
+  @override
+  State<ReelsViewerScreen> createState() => _ReelsViewerScreenState();
+}
+
+class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
+  final SupabaseService _supabaseService = SupabaseService.instance;
+  final PageController _pageController = PageController();
+
+  late final Future<List<PostModel>> _future;
+  List<PostModel> _reels = const [];
+
+  // Local social-state overlays (optimistic, seeded from batch fetch)
+  final Map<String, bool> _liked = {};
+  final Map<String, int> _likeOverrides = {};
+
+  int _activeIndex = 0;
+  bool _muted = false;
+  bool _jumped = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final uid = AuthService.instance.currentUid;
+    _future = _supabaseService.getReelsPosts();
+    _future.then((reels) async {
+      if (!mounted) return;
+      setState(() => _reels = reels);
+      if (reels.isNotEmpty && uid != null) {
+        try {
+          final state = await _supabaseService
+              .getBatchSocialState(reels.map((r) => r.id).toList());
+          if (mounted) setState(() => _liked.addAll(state['liked'] ?? {}));
+        } catch (_) {}
+      }
+      // Jump to the tapped reel (profile grid entry point).
+      final target = widget.initialPostId;
+      if (target != null && !_jumped && mounted) {
+        final idx = reels.indexWhere((r) => r.id == target);
+        if (idx > 0) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) {
+              _jumped = true;
+              _pageController.jumpToPage(idx);
+              setState(() => _activeIndex = idx);
+            }
+          });
+        }
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  void _toggleLike(PostModel post) {
+    final was = _liked[post.id] ?? false;
+    setState(() {
+      _liked[post.id] = !was;
+      final base = _likeOverrides[post.id] ?? post.likesCount;
+      _likeOverrides[post.id] = was ? (base - 1) : (base + 1);
+    });
+    _supabaseService.toggleLike(post.id);
+  }
+
+  void _openComments(PostModel post) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => CommentsBottomSheet(postId: post.id),
+    );
+  }
+
+  Future<void> _share(PostModel post) async {
+    await SharePlus.instance.share(ShareParams(
+      text: 'https://shabkda-4a767.web.app/post/${post.id}',
+    ));
+    _supabaseService.incrementShareCount(post.id);
+  }
+
+  void _openAuthorProfile(PostModel post) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => ProfileScreen(uid: post.authorUid)),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: FutureBuilder<List<PostModel>>(
+        future: _future,
+        builder: (context, snap) {
+          if (snap.connectionState != ConnectionState.done && _reels.isEmpty) {
+            return const Center(
+                child: CircularProgressIndicator(
+                    strokeWidth: 2.5, color: Colors.white70));
+          }
+          if (_reels.isEmpty) {
+            return SafeArea(
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.movie_filter_outlined,
+                        size: 56, color: Colors.white24),
+                    const SizedBox(height: 12),
+                    Text('No reels yet',
+                        style: GoogleFonts.dmSans(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white70)),
+                    const SizedBox(height: 4),
+                    Text('Be the first — tap + and pick "Add Reel"',
+                        style: GoogleFonts.dmSans(
+                            fontSize: 12, color: Colors.white38)),
+                  ],
+                ),
+              ),
+            );
+          }
+
+          final activeReel =
+              _activeIndex < _reels.length ? _reels[_activeIndex] : null;
+
+          return Stack(
+            children: [
+              PageView.builder(
+                controller: _pageController,
+                scrollDirection: Axis.vertical,
+                itemCount: _reels.length,
+                onPageChanged: (i) => setState(() => _activeIndex = i),
+                itemBuilder: (context, i) {
+                  final post = _reels[i];
+                  return _ReelPage(
+                    key: ValueKey(post.id),
+                    post: post,
+                    isActive: i == _activeIndex,
+                    muted: _muted,
+                    liked: _liked[post.id] ?? false,
+                    likeCount: _likeOverrides[post.id] ?? post.likesCount,
+                    onToggleLike: () => _toggleLike(post),
+                    onOpenComments: () => _openComments(post),
+                    onShare: () => _share(post),
+                    onOpenProfile: () => _openAuthorProfile(post),
+                  );
+                },
+              ),
+
+              // Top bar: back + title + mute
+              SafeArea(
+                child: Row(
+                  children: [
+                    IconButton(
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.arrow_back_rounded,
+                          color: Colors.white, size: 24),
+                    ),
+                    const SizedBox(width: 4),
+                    Text('Reels',
+                        style: GoogleFonts.dmSans(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white)),
+                    const Spacer(),
+                    IconButton(
+                      onPressed: () => setState(() => _muted = !_muted),
+                      icon: Icon(
+                        _muted
+                            ? Icons.volume_off_rounded
+                            : Icons.volume_up_rounded,
+                        color: Colors.white,
+                        size: 22,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                ),
+              ),
+
+              // Counter pill (like "2 / 17")
+              if (activeReel != null)
+                Positioned(
+                  top: MediaQuery.of(context).padding.top + 6,
+                  left: 0,
+                  right: 0,
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.35),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Text(
+                        '${_activeIndex + 1} / ${_reels.length}',
+                        style: GoogleFonts.dmSans(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white70),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// One full-screen reel page
+// ═══════════════════════════════════════════════════════════════════════════
+
+class _ReelPage extends StatefulWidget {
+  final PostModel post;
+  final bool isActive;
+  final bool muted;
+  final bool liked;
+  final int likeCount;
+  final VoidCallback onToggleLike;
+  final VoidCallback onOpenComments;
+  final VoidCallback onShare;
+  final VoidCallback onOpenProfile;
+
+  const _ReelPage({
+    super.key,
+    required this.post,
+    required this.isActive,
+    required this.muted,
+    required this.liked,
+    required this.likeCount,
+    required this.onToggleLike,
+    required this.onOpenComments,
+    required this.onShare,
+    required this.onOpenProfile,
+  });
+
+  @override
+  State<_ReelPage> createState() => _ReelPageState();
+}
+
+class _ReelPageState extends State<_ReelPage> {
+  VideoPlayerController? _controller;
+  bool _ready = false;
+  bool _failed = false;
+  bool _showPlayIcon = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _init();
+  }
+
+  Future<void> _init() async {
+    final url = widget.post.videoUrl;
+    if (url == null || url.isEmpty) {
+      if (mounted) setState(() => _failed = true);
+      return;
+    }
+    final c = VideoPlayerController.networkUrl(Uri.parse(url));
+    try {
+      await c.initialize();
+      await c.setLooping(true);
+      if (!mounted) {
+        c.dispose();
+        return;
+      }
+      setState(() {
+        _controller = c;
+        _ready = true;
+      });
+      _applyActiveState();
+    } catch (e) {
+      debugPrint('ReelPage init: $e');
+      if (mounted) setState(() => _failed = true);
+    }
+  }
+
+  void _applyActiveState() {
+    final c = _controller;
+    if (c == null || !c.value.isInitialized) return;
+    if (widget.isActive) {
+      c.setVolume(widget.muted ? 0.0 : 1.0);
+      if (!c.value.isPlaying) c.play();
+    } else {
+      if (c.value.isPlaying) c.pause();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _ReelPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isActive != widget.isActive ||
+        oldWidget.muted != widget.muted) {
+      _applyActiveState();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  void _togglePlay() {
+    final c = _controller;
+    if (c == null || !c.value.isInitialized) return;
+    if (c.value.isPlaying) {
+      c.pause();
+    } else {
+      c.play();
+    }
+    setState(() => _showPlayIcon = !c.value.isPlaying);
+    Future.delayed(const Duration(milliseconds: 650), () {
+      if (mounted) setState(() => _showPlayIcon = false);
+    });
+  }
+
+  String _formatCount(int n) {
+    if (n >= 1000000) return '${(n / 1000000).toStringAsFixed(1)}M';
+    if (n >= 1000) return '${(n / 1000).toStringAsFixed(1)}K';
+    return '$n';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final post = widget.post;
+    final hasThumb =
+        post.coverImageUrl != null && post.coverImageUrl!.isNotEmpty;
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        // ── Media ──
+        if (_ready && _controller!.value.isInitialized)
+          Center(
+            child: AspectRatio(
+              aspectRatio: _controller!.value.aspectRatio,
+              child: VideoPlayer(_controller!),
+            ),
+          )
+        else if (hasThumb)
+          Image(
+            image: ImageUtil.getImageProvider(post.coverImageUrl!),
+            fit: BoxFit.cover,
+          )
+        else
+          Container(color: Colors.black),
+
+        if (!_ready && !_failed && hasThumb)
+          const Center(
+              child: CircularProgressIndicator(
+                  strokeWidth: 2.5, color: Colors.white70)),
+
+        if (_failed)
+          const Center(
+            child: Icon(Icons.error_outline_rounded,
+                size: 44, color: Colors.white38),
+          ),
+
+        // ── Gestures: tap = play/pause, double-tap = like ──
+        Positioned.fill(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: _togglePlay,
+            onDoubleTap: widget.onToggleLike,
+            child: _showPlayIcon
+                ? const Center(
+                    child: Icon(Icons.play_arrow_rounded,
+                        size: 84, color: Colors.white70))
+                : const SizedBox.shrink(),
+          ),
+        ),
+
+        // ── Bottom gradient + author + caption ──
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(16, 40, 16, 22),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Colors.black.withValues(alpha: 0),
+                  Colors.black.withValues(alpha: 0.55),
+                  Colors.black.withValues(alpha: 0.75),
+                ],
+              ),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      GestureDetector(
+                        onTap: widget.onOpenProfile,
+                        child: Row(
+                          children: [
+                            UserAvatar(
+                              name: post.authorName,
+                              imageUrl: post.authorImage,
+                              radius: 15,
+                              onTap: widget.onOpenProfile,
+                            ),
+                            const SizedBox(width: 9),
+                            Flexible(
+                              child: Text(
+                                post.authorName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: GoogleFonts.dmSans(
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.white),
+                              ),
+                            ),
+                            if (post.authorIsVerified || post.authorIsAdmin)
+                              const Padding(
+                                  padding: EdgeInsets.only(left: 4),
+                                  child: Icon(Icons.verified,
+                                      color: Colors.white70, size: 14)),
+                          ],
+                        ),
+                      ),
+                      if ((post.caption ?? post.title ?? '').trim().isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          (post.caption ?? post.title!).trim(),
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.dmSans(
+                              fontSize: 13, height: 1.35, color: Colors.white),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+
+        // ── Right action rail ──
+        Positioned(
+          right: 10,
+          bottom: 96,
+          child: Column(
+            children: [
+              _railButton(
+                icon: widget.liked
+                    ? Icons.favorite_rounded
+                    : Icons.favorite_border_rounded,
+                color: widget.liked ? Colors.redAccent : Colors.white,
+                label: _formatCount(widget.likeCount),
+                onTap: widget.onToggleLike,
+              ),
+              const SizedBox(height: 18),
+              _railButton(
+                icon: Icons.chat_bubble_outline_rounded,
+                color: Colors.white,
+                label: _formatCount(post.commentsCount),
+                onTap: widget.onOpenComments,
+              ),
+              const SizedBox(height: 18),
+              _railButton(
+                icon: Icons.share_rounded,
+                color: Colors.white,
+                label: _formatCount(post.sharesCount),
+                onTap: widget.onShare,
+              ),
+              const SizedBox(height: 18),
+              Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(10),
+                  border:
+                      Border.all(color: Colors.white54, width: 1.4),
+                ),
+                child: const Icon(Icons.music_note_rounded,
+                    size: 20, color: Colors.white),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _railButton({
+    required IconData icon,
+    required Color color,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 31, color: color),
+          const SizedBox(height: 4),
+          Text(label,
+              style: GoogleFonts.dmSans(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white)),
+        ],
+      ),
+    );
+  }
+}
