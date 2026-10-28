@@ -678,7 +678,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
           border: Border.all(color: Colors.white.withValues(alpha: 0.3)),
         ),
         child: Text(
-          '🔗 Post dekhein',
+          '🔗 View post',
           style: GoogleFonts.dmSans(
             fontSize: 13,
             fontWeight: FontWeight.bold,

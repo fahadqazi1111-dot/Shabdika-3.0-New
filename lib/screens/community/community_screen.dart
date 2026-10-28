@@ -205,7 +205,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    'Points kamayein, streak banayein, certificates dekhein',
+                    'Earn points, build streaks, view certificates',
                     style: GoogleFonts.dmSans(
                         fontSize: 12, color: Colors.white70),
                   ),

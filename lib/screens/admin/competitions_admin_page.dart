@@ -635,7 +635,7 @@ class _WinnersManagerScreenState extends State<WinnersManagerScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Remove winner?', style: GoogleFonts.dmSans(fontWeight: FontWeight.w800)),
-        content: Text('"${w.publicName}" aur unke certificates remove ho jayenge.', style: GoogleFonts.dmSans(fontSize: 13)),
+        content: Text('"${w.publicName}" and their certificates will be removed.', style: GoogleFonts.dmSans(fontSize: 13)),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           TextButton(onPressed: () => Navigator.pop(ctx, true), style: TextButton.styleFrom(foregroundColor: Colors.red), child: const Text('Remove')),

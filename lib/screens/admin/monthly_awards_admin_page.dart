@@ -155,7 +155,7 @@ class _MonthlyAwardsAdminPageState extends State<MonthlyAwardsAdminPage> {
       builder: (ctx) => AlertDialog(
         title: Text('Give this award?', style: GoogleFonts.dmSans(fontWeight: FontWeight.w800)),
         content: Text(
-          '${user.name} ko "$label" — ${_monthLabel(_selectedMonth)} • +$points points.\n\nAward turant public ho jayega, points ledger mein add honge aur user ko notification milega.',
+          '"$label" for ${user.name} — ${_monthLabel(_selectedMonth)} • +$points points.\n\nThe award will go public instantly, points will be added to the ledger, and the user will get a notification.',
           style: GoogleFonts.dmSans(fontSize: 13, height: 1.4),
         ),
         actions: [
