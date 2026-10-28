@@ -1517,6 +1517,10 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                 selectable: _isOwner,
                 pagerPosts: allPosts,
                 pagerIndex: index,
+                // Task 48: let the pager load this author's older posts.
+                pagerAuthorUid: uid,
+                pagerPrivacy: privacy,
+                pagerStatus: status,
               );
             },
           ),
@@ -1557,7 +1561,7 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     }
   }
 
-  Widget _buildGridCell(PostModel post, {bool selectable = false, List<PostModel>? pagerPosts, int pagerIndex = 0}) {
+  Widget _buildGridCell(PostModel post, {bool selectable = false, List<PostModel>? pagerPosts, int pagerIndex = 0, String? pagerAuthorUid, String? pagerPrivacy, String? pagerStatus}) {
     final isAudio = post.type == 'audio';
     final isReel = post.type == 'reel'; // Shabdika 2.0
     final hasImage = post.coverImageUrl != null && post.coverImageUrl!.isNotEmpty;
@@ -1610,6 +1614,9 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                 builder: (_) => UserPostsPagerScreen(
                   posts: pagerPosts,
                   initialIndex: pagerIndex,
+                  authorUid: pagerAuthorUid,
+                  privacy: pagerPrivacy,
+                  status: pagerStatus,
                 ),
               ),
             );

@@ -54,10 +54,22 @@ class PostDetailScreen extends StatelessWidget {
 class UserPostsPagerScreen extends StatefulWidget {
   final List<PostModel> posts;
   final int initialIndex;
+
+  /// Task 48: when set (profile grid pages), the pager keeps appending the
+  /// author's older posts (fetchUserPostsPage, 24/page) as you near the end
+  /// — scrolling a 50-post profile now reaches the last post instead of
+  /// stopping at the first page.
+  final String? authorUid;
+  final String? privacy;
+  final String? status;
+
   const UserPostsPagerScreen({
     super.key,
     required this.posts,
     this.initialIndex = 0,
+    this.authorUid,
+    this.privacy,
+    this.status,
   }) : assert(initialIndex >= 0);
 
   @override
@@ -68,6 +80,10 @@ class _UserPostsPagerScreenState extends State<UserPostsPagerScreen> {
   late final PageController _pageController;
   late List<PostModel> _posts;
   int _index = 0;
+
+  // Task 48: infinite scroll state.
+  bool _loadingMore = false;
+  bool _hasMore = true;
 
   @override
   void initState() {
@@ -80,6 +96,44 @@ class _UserPostsPagerScreenState extends State<UserPostsPagerScreen> {
       _index = widget.initialIndex > maxIdx ? maxIdx : widget.initialIndex;
     }
     _pageController = PageController(initialPage: _index);
+  }
+
+  /// Task 48: appends the next page of the author's posts (deduped) when the
+  /// user swipes within 3 pages of the end. No-op when authorUid is unset
+  /// (reposts/saved pagers keep their fixed lists).
+  Future<void> _loadMore() async {
+    final uid = widget.authorUid;
+    if (uid == null ||
+        _loadingMore ||
+        !_hasMore ||
+        _posts.isEmpty ||
+        !mounted) {
+      return;
+    }
+    _loadingMore = true;
+    try {
+      final page = await SupabaseService.instance.fetchUserPostsPage(
+        uid,
+        privacy: widget.privacy,
+        status: widget.status ?? 'published',
+        offset: _posts.length,
+        limit: 24,
+      );
+      if (!mounted) return;
+      final known = _posts.map((p) => p.id).toSet();
+      final fresh =
+          page.where((p) => !known.contains(p.id)).toList();
+      if (fresh.isEmpty) {
+        _hasMore = false;
+        return;
+      }
+      setState(() => _posts = [..._posts, ...fresh]);
+      if (page.length < 24) _hasMore = false;
+    } catch (_) {
+      _hasMore = false;
+    } finally {
+      _loadingMore = false;
+    }
   }
 
   @override
@@ -110,13 +164,14 @@ class _UserPostsPagerScreenState extends State<UserPostsPagerScreen> {
       itemCount: _posts.length,
       onPageChanged: (i) {
         if (mounted) setState(() => _index = i);
+        // Task 48: keep the author's older posts coming.
+        if (i >= _posts.length - 3) _loadMore();
       },
       itemBuilder: (context, i) {
         final post = _posts[i];
         return _PostDetailBody(
           key: ValueKey('pager-${post.id}'),
           post: post,
-          pagerCounter: '${i + 1}/${_posts.length}',
           verticalChain: _pageController,
           onPostUpdated: _replacePost,
           onLeave: () => Navigator.of(context).pop(),

@@ -111,12 +111,23 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
   StreamSubscription<List<UserModel>>? _followingSubscription;
 
   // Shabdika 2.0: pending DM requests — badge on the home header inbox icon.
+  // Task 48: badge now prefers the UNREAD MESSAGE total; falls back to
+  // pending requests when nothing is unread. 9+ cap in the pill.
   int _dmRequests = 0;
+  int _dmUnread = 0;
   final ChatService _chatService = ChatService.instance;
 
   Future<void> _loadDmBadge() async {
-    final n = await _chatService.pendingDmRequestCount();
-    if (mounted) setState(() => _dmRequests = n);
+    final results = await Future.wait<int>([
+      _chatService.totalUnreadDmCount(),
+      _chatService.pendingDmRequestCount(),
+    ]);
+    if (mounted) {
+      setState(() {
+        _dmUnread = results[0];
+        _dmRequests = results[1];
+      });
+    }
   }
 
   bool _isFollowing(String uid) => _myFollowing.any((u) => u.uid == uid);
@@ -641,7 +652,7 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
               },
               icon: const Icon(Icons.chat_bubble_outline_rounded, color: AppConstants.inkColor),
             ),
-            if (_dmRequests > 0)
+            if (_dmUnread > 0 || _dmRequests > 0)
               Positioned(
                 top: 8,
                 right: 8,
@@ -650,10 +661,14 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
                   constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
                   decoration: const BoxDecoration(color: Colors.red, shape: BoxShape.circle),
                   child: Center(
-                    child: Text(
-                      _dmRequests > 9 ? '9+' : '$_dmRequests',
-                      style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
-                    ),
+                    child: Builder(builder: (context) {
+                      // Task 48: unread messages take priority; 9+ when >9.
+                      final n = _dmUnread > 0 ? _dmUnread : _dmRequests;
+                      return Text(
+                        n > 9 ? '9+' : '$n',
+                        style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
+                      );
+                    }),
                   ),
                 ),
               ),

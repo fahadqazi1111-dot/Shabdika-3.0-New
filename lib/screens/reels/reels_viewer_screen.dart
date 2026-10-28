@@ -228,9 +228,6 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
             );
           }
 
-          final activeReel =
-              _activeIndex < _reels.length ? _reels[_activeIndex] : null;
-
           return Stack(
             children: [
               PageView.builder(
@@ -291,31 +288,6 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
                   ],
                 ),
               ),
-
-              // Counter pill (like "2 / 17")
-              if (activeReel != null)
-                Positioned(
-                  top: MediaQuery.of(context).padding.top + 6,
-                  left: 0,
-                  right: 0,
-                  child: Center(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.35),
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Text(
-                        '${_activeIndex + 1} / ${_reels.length}',
-                        style: GoogleFonts.dmSans(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.white70),
-                      ),
-                    ),
-                  ),
-                ),
             ],
           );
         },

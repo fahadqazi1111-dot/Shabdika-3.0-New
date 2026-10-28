@@ -145,6 +145,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                 tooltip: 'Change PIN',
                 onPressed: _showChangeSuperAdminPin,
               ),
+            // Task 48: share-landing download-button links (Play/App Store).
+            if (_isSuperAdmin)
+              IconButton(
+                icon: const Icon(Icons.storefront_rounded, color: Colors.white),
+                tooltip: 'Store Links',
+                onPressed: _showStoreLinks,
+              ),
           ],
         ),
         drawer: _buildAdminDrawer(),
@@ -599,6 +606,73 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  /// Task 48 — admin sets the Play Store / App Store links shown as the
+  /// "Download app" buttons on the share-landing page (edge function reads
+  /// admin_config keys 'playstore_url' / 'appstore_url').
+  Future<void> _showStoreLinks() async {
+    final playCtrl = TextEditingController();
+    final appCtrl = TextEditingController();
+    try {
+      final links = await _supabaseService.getStoreLinks();
+      playCtrl.text = links['playstore_url'] ?? '';
+      appCtrl.text = links['appstore_url'] ?? '';
+    } catch (_) {}
+    if (!mounted) return;
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Store Links', style: GoogleFonts.playfairDisplay(fontWeight: FontWeight.bold)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: playCtrl,
+              keyboardType: TextInputType.url,
+              decoration: const InputDecoration(
+                labelText: 'Play Store URL (Android)',
+                hintText: 'https://play.google.com/store/apps/details?id=...',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: appCtrl,
+              keyboardType: TextInputType.url,
+              decoration: const InputDecoration(
+                labelText: 'App Store URL (iOS)',
+                hintText: 'https://apps.apple.com/app/id...',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: AppConstants.inkColor),
+            onPressed: () async {
+              try {
+                await _supabaseService.setAdminConfigValue('playstore_url', playCtrl.text.trim());
+                await _supabaseService.setAdminConfigValue('appstore_url', appCtrl.text.trim());
+                if (ctx.mounted) Navigator.pop(ctx);
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Store links updated')));
+                }
+              } catch (e) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Failed to save store links: $e')));
+                }
+              }
+            },
+            child: const Text('Save', style: TextStyle(color: Colors.white)),
+          ),
+        ],
       ),
     );
   }

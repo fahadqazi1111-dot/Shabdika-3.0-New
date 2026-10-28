@@ -446,6 +446,23 @@ class ChatService {
     }
   }
 
+  /// Task 48 — total unread DM messages across every conversation, for the
+  /// home-header inbox badge. Sum of each conversation's unread_count from
+  /// get_dm_conversations; 9+ capping happens at the UI layer.
+  Future<int> totalUnreadDmCount() async {
+    try {
+      final convos = await getConversations();
+      var total = 0;
+      for (final c in convos) {
+        total += c.unreadCount;
+      }
+      return total;
+    } catch (e) {
+      debugPrint('ChatService.totalUnreadDmCount: $e');
+      return 0;
+    }
+  }
+
   // ── Realtime: DMs ────────────────────────────────────────────────────────
 
   final Map<String, RealtimeChannel> _dmChannels = {};

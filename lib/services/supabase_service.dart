@@ -4036,6 +4036,40 @@ class SupabaseService {
     }
   }
 
+  /// Task 48 — generic admin_config writer (key-value). Used for the store
+  /// links the share-landing page shows as download buttons.
+  Future<void> setAdminConfigValue(String key, String value) async {
+    try {
+      await _sb.rpc('admin_set_config', params: {
+        'config_key': key,
+        'config_value': value,
+      }).timeout(const Duration(seconds: 10));
+    } catch (e) {
+      print('setAdminConfigValue($key) RPC failed, falling back: $e');
+      await _sb.from('admin_config').upsert({'key': key, 'value': value});
+    }
+  }
+
+  /// Task 48 — current store links ('playstore_url' / 'appstore_url').
+  /// Missing/empty keys are simply absent from the returned map.
+  Future<Map<String, String>> getStoreLinks() async {
+    try {
+      final rows = await _sb
+          .from('admin_config')
+          .select('key,value')
+          .inFilter('key', ['playstore_url', 'appstore_url']);
+      final out = <String, String>{};
+      for (final r in (rows as List).cast<Map<String, dynamic>>()) {
+        final v = r['value']?.toString() ?? '';
+        if (v.isNotEmpty) out[r['key'].toString()] = v;
+      }
+      return out;
+    } catch (e) {
+      print('SupabaseService.getStoreLinks: $e');
+      return {};
+    }
+  }
+
   Stream<List<Map<String, dynamic>>> getChallengesStream() {
     return _pollStream<List<Map<String, dynamic>>>(
       cacheKey: 'challs',

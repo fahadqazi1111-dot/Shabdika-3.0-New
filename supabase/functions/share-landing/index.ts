@@ -49,6 +49,42 @@ function fmtCount(n: number | null | undefined): string {
   return String(v);
 }
 
+// Task 48 — store links come from admin_config (admin dashboard → Store
+// Links). Returns per-platform href + label; null when the admin hasn't set
+// the link for that platform yet.
+async function storeLinkFor(ua: string): Promise<{ href: string; label: string } | null> {
+  try {
+    const { data } = await admin
+      .from("admin_config")
+      .select("key,value")
+      .in("key", ["playstore_url", "appstore_url"]);
+    const links: Record<string, string> = {};
+    for (const r of (data ?? []) as Array<{ key: string; value: string }>) {
+      if (r.value && r.value.trim()) links[r.key] = r.value.trim();
+    }
+    if (/android/i.test(ua) && links["playstore_url"]) {
+      return { href: links["playstore_url"], label: "Android app download kijiye" };
+    }
+    if (/iphone|ipad|ipod/i.test(ua) && links["appstore_url"]) {
+      return { href: links["appstore_url"], label: "iOS app download kijiye" };
+    }
+    if (links["playstore_url"] || links["appstore_url"]) {
+      return {
+        href: links["playstore_url"] ?? links["appstore_url"],
+        label: "Shabdika app download kijiye",
+      };
+    }
+  } catch (_) {
+    // admin_config missing / RLS block → no download button, page still works
+  }
+  return null;
+}
+
+function downloadButtonCta(link: { href: string; label: string } | null): string {
+  if (!link) return "";
+  return `<a class="cta secondary" href="${esc(link.href)}">${esc(link.label)}</a>`;
+}
+
 function fmtDate(iso: string): string {
   try {
     return new Date(iso).toLocaleDateString("en-IN", {
@@ -119,6 +155,10 @@ ${image ? `<meta property="og:image" content="${esc(image)}"/>` : ""}
     background: linear-gradient(135deg, #4a145c, #9b30d0); box-shadow: 0 8px 26px rgba(155,48,208,.4);
   }
   .hint { text-align: center; font-size: 12px; color: #9c8bb8; margin-top: 10px; display: none; }
+  .cta.secondary {
+    background: transparent; color: #ffd76a; border: 1.5px solid rgba(255, 215, 106, .55);
+    box-shadow: none; margin-top: 10px; font-size: 14px; padding: 13px;
+  }
   .foot { margin-top: 22px; text-align: center; font-size: 12.5px; color: #8d7cab; }
   .err-title { font-size: 44px; margin-bottom: 8px; }
 </style>
@@ -138,7 +178,7 @@ ${image ? `<meta property="og:image" content="${esc(image)}"/>` : ""}
 </html>`;
 }
 
-async function render(id: string): Promise<string> {
+async function render(id: string, ua: string): Promise<string> {
   const uuidOk = /^[0-9a-fA-F-]{8,40}$/.test(id);
   let post: PostRow | null = null;
 
@@ -151,6 +191,7 @@ async function render(id: string): Promise<string> {
       .maybeSingle();
     post = data as PostRow | null;
   }
+  const storeCta = await storeLinkFor(ua);
 
   if (!post) {
     return baseShell(
@@ -162,6 +203,7 @@ async function render(id: string): Promise<string> {
         <div class="title">Yeh post mil nahi rahi</div>
         <div class="content" style="margin-bottom:0;">Shayad post delete ho gayi ho ya link adhoora hai.<br/>Shabdika app kholiye — naye lajawab likhe aapka intezaar kar rahe hain.</div>
         <a class="cta" href="shabdika://home">Shabdika kholiye</a>
+        ${downloadButtonCta(storeCta)}
       </div>`,
     );
   }
@@ -203,6 +245,7 @@ async function render(id: string): Promise<string> {
         <span>💬 <b>${fmtCount(post.comments_count)}</b></span>
       </div>
       <a class="cta" id="open" href="${deepLink}">Shabdika app mein kholiye</a>
+      ${downloadButtonCta(storeCta)}
       <div class="hint" id="hint">App nahi khula? Shabdika Play Store se install kijiye.</div>
     </div>
     <div class="foot">शब्दिका · jahan shabd bante hain ehsaas</div>
@@ -221,8 +264,9 @@ async function render(id: string): Promise<string> {
 Deno.serve(async (req: Request) => {
   const url = new URL(req.url);
   const id = url.searchParams.get("id") ?? "";
+  const ua = req.headers.get("user-agent") ?? "";
   try {
-    const html = await render(id);
+    const html = await render(id, ua);
     return new Response(html, {
       status: 200,
       headers: {
