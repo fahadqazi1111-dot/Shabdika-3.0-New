@@ -126,7 +126,7 @@ class _DmListScreenState extends State<DmListScreen>
                       color: Colors.redAccent,
                       fontSize: 15)),
               subtitle: Text(
-                  'Chat aapki list se hat jayegi — naye message par dobara dikhegi.',
+                  'The chat will disappear from your list — it reappears on a new message.',
                   style: GoogleFonts.dmSans(fontSize: 12, color: col.subtext)),
               onTap: () {
                 Navigator.pop(sheetCtx);
@@ -149,7 +149,7 @@ class _DmListScreenState extends State<DmListScreen>
         title: Text('Delete chat?',
             style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
         content: Text(
-          '${c.otherName ?? 'Writer'} se poori chat aapki list se hat jayegi. Receiver ki chat pe koi asar nahi hoga.',
+          'The entire chat with ${c.otherName ?? 'Writer'} will disappear from your list. It won\'t affect their chat.',
           style: GoogleFonts.dmSans(fontSize: 13, height: 1.5),
         ),
         actions: [
@@ -286,13 +286,13 @@ class _DmListScreenState extends State<DmListScreen>
               children: [
                 _buildChatList(col, _chats, emptyTitle: 'No conversations yet',
                     emptySub:
-                        'Message button kisi writer ki profile par milega — jab aap dono ek dusre ko follow karte ho.'),
+                        'The Message button appears on a writer\'s profile once you both follow each other.'),
                 _requests.isEmpty
                     ? _empty(col,
                         icon: Icons.mark_email_unread_outlined,
                         title: 'No requests',
                         sub:
-                            'Jab koi writer DM request bhejega, wo yahan dikhega.')
+                            'When a writer sends you a DM request, it will appear here.')
                     : RefreshIndicator(
                         color: AppConstants.inkColor,
                         onRefresh: _load,
@@ -647,7 +647,7 @@ class _BlockedUsersSheetState extends State<_BlockedUsersSheet> {
                     ? Padding(
                         padding: const EdgeInsets.all(28),
                         child: Text(
-                            'You have not blocked anyone.\nBlocked users aapse DM nahi kar sakte.',
+                            'You have not blocked anyone.\nBlocked users cannot DM you.',
                             textAlign: TextAlign.center,
                             style: GoogleFonts.dmSans(
                                 fontSize: 13.5, color: col.subtext,

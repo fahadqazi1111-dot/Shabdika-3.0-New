@@ -276,7 +276,7 @@ class _CreateStoryScreenState extends State<CreateStoryScreen> {
           style: GoogleFonts.dmSans(fontSize: 15, color: col.text, height: 1.5),
           decoration: InputDecoration(
             counterText: '',
-            hintText: 'Likho jo mehsoos kiya…',
+            hintText: 'Write what you feel…',
             hintStyle:
                 GoogleFonts.dmSans(fontSize: 14, color: col.subtext),
             filled: true,

@@ -1,0 +1,244 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+
+import '../models/post_model.dart';
+import '../services/reel_download_service.dart';
+import '../utils/constants.dart';
+
+/// Task 49 — TikTok-style global reel-download progress pill.
+///
+/// [ReelDownloadController] is an app-wide singleton that runs the download
+/// and exposes state; [ReelDownloadBanner] is mounted once at the app root
+/// (MaterialApp builder) so the progress pill floats above EVERY screen —
+/// exactly like TikTok's bottom download indicator.
+class ReelDownloadController extends ChangeNotifier {
+  ReelDownloadController._();
+  static final ReelDownloadController instance = ReelDownloadController._();
+
+  ReelDownloadUiState uiState = ReelDownloadUiState.hidden;
+  String? reelId; // post currently downloading (null once finished)
+  double progress = 0; // 0.0–1.0, negative = indeterminate
+  ReelDownloadPhase phase = ReelDownloadPhase.downloading;
+  String? message; // final success / failure text
+
+  Timer? _hideTimer;
+
+  bool get busy =>
+      uiState == ReelDownloadUiState.running && reelId != null;
+
+  /// Kicks off a download. Safe to spam — a busy controller ignores taps.
+  Future<void> start(PostModel post) async {
+    if (busy) return;
+    _hideTimer?.cancel();
+    uiState = ReelDownloadUiState.running;
+    reelId = post.id;
+    progress = 0;
+    phase = ReelDownloadPhase.downloading;
+    message = null;
+    notifyListeners();
+    try {
+      await ReelDownloadService.instance.download(
+        post,
+        onProgress: (p, ph) {
+          if (!busy) return;
+          progress = p;
+          phase = ph;
+          notifyListeners();
+        },
+      );
+      _finish(ReelDownloadUiState.done, 'Reel saved to your gallery 🎉');
+    } on ReelDownloadException catch (e) {
+      _finish(ReelDownloadUiState.failed, e.message);
+    } catch (_) {
+      _finish(ReelDownloadUiState.failed, 'Download failed — please try again');
+    }
+  }
+
+  void _finish(ReelDownloadUiState s, String msg) {
+    uiState = s;
+    message = msg;
+    reelId = null;
+    notifyListeners();
+    _hideTimer?.cancel();
+    _hideTimer = Timer(
+      Duration(milliseconds: s == ReelDownloadUiState.done ? 2600 : 3800),
+      () {
+        if (uiState == s) {
+          uiState = ReelDownloadUiState.hidden;
+          notifyListeners();
+        }
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _hideTimer?.cancel();
+    super.dispose();
+  }
+}
+
+enum ReelDownloadUiState { hidden, running, done, failed }
+
+class ReelDownloadBanner extends StatelessWidget {
+  const ReelDownloadBanner({super.key});
+
+  String _phaseLabel(ReelDownloadPhase phase) {
+    switch (phase) {
+      case ReelDownloadPhase.downloading:
+        return 'Downloading reel…';
+      case ReelDownloadPhase.watermarking:
+        return 'Adding Shabdika watermark…';
+      case ReelDownloadPhase.saving:
+        return 'Saving to gallery…';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: ReelDownloadController.instance,
+      builder: (context, _) {
+        final c = ReelDownloadController.instance;
+        final visible = c.uiState != ReelDownloadUiState.hidden;
+        final bottomInset = MediaQuery.of(context).padding.bottom;
+
+        // NOTE: the app root (main.dart) already wraps this widget in a
+        // Positioned(left/right/bottom) inside the global Stack — returning
+        // another Positioned here would crash (ParentDataWidget error).
+        return IgnorePointer(
+          ignoring: true, // never block swipes on the video underneath
+          child: SafeArea(
+            top: false,
+            child: AnimatedSlide(
+              offset: visible ? Offset.zero : const Offset(0, 1.6),
+              duration: const Duration(milliseconds: 320),
+              curve: Curves.easeOutCubic,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(20, 0, 20, bottomInset + 14),
+                child: Align(
+                  alignment: Alignment.bottomCenter,
+                  child: _pill(context, c),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _pill(BuildContext context, ReelDownloadController c) {
+    final running = c.uiState == ReelDownloadUiState.running;
+    final done = c.uiState == ReelDownloadUiState.done;
+    final failed = c.uiState == ReelDownloadUiState.failed;
+
+    final Color accent = done
+        ? const Color(0xFF4ADE80)
+        : failed
+            ? const Color(0xFFFF6B6B)
+            : AppConstants.goldColor;
+
+    final String title = running
+        ? _phaseLabel(c.phase)
+        : (c.message ?? '');
+
+    final showBar = running && c.progress >= 0;
+    final showBarIndeterminate = running && c.progress < 0;
+
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 420),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1D1026).withValues(alpha: 0.96),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.45),
+            blurRadius: 22,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (running)
+            SizedBox(
+              width: 22,
+              height: 22,
+              child: CircularProgressIndicator(
+                value: c.progress >= 0
+                    ? c.progress.clamp(0.0, 1.0).toDouble()
+                    : null,
+                strokeWidth: 2.4,
+                color: accent,
+                backgroundColor: Colors.white24,
+              ),
+            )
+          else
+            Icon(
+              done
+                  ? Icons.check_circle_rounded
+                  : Icons.error_outline_rounded,
+              color: accent,
+              size: 24,
+            ),
+          const SizedBox(width: 12),
+          Flexible(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.dmSans(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white,
+                  ),
+                ),
+                if (showBar || showBarIndeterminate) ...[
+                  const SizedBox(height: 7),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(99),
+                          child: LinearProgressIndicator(
+                            value: showBar
+                                ? c.progress.clamp(0.0, 1.0).toDouble()
+                                : null,
+                            minHeight: 4.5,
+                            color: accent,
+                            backgroundColor: Colors.white.withValues(alpha: 0.14),
+                          ),
+                        ),
+                      ),
+                      if (showBar) ...[
+                        const SizedBox(width: 10),
+                        Text(
+                          '${(c.progress.clamp(0.0, 1.0) * 100).round()}%',
+                          style: GoogleFonts.dmSans(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: accent,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

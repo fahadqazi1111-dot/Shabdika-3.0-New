@@ -208,7 +208,7 @@ class _DmChatScreenState extends State<DmChatScreen> {
                       fontWeight: FontWeight.bold,
                       color: Colors.redAccent,
                       fontSize: 15)),
-              subtitle: Text('Sirf aapki chat se hat jayega',
+              subtitle: Text('Removes it only from your chat list',
                   style: GoogleFonts.dmSans(fontSize: 12, color: col.subtext)),
               onTap: () {
                 Navigator.pop(sheetCtx);
@@ -317,7 +317,7 @@ class _DmChatScreenState extends State<DmChatScreen> {
         title: Text('Delete chat?',
             style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
         content: Text(
-          'Poori chat aapki list se hat jayegi. Naya message aane par chat dobara dikhegi. Ye receiver ki chat ko affect nahi karta.',
+          'The whole chat will disappear from your list. It will reappear when a new message arrives. This does not affect the other person\'s chat.',
           style: GoogleFonts.dmSans(fontSize: 13, height: 1.5),
         ),
         actions: [
@@ -371,7 +371,7 @@ class _DmChatScreenState extends State<DmChatScreen> {
     try {
       final mic = await Permission.microphone.request();
       if (!mic.isGranted) {
-        _toast('Voice message ke liye microphone permission chahiye',
+        _toast('Microphone permission is needed for voice messages',
             error: true);
         return;
       }
@@ -381,7 +381,7 @@ class _DmChatScreenState extends State<DmChatScreen> {
     try {
       final rec = AudioRecorder();
       if (!await rec.hasPermission()) {
-        if (mounted) _toast('Microphone permission chahiye', error: true);
+        if (mounted) _toast('Microphone permission required', error: true);
         return;
       }
       final dir = await getTemporaryDirectory();
@@ -414,7 +414,7 @@ class _DmChatScreenState extends State<DmChatScreen> {
       });
     } catch (e) {
       debugPrint('startRecording: $e');
-      if (mounted) _toast('Recording start nahi ho payi', error: true);
+      if (mounted) _toast('Couldn\'t start recording', error: true);
     }
   }
 
@@ -486,7 +486,7 @@ class _DmChatScreenState extends State<DmChatScreen> {
       if (mounted) _toast(e.message, error: true);
     } catch (e) {
       debugPrint('sendVoice: $e');
-      if (mounted) _toast('Voice message nahi bheja ja saka', error: true);
+      if (mounted) _toast('Couldn\'t send the voice message', error: true);
     } finally {
       try {
         if (path != null) File(path).deleteSync();
@@ -670,7 +670,7 @@ class _DmChatScreenState extends State<DmChatScreen> {
     try {
       final mic = await Permission.microphone.request();
       if (!mic.isGranted) {
-        _toast('Call ke liye microphone permission chahiye', error: true);
+        _toast('Microphone permission is needed for calls', error: true);
         return;
       }
     } catch (e) {
@@ -712,7 +712,8 @@ class _DmChatScreenState extends State<DmChatScreen> {
       debugPrint('startVoiceCall: $e');
       if (mounted) {
         Navigator.pop(context);
-        _toast('Call shuru nahi ho saka, thodi der baad try karein', error: true);
+        _toast('Couldn\'t start the call — please try again in a moment',
+            error: true);
       }
     }
   }
@@ -898,10 +899,10 @@ class _DmChatScreenState extends State<DmChatScreen> {
               const SizedBox(height: 12),
               Text(
                 _outgoingPending
-                    ? 'Request bheji gayi hai'
+                    ? 'Request sent'
                     : _incomingPending
-                        ? 'Naya message request'
-                        : 'Shuru karein ✨',
+                        ? 'New message request'
+                        : 'Say hello ✨',
                 style: GoogleFonts.playfairDisplay(
                     fontSize: 18,
                     fontWeight: FontWeight.bold,
@@ -909,10 +910,10 @@ class _DmChatScreenState extends State<DmChatScreen> {
               const SizedBox(height: 6),
               Text(
                 _outgoingPending
-                    ? '$_peerName ko aapki baat pasand aayi to wo accept karega.'
+                    ? 'If $_peerName likes your message, they will accept it.'
                     : _incomingPending
-                        ? 'Accept karein to chat shuru hogi.'
-                        : 'Words only — text aur emoji, dil ki baat.',
+                        ? 'Accept it and your chat begins.'
+                        : 'Words only — text and emojis, straight from the heart.',
                 textAlign: TextAlign.center,
                 style: GoogleFonts.dmSans(
                     fontSize: 13, color: col.subtext, height: 1.4),

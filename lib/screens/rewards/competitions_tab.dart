@@ -171,8 +171,8 @@ class _CompetitionsTabState extends State<CompetitionsTab>
                   const SizedBox(height: 10),
                   Text(
                     _query.isEmpty
-                        ? 'Abhi koi published competition nahi hai.\nAnnouncements ka intezaar karein!'
-                        : 'Koi competition "$_query" se match nahi hua.',
+                        ? 'No published competitions yet.\nStay tuned for announcements!'
+                        : 'No competitions match "$_query".',
                     textAlign: TextAlign.center,
                     style: GoogleFonts.dmSans(fontSize: 13, color: col.muted, height: 1.5),
                   ),
@@ -462,7 +462,7 @@ class _CompetitionDetailScreenState extends State<CompetitionDetailScreen> {
                 border: Border.all(color: col.border),
               ),
               child: Text(
-                'Winners abhi declare nahi hue hain.\nJaise hi declare honge, yahan dikheinge.',
+                'Winners haven\'t been announced yet.\nThey\'ll appear here as soon as they are.',
                 textAlign: TextAlign.center,
                 style: GoogleFonts.dmSans(fontSize: 13, color: col.muted, height: 1.5),
               ),
@@ -558,7 +558,7 @@ class _WinnerCard extends StatelessWidget {
               children: [
                 Icon(Icons.lock_outline_rounded, size: 14, color: col.muted),
                 const SizedBox(width: 6),
-                Text('Certificate abhi available nahi hai',
+                Text('Certificate isn\'t available yet',
                     style: GoogleFonts.dmSans(fontSize: 12, color: col.muted, fontStyle: FontStyle.italic)),
               ],
             ),
@@ -585,7 +585,7 @@ class _CertificateButton extends StatelessWidget {
     if (!context.mounted) return;
     if (url == null) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('Certificate load nahi ho saka. Dobara koshish karein.'),
+        content: Text('Couldn\'t load the certificate. Please try again.'),
         behavior: SnackBarBehavior.floating,
       ));
       return;
@@ -746,7 +746,7 @@ class _CertificateViewerScreenState extends State<CertificateViewerScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Certificate download nahi ho saka.'),
+          content: Text('Couldn\'t download the certificate.'),
           behavior: SnackBarBehavior.floating,
         ));
       }
@@ -800,7 +800,7 @@ class _CertificateViewerScreenState extends State<CertificateViewerScreen> {
         children: [
           const Icon(Icons.error_outline_rounded, color: Colors.white54, size: 44),
           const SizedBox(height: 10),
-          Text('Preview load nahi hui — Download button try karein.',
+          Text('Preview didn\'t load — try the Download button.',
               textAlign: TextAlign.center,
               style: GoogleFonts.dmSans(color: Colors.white54, fontSize: 13)),
         ],
@@ -864,7 +864,7 @@ class _PdfFallback extends StatelessWidget {
               style: GoogleFonts.dmSans(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w800)),
           const SizedBox(height: 8),
           Text(
-            'PDF preview in-app available nahi hai.\nDownload button se original quality file save karein.',
+            'PDF preview isn\'t available in-app.\nUse the Download button to save the original-quality file.',
             textAlign: TextAlign.center,
             style: GoogleFonts.dmSans(color: Colors.white54, fontSize: 13, height: 1.5),
           ),

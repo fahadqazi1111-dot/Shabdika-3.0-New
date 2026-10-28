@@ -28,6 +28,7 @@ import 'package:app_links/app_links.dart';
 import 'screens/post_detail_screen.dart';
 import 'screens/profile_screen.dart';
 import 'screens/audio/live_room_screen.dart';
+import 'widgets/reel_download_banner.dart'; // Task 49: TikTok-style download pill
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -345,7 +346,19 @@ class _ShabkadaAppState extends State<ShabkadaApp> {
       themeMode: ThemeMode.system,
       builder: (context, child) {
         return AppBootstrap(
-          child: child ?? const SizedBox(),
+          // Task 49: the reel-download progress pill floats above every screen.
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              child ?? const SizedBox(),
+              const Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: ReelDownloadBanner(),
+              ),
+            ],
+          ),
         );
       },
       initialRoute: widget.initialRoute,

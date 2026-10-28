@@ -118,7 +118,7 @@ class _CompetitionsAdminPageState extends State<CompetitionsAdminPage> {
                               Icon(Icons.emoji_events_outlined, size: 56, color: col.muted.withValues(alpha: 0.4)),
                               const SizedBox(height: 12),
                               Center(
-                                child: Text('No competitions yet.\n"+ New Competition" se shuruaat karein.',
+                                child: Text('No competitions yet.\nStart with "+ New Competition".',
                                     textAlign: TextAlign.center,
                                     style: GoogleFonts.dmSans(color: col.muted, fontSize: 13, height: 1.5)),
                               ),
@@ -147,7 +147,7 @@ class _CompetitionsAdminPageState extends State<CompetitionsAdminPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Delete competition?', style: GoogleFonts.dmSans(fontWeight: FontWeight.w800)),
-        content: Text('"${c.title}" aur iske saare winners/certificates delete honge. Ye undo nahi ho sakta.',
+        content: Text('"${c.title}" and all of its winners/certificates will be deleted. This cannot be undone.',
             style: GoogleFonts.dmSans(fontSize: 13)),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -161,7 +161,7 @@ class _CompetitionsAdminPageState extends State<CompetitionsAdminPage> {
     );
     if (ok != true) return;
     final done = await _rewards.deleteCompetition(c.id);
-    _snack(done ? 'Competition deleted' : 'Delete failed — RLS ya network check karein');
+    _snack(done ? 'Competition deleted' : 'Delete failed — check RLS policy or network');
     _load();
   }
 
@@ -407,7 +407,7 @@ class _CompetitionEditorSheetState extends State<_CompetitionEditorSheet> {
     }
     if (!mounted) return;
     Navigator.pop(context, ok);
-    if (!ok) _snack('Save failed — RLS ya network check karein');
+    if (!ok) _snack('Save failed — check RLS policy or network');
   }
 
   @override
@@ -610,7 +610,7 @@ class _WinnersManagerScreenState extends State<WinnersManagerScreen> {
                         Icon(Icons.emoji_events_outlined, size: 56, color: col.muted.withValues(alpha: 0.4)),
                         const SizedBox(height: 12),
                         Center(
-                          child: Text('Koi winner add nahi hua.\n"Add Winner" se winners declare karein.',
+                          child: Text('No winners added yet.\nDeclare winners with "Add Winner".',
                               textAlign: TextAlign.center,
                               style: GoogleFonts.dmSans(color: col.muted, fontSize: 13, height: 1.5)),
                         ),
@@ -699,7 +699,7 @@ class _WinnerAdminCard extends StatelessWidget {
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text('PDF ka direct device path paste karein\n(e.g. /storage/emulated/0/Download/cert.pdf).\nAdmin device par file pehle se maujood honi chahiye.',
+            Text('Paste the PDF\'s direct device path\n(e.g. /storage/emulated/0/Download/cert.pdf).\nThe file must already exist on the admin device.',
                 style: GoogleFonts.dmSans(fontSize: 12.5, height: 1.4)),
             const SizedBox(height: 10),
             TextField(
@@ -720,7 +720,7 @@ class _WinnerAdminCard extends StatelessWidget {
     try {
       final f = File(path);
       if (!await f.exists()) {
-        onSnack('File is path par nahi mili');
+        onSnack('File not found at that path');
         return;
       }
       final bytes = await f.readAsBytes();
@@ -733,7 +733,7 @@ class _WinnerAdminCard extends StatelessWidget {
       onSnack(uploaded != null ? 'PDF certificate uploaded ✅' : 'Upload failed');
       onChanged();
     } catch (_) {
-      onSnack('PDF read nahi ho saka');
+      onSnack('Couldn\'t read the PDF');
     }
   }
 
@@ -965,7 +965,7 @@ class _AddWinnerSheetState extends State<_AddWinnerSheet> {
               style: GoogleFonts.dmSans(fontSize: 14, color: col.text),
               decoration: InputDecoration(
                 labelText: 'Link Shabdika username (optional)',
-                helperText: _linkedUid != null ? '✅ Account linked — certificate "My Certificates" mein dikhega' : null,
+                helperText: _linkedUid != null ? '✅ Account linked — the certificate will appear in "My Certificates"' : null,
                 helperStyle: GoogleFonts.dmSans(fontSize: 11, color: const Color(0xFF2E7D32)),
                 labelStyle: GoogleFonts.dmSans(fontSize: 12, color: col.muted),
                 filled: true, fillColor: col.inputFill,

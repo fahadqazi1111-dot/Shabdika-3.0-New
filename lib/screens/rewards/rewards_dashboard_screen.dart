@@ -328,8 +328,8 @@ class _PointsTabState extends State<_PointsTab> with AutomaticKeepAliveClientMix
           const SizedBox(height: 10),
           Text(
             streak >= 30
-                ? 'Cycle complete! Agla 30-day cycle chalu — aur +100 points jeet sakte hain.'
-                : '$cycleProgress / 30 days — roz ek post publish karein. Complete cycle par +100 points! 🎯',
+                ? 'Cycle complete! The next 30-day cycle has begun — you can win another +100 points.'
+                : '$cycleProgress / 30 days — publish one post daily. Complete the cycle for +100 points! 🎯',
             style: GoogleFonts.dmSans(fontSize: 12.5, color: col.muted, height: 1.4),
           ),
         ],
@@ -360,7 +360,7 @@ class _PointsTabState extends State<_PointsTab> with AutomaticKeepAliveClientMix
       child: breakdown.isEmpty
           ? Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Text('Abhi tak koi points nahi mile. Pehli post publish karein! +5',
+              child: Text('No points yet. Publish your first post! +5',
                   style: GoogleFonts.dmSans(fontSize: 13, color: col.muted)),
             )
           : Column(
@@ -398,7 +398,7 @@ class _PointsTabState extends State<_PointsTab> with AutomaticKeepAliveClientMix
       child: entries.isEmpty
           ? Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Text('Is mahine abhi koi score nahi. Aap top par aa sakte hain!',
+              child: Text('No score this month yet. You can still reach the top!',
                   style: GoogleFonts.dmSans(fontSize: 13, color: col.muted)),
             )
           : Column(
@@ -480,7 +480,7 @@ class _PointsTabState extends State<_PointsTab> with AutomaticKeepAliveClientMix
       child: _history.isEmpty
           ? Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Text('History yahan dikhegi jab aap points kamayenge.',
+              child: Text('Your history will appear here once you earn points.',
                   style: GoogleFonts.dmSans(fontSize: 13, color: col.muted)),
             )
           : Column(

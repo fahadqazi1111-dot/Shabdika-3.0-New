@@ -188,7 +188,7 @@ class _VoiceMessageBubbleState extends State<VoiceMessageBubble> {
                       const SizedBox(height: 5),
                       Text(
                         (_failed && _isThis)
-                            ? 'Play nahi ho paya'
+                            ? 'Couldn\'t play'
                             : _fmt(total > 0 ? total : 1),
                         style: GoogleFonts.dmSans(
                             fontSize: 11.5,

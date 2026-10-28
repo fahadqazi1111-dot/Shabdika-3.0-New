@@ -185,7 +185,7 @@ class _RoomChatScreenState extends State<RoomChatScreen> {
     try {
       final mic = await Permission.microphone.request();
       if (!mic.isGranted) {
-        _toast('Voice message ke liye microphone permission chahiye',
+        _toast('Microphone permission is needed for voice messages',
             error: true);
         return;
       }
@@ -195,7 +195,7 @@ class _RoomChatScreenState extends State<RoomChatScreen> {
     try {
       final rec = AudioRecorder();
       if (!await rec.hasPermission()) {
-        if (mounted) _toast('Microphone permission chahiye', error: true);
+        if (mounted) _toast('Microphone permission required', error: true);
         return;
       }
       final dir = await getTemporaryDirectory();
@@ -228,7 +228,7 @@ class _RoomChatScreenState extends State<RoomChatScreen> {
       });
     } catch (e) {
       debugPrint('startRecording: $e');
-      if (mounted) _toast('Recording start nahi ho payi', error: true);
+      if (mounted) _toast('Couldn\'t start recording', error: true);
     }
   }
 
@@ -305,7 +305,7 @@ class _RoomChatScreenState extends State<RoomChatScreen> {
       }
     } catch (e) {
       debugPrint('sendVoice: $e');
-      if (mounted) _toast('Voice message nahi bheja ja saka', error: true);
+      if (mounted) _toast('Couldn\'t send the voice message', error: true);
     } finally {
       try {
         if (path != null) File(path).deleteSync();
@@ -742,7 +742,7 @@ class _RoomChatScreenState extends State<RoomChatScreen> {
               Icon(Icons.waving_hand_rounded,
                   size: 40, color: AppConstants.goldColor),
               const SizedBox(height: 14),
-              Text('Say hello to the mehfil ✨',
+              Text('Say hello to the room ✨',
                   style: GoogleFonts.playfairDisplay(
                       fontSize: 18,
                       fontWeight: FontWeight.bold,

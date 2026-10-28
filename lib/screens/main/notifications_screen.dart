@@ -289,17 +289,17 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         iconColor = AppConstants.goldColor;
         break;
       case 'points':
-        systemMessage = notification.content ?? 'Aapko reward points mile hain ⭐';
+        systemMessage = notification.content ?? 'You earned reward points ⭐';
         icon = Icons.stars_rounded;
         iconColor = AppConstants.goldColor;
         break;
       case 'certificate':
-        systemMessage = notification.content ?? 'Aapka certificate ready hai 🏆';
+        systemMessage = notification.content ?? 'Your certificate is ready 🏆';
         icon = Icons.workspace_premium_rounded;
         iconColor = AppConstants.goldColor;
         break;
       case 'leaderboard':
-        systemMessage = notification.content ?? 'Leaderboard update — rank check karein 🏅';
+        systemMessage = notification.content ?? 'Leaderboard update — check your rank 🏅';
         icon = Icons.leaderboard_rounded;
         iconColor = AppConstants.inkColor;
         break;
@@ -402,10 +402,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
               return;
             }
             if (call.isAccepted) {
-              _callToast(context, 'Call already connected hai');
+              _callToast(context, 'The call is already connected');
               return;
             }
-            _callToast(context, 'Call khatam ho gayi hai');
+            _callToast(context, 'The call has ended');
             return;
           }
           if (notification.targetId == null) return;

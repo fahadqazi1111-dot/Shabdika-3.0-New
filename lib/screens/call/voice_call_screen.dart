@@ -275,7 +275,7 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
       debugPrint('startEngine: $e');
       if (!mounted || _finished) return;
       setState(() {
-        _statusLine = 'Call connect nahi ho payi. Dobara try karein.';
+        _statusLine = 'The call couldn\'t connect. Please try again.';
         _connecting = false;
       });
       _endCallOnServer(VoiceCallService.reasonEnded);
@@ -458,7 +458,7 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
         reason == ZegoRoomStateChangedReason.LoginFailed) {
       if (mounted && !_finished) {
         setState(() {
-          _statusLine = 'Call connect nahi ho payi. Dobara try karein.';
+          _statusLine = 'The call couldn\'t connect. Please try again.';
           _connecting = false;
         });
         _endCallOnServer(VoiceCallService.reasonEnded);
@@ -669,7 +669,7 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
               ? (_iAmCaller ? 'Calling $_peerName…' : '$_peerName is calling…')
               : _state == CallUiState.connecting
                   ? 'Connecting…'
-                  : 'Awaaz ke saath, dil se baat karein',
+                  : 'Talk heart-to-heart, in your own voice',
           textAlign: TextAlign.center,
           style: GoogleFonts.dmSans(fontSize: 14.5, color: Colors.white70),
         ),
@@ -936,7 +936,7 @@ class _RingCountdownPillState extends State<_RingCountdownPill> {
         borderRadius: BorderRadius.circular(16),
       ),
       child: Text(
-        'Koi jawab nahi — $remaining s me call cut ho jayegi',
+        'No answer — the call ends in ${remaining}s',
         style: GoogleFonts.dmSans(fontSize: 12.5, color: Colors.white70),
       ),
     );

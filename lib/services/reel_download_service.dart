@@ -1,9 +1,12 @@
 // ignore_for_file: avoid_print
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:ffmpeg_kit_flutter_new_video/ffmpeg_kit.dart';
+import 'package:ffmpeg_kit_flutter_new_video/ffprobe_kit.dart';
 import 'package:ffmpeg_kit_flutter_new_video/return_code.dart';
+import 'package:ffmpeg_kit_flutter_new_video/statistics.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:gal/gal.dart';
 import 'package:http/http.dart' as http;
@@ -11,30 +14,51 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/post_model.dart';
 
-/// Task 47 — saves a reel to the phone's gallery with a TikTok-style
-/// Shabdika watermark burned into the video.
+/// What stage of the save pipeline is running right now (drives the UI).
+enum ReelDownloadPhase { downloading, watermarking, saving }
+
+/// Thrown for every failure — [message] is safe to show to the user (English).
+class ReelDownloadException implements Exception {
+  final String message;
+  ReelDownloadException(this.message);
+  @override
+  String toString() => message;
+}
+
+/// Task 49 — saves a reel to the phone's gallery with a TikTok-style
+/// Shabdika watermark ALWAYS burned into the video, with live progress.
 ///
-/// Flow:
-///   1. stream the reel MP4 (public `post_media` bucket URL) to a temp file
-///   2. copy the watermark asset next to it
-///   3. ffmpeg overlay filter burns the watermark (bottom-right, 38% width)
-///      — encoded with libopenh264 (video ffmpeg variant), audio stream copied
-///   4. `Gal.putVideo` drops it into the device gallery ("Shabdika" album)
+/// Pipeline (progress is reported across the WHOLE job):
+///   0–70 %   stream the reel MP4 to a temp file (byte-accurate progress)
+///   70–92 %  ffmpeg burns the watermark (progress from encoder statistics)
+///   92–100 % `Gal.putVideo` saves it into the device gallery ("Shabdika" album)
 ///
-/// Graceful degradation: if ffmpeg fails for ANY reason (unsupported codec,
-/// low memory, missing encoder…) the ORIGINAL un-watermarked video is saved
-/// instead — download always wins over watermark.
+/// The watermark is MANDATORY — never skipped. ffmpeg tries encoders in
+/// order (libopenh264 → libx264 → mpeg4, the last one ships in every
+/// FFmpegKit build) until one succeeds. If all of them fail the download
+/// FAILS with an error instead of saving an un-watermarked copy.
 class ReelDownloadService {
   ReelDownloadService._();
   static final ReelDownloadService instance = ReelDownloadService._();
 
   static const String albumName = 'Shabdika';
+  static const String _wmAsset = 'assets/images/watermark.png';
 
-  /// Downloads [post]'s reel video and saves it (watermarked when possible).
-  /// Returns a user-facing Hindi message describing the outcome.
-  Future<String> download(PostModel post) async {
+  /// Downloads [post]'s reel and saves it watermarked to the gallery.
+  /// Reports overall progress (0.0–1.0; a negative value = indeterminate)
+  /// through [onProgress] a few times per second.
+  Future<void> download(
+    PostModel post, {
+    void Function(double progress, ReelDownloadPhase phase)? onProgress,
+  }) async {
+    void report(double p, ReelDownloadPhase ph) {
+      if (onProgress != null) onProgress(p, ph);
+    }
+
     final url = post.videoUrl;
-    if (url == null || url.isEmpty) return 'Video link nahi mila';
+    if (url == null || url.isEmpty) {
+      throw ReelDownloadException('This reel has no video link');
+    }
 
     final tmp = await getTemporaryDirectory();
     final stamp = DateTime.now().millisecondsSinceEpoch;
@@ -43,62 +67,126 @@ class ReelDownloadService {
     final outPath = '${tmp.path}/reel_wm_$stamp.mp4';
 
     try {
-      // ── 1. Stream the video to a temp file (never loads whole MP4 in RAM)
+      // ── 0. Make sure we may write into the gallery before doing any work ──
+      report(0.0, ReelDownloadPhase.downloading);
+      try {
+        if (!await Gal.hasAccess(toAlbum: true)) {
+          await Gal.requestAccess(toAlbum: true);
+        }
+      } catch (_) {/* putVideo will surface a real error if it still fails */}
+
+      // ── 1. Stream the video to a temp file (never loads the MP4 in RAM) ──
       final client = http.Client();
       try {
         final req = http.Request('GET', Uri.parse(url));
         final resp =
             await client.send(req).timeout(const Duration(minutes: 5));
-        if (resp.statusCode != 200) return 'Video download fail ho gaya';
-        await resp.stream.pipe(File(rawPath).openWrite());
+        if (resp.statusCode != 200) {
+          throw ReelDownloadException(
+              'Video download failed (HTTP ${resp.statusCode})');
+        }
+        final total = resp.contentLength ?? -1;
+        final sink = File(rawPath).openWrite();
+        int received = 0;
+        var lastEmit = DateTime.now();
+        try {
+          await for (final chunk in resp.stream) {
+            sink.add(chunk);
+            received += chunk.length;
+            final now = DateTime.now();
+            if (total > 0) {
+              if (now.isAfter(lastEmit.add(const Duration(milliseconds: 150)))) {
+                lastEmit = now;
+                report(0.70 * received / total, ReelDownloadPhase.downloading);
+              }
+            } else if (now
+                .isAfter(lastEmit.add(const Duration(milliseconds: 400)))) {
+              lastEmit = now;
+              report(-1, ReelDownloadPhase.downloading);
+            }
+          }
+          await sink.flush();
+          await sink.close();
+        } catch (e) {
+          try {
+            await sink.close();
+          } catch (_) {}
+          rethrow;
+        }
       } finally {
         client.close();
       }
       final raw = File(rawPath);
       if (!raw.existsSync() || raw.lengthSync() < 2048) {
-        return 'Video download fail ho gaya';
+        throw ReelDownloadException(
+            'Video download failed — please check your internet');
       }
+      report(0.70, ReelDownloadPhase.watermarking);
 
-      // ── 2. Materialise the watermark asset
-      final wmData = await rootBundle.load('assets/images/watermark.png');
+      // ── 2. Materialise the watermark asset ──
+      final wmData = await rootBundle.load(_wmAsset);
       await File(wmPath).writeAsBytes(
         wmData.buffer.asUint8List(wmData.offsetInBytes, wmData.lengthInBytes),
         flush: true,
       );
 
-      // ── 3. Burn the watermark (any failure → keep original)
-      File toSave = raw;
+      // ── 3. Probe the duration once (makes the burn progress accurate) ──
+      double? durationSec;
       try {
-        final cmd = '-y -i "$rawPath" -i "$wmPath" '
-            '-filter_complex '
-            '"[1:v]scale=iw*0.38:-1[wm];[0:v][wm]overlay=W-w-26:H-h-54:format=auto" '
-            '-c:v libopenh264 -b:v 3500k -pix_fmt yuv420p -c:a copy "$outPath"';
-        final session = await FFmpegKit.execute(cmd);
-        final rc = await session.getReturnCode();
-        if (ReturnCode.isSuccess(rc)) {
-          final out = File(outPath);
-          if (out.existsSync() && out.lengthSync() > 2048) toSave = out;
-        } else {
-          print('ReelDownload: watermark burn failed, rc=$rc — saving original');
-        }
-      } catch (e) {
-        print('ReelDownload: watermark burn threw $e — saving original');
+        final session = await FFprobeKit.getMediaInformation(rawPath);
+        final d = session.getMediaInformation()?.getDuration();
+        if (d != null) durationSec = double.tryParse(d);
+      } catch (_) {
+        durationSec = null; // fall back to indeterminate burn progress
       }
 
-      // ── 4. Save to the device gallery
+      // ── 4. Burn the watermark — MANDATORY, encoder fallback chain ──
+      bool burned = false;
+      Object? lastError;
+      for (final encoder in const ['libopenh264', 'libx264', 'mpeg4']) {
+        try {
+          if (await _burnWithEncoder(
+            rawPath: rawPath,
+            wmPath: wmPath,
+            outPath: outPath,
+            encoder: encoder,
+            durationSec: durationSec,
+            onProgress: (p) => report(p, ReelDownloadPhase.watermarking),
+          )) {
+            burned = true;
+            break;
+          }
+          print('ReelDownload: encoder $encoder failed, trying next…');
+        } catch (e) {
+          lastError = e;
+          print('ReelDownload: encoder $encoder threw $e');
+        }
+        final partial = File(outPath);
+        if (partial.existsSync()) partial.deleteSync();
+      }
+      if (!burned) {
+        print('ReelDownload: ALL encoders failed — last error: $lastError');
+        throw ReelDownloadException(
+            "Couldn't process the video with the watermark — please try again");
+      }
+      report(0.92, ReelDownloadPhase.watermarking);
+
+      // ── 5. Save to the device gallery ──
+      report(0.94, ReelDownloadPhase.saving);
       try {
-        await Gal.putVideo(toSave.path, album: albumName);
+        await Gal.putVideo(outPath, album: albumName);
+      } on GalException catch (e) {
+        throw ReelDownloadException(_galMessage(e));
       } catch (e) {
         print('ReelDownload: Gal.putVideo failed: $e');
-        return 'Gallery mein save nahi ho paya — permission check kijiye';
+        throw ReelDownloadException('Could not save to your gallery');
       }
-
-      return identical(toSave, raw)
-          ? 'Reel save ho gaya (watermark skip hua)'
-          : 'Reel gallery mein save ho gaya 🎉';
+      report(1.0, ReelDownloadPhase.saving);
+    } on ReelDownloadException {
+      rethrow;
     } catch (e) {
       print('ReelDownload: download failed: $e');
-      return 'Download fail ho gaya, dobara try kijiye';
+      throw ReelDownloadException('Download failed — please try again');
     } finally {
       for (final p in [rawPath, wmPath, outPath]) {
         try {
@@ -106,6 +194,67 @@ class ReelDownloadService {
           if (f.existsSync()) f.deleteSync();
         } catch (_) {}
       }
+    }
+  }
+
+  /// Burns the watermark with [encoder]; true when the output file is valid.
+  /// Runs ffmpeg asynchronously and maps encoder statistics to 0.70–0.92.
+  Future<bool> _burnWithEncoder({
+    required String rawPath,
+    required String wmPath,
+    required String outPath,
+    required String encoder,
+    required double? durationSec,
+    required void Function(double progress) onProgress,
+  }) async {
+    final cmd = '-y -i "$rawPath" -i "$wmPath" '
+        '-filter_complex '
+        '"[1:v]scale=iw*0.38:-1[wm];[0:v][wm]overlay=W-w-26:H-h-54:format=auto" '
+        '-c:v $encoder -b:v 3500k -pix_fmt yuv420p -c:a copy '
+        '-movflags +faststart "$outPath"';
+
+    final done = Completer<bool>();
+    await FFmpegKit.executeAsync(
+      cmd,
+      (session) async {
+        if (done.isCompleted) return;
+        try {
+          final rc = await session.getReturnCode();
+          final ok = ReturnCode.isSuccess(rc);
+          if (ok) {
+            final out = File(outPath);
+            done.complete(out.existsSync() && out.lengthSync() > 2048);
+          } else {
+            done.complete(false);
+          }
+        } catch (e) {
+          done.complete(false);
+        }
+      },
+      null,
+      (Statistics stats) {
+        if (durationSec == null || durationSec <= 0) return;
+        final processed = stats.getTime() / 1000.0;
+        final frac = (processed / durationSec).clamp(0.0, 1.0);
+        onProgress(0.70 + 0.22 * frac);
+      },
+    );
+    return done.future.timeout(
+      const Duration(minutes: 6),
+      onTimeout: () => false,
+    );
+  }
+
+  String _galMessage(GalException e) {
+    switch (e.type) {
+      case GalExceptionType.accessDenied:
+        return 'Gallery permission denied — allow access in Settings';
+      case GalExceptionType.notEnoughSpace:
+        return 'Not enough storage space on your phone';
+      case GalExceptionType.notSupportedFormat:
+        return 'This video format is not supported';
+      case GalExceptionType.unexpected:
+        return 'Could not save to your gallery';
     }
   }
 }

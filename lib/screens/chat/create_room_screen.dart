@@ -128,7 +128,7 @@ class _CreateRoomScreenState extends State<CreateRoomScreen> {
               maxLength: 60,
               textCapitalization: TextCapitalization.words,
               style: GoogleFonts.dmSans(fontSize: 15, color: col.text),
-              decoration: _input(col, 'e.g. Shayari Mehfil, Sunday Stories'),
+              decoration: _input(col, 'e.g. Poetry Night, Sunday Stories'),
             ),
             const SizedBox(height: 14),
             Text('Description',

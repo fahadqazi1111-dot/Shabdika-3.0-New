@@ -138,7 +138,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    'Mehfil join karein, writers se baat karein',
+                    'Join rooms and talk with fellow writers',
                     style: GoogleFonts.dmSans(
                         fontSize: 12, color: Colors.white70),
                   ),

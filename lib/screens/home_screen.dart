@@ -2005,7 +2005,7 @@ class _MessageButtonState extends State<_MessageButton> {
       if (!mutual) {
         messenger.showSnackBar(SnackBar(
           content: Text(
-              'Aap sirf un writers ko message kar sakte ho jo aapko wapas follow karte hain.',
+              'You can only message writers who follow you back.',
               style: GoogleFonts.dmSans()),
           backgroundColor: AppConstants.inkColor,
         ));

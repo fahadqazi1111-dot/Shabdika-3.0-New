@@ -63,15 +63,15 @@ async function storeLinkFor(ua: string): Promise<{ href: string; label: string }
       if (r.value && r.value.trim()) links[r.key] = r.value.trim();
     }
     if (/android/i.test(ua) && links["playstore_url"]) {
-      return { href: links["playstore_url"], label: "Android app download kijiye" };
+      return { href: links["playstore_url"], label: "Get the Android app" };
     }
     if (/iphone|ipad|ipod/i.test(ua) && links["appstore_url"]) {
-      return { href: links["appstore_url"], label: "iOS app download kijiye" };
+      return { href: links["appstore_url"], label: "Get the iOS app" };
     }
     if (links["playstore_url"] || links["appstore_url"]) {
       return {
         href: links["playstore_url"] ?? links["appstore_url"],
-        label: "Shabdika app download kijiye",
+        label: "Get the Shabdika app",
       };
     }
   } catch (_) {
@@ -99,13 +99,13 @@ function fmtDate(iso: string): string {
 
 function snippet(post: PostRow, max = 140): string {
   const raw = post.title?.trim() || post.content?.trim() ||
-    post.caption?.trim() || "Ek mehfeel-e-sukhan ka pal";
+    post.caption?.trim() || "A moment from the world of words";
   return raw.length > max ? raw.slice(0, max).trim() + "…" : raw;
 }
 
 function baseShell(title: string, desc: string, image: string | null, body: string): string {
   return `<!DOCTYPE html>
-<html lang="hi">
+<html lang="en">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
@@ -168,8 +168,8 @@ ${image ? `<meta property="og:image" content="${esc(image)}"/>` : ""}
     <div class="brand">
       <div class="brand-mark">श</div>
       <div>
-        <div class="brand-name">शब्दिका</div>
-        <div class="brand-tag">jahan shabd bante hain ehsaas</div>
+        <div class="brand-name">Shabdika</div>
+        <div class="brand-tag">Where words become feelings</div>
       </div>
     </div>
     ${body}
@@ -196,13 +196,13 @@ async function render(id: string, ua: string): Promise<string> {
   if (!post) {
     return baseShell(
       "Post not found",
-      "Yeh post available nahi hai — Shabdika par aur bhi khoobsurat likhe dekhiye",
+      "This post is no longer available — explore more beautiful writing on Shabdika",
       null,
       `<div class="card" style="text-align:center; padding:36px 20px;">
         <div class="err-title">🪶</div>
-        <div class="title">Yeh post mil nahi rahi</div>
-        <div class="content" style="margin-bottom:0;">Shayad post delete ho gayi ho ya link adhoora hai.<br/>Shabdika app kholiye — naye lajawab likhe aapka intezaar kar rahe hain.</div>
-        <a class="cta" href="shabdika://home">Shabdika kholiye</a>
+        <div class="title">This post isn't available</div>
+        <div class="content" style="margin-bottom:0;">It may have been deleted, or the link is incomplete.<br/>Open the Shabdika app — amazing new writing is waiting for you.</div>
+        <a class="cta" href="shabdika://home">Open Shabdika</a>
         ${downloadButtonCta(storeCta)}
       </div>`,
     );
@@ -244,11 +244,11 @@ async function render(id: string, ua: string): Promise<string> {
         <span>🔁 <b>${fmtCount(post.reposts_count)}</b></span>
         <span>💬 <b>${fmtCount(post.comments_count)}</b></span>
       </div>
-      <a class="cta" id="open" href="${deepLink}">Shabdika app mein kholiye</a>
+      <a class="cta" id="open" href="${deepLink}">Open in the Shabdika app</a>
       ${downloadButtonCta(storeCta)}
-      <div class="hint" id="hint">App nahi khula? Shabdika Play Store se install kijiye.</div>
+      <div class="hint" id="hint">App didn't open? Install Shabdika from the Play Store.</div>
     </div>
-    <div class="foot">शब्दिका · jahan shabd bante hain ehsaas</div>
+    <div class="foot">Shabdika · Where words become feelings</div>
     <script>
       document.getElementById("open").addEventListener("click", function () {
         setTimeout(function () {
@@ -276,8 +276,8 @@ Deno.serve(async (req: Request) => {
     });
   } catch (e) {
     return new Response(
-      baseShell("Shabdika", "Shabdika — jahan shabd bante hain ehsaas", null,
-        `<div class="card" style="text-align:center;"><div class="title">Kuch gadbad ho gayi</div><div class="content">Thodi der baad try kijiye.</div><a class="cta" href="shabdika://home">Shabdika kholiye</a></div>`),
+      baseShell("Shabdika", "Shabdika — where words become feelings", null,
+        `<div class="card" style="text-align:center;"><div class="title">Something went wrong</div><div class="content">Please try again in a little while.</div><a class="cta" href="shabdika://home">Open Shabdika</a></div>`),
       { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
     );
   }

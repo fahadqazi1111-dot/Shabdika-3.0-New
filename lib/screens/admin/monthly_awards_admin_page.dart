@@ -91,7 +91,7 @@ class _MonthlyAwardsAdminPageState extends State<MonthlyAwardsAdminPage> {
     final list = await _rewards.adminListMonthlyAwards(_selectedMonth.year, _selectedMonth.month);
     if (!mounted) return;
     if (list == null) {
-      _snack('Awards load nahi hue — aapka admin access ya network check karein');
+      _snack('Couldn\'t load awards — check your admin access or network');
     }
     setState(() {
       _awards = list ?? _awards;
@@ -134,19 +134,19 @@ class _MonthlyAwardsAdminPageState extends State<MonthlyAwardsAdminPage> {
   Future<void> _award() async {
     final user = _selectedUser;
     if (user == null) {
-      _snack('Pehle writer select karein');
+      _snack('Select a writer first');
       return;
     }
     final points = int.tryParse(_pointsCtrl.text.trim());
     if (points == null || points < 1 || points > 10000) {
-      _snack('Points 1 se 10000 ke beech hone chahiye');
+      _snack('Points must be between 1 and 10,000');
       return;
     }
 
     final label = _categories.firstWhere((c) => c.$1 == _category).$2;
     final already = _awards.any((a) => a.userUid == user.uid && a.category == _category);
     if (already) {
-      _snack('${user.name} ko ye award is mahine pehle hi mil chuka hai');
+      _snack('${user.name} has already received this award this month');
       return;
     }
 
@@ -182,7 +182,7 @@ class _MonthlyAwardsAdminPageState extends State<MonthlyAwardsAdminPage> {
     if (!mounted) return;
     setState(() => _awarding = false);
     if (done) {
-      _snack('Monthly award diya gaya ✅');
+      _snack('Monthly award granted ✅');
       setState(() {
         _selectedUser = null;
         _results = [];
@@ -191,7 +191,7 @@ class _MonthlyAwardsAdminPageState extends State<MonthlyAwardsAdminPage> {
         _noteCtrl.clear();
       });
     } else {
-      _snack('Award failed — aapka admin access ya network check karein');
+      _snack('Award failed — check your admin access or network');
     }
     _loadAwards();
   }
@@ -308,7 +308,7 @@ class _MonthlyAwardsAdminPageState extends State<MonthlyAwardsAdminPage> {
               ),
           ] else if (_searchCtrl.text.trim().isNotEmpty && !_searching) ...[
             const SizedBox(height: 8),
-            Text('Koi user nahi mila — dusre naam ya @username se search karein.',
+            Text('No user found — try another name or @username.',
                 style: GoogleFonts.dmSans(fontSize: 12, color: col.muted)),
           ],
           if (_selectedUser != null) ...[
@@ -445,7 +445,7 @@ class _MonthlyAwardsAdminPageState extends State<MonthlyAwardsAdminPage> {
             Icon(Icons.emoji_events_outlined, size: 56, color: col.muted.withValues(alpha: 0.4)),
             const SizedBox(height: 12),
             Center(
-              child: Text('Is mahine koi award nahi.\nUpar se writer award karein.',
+              child: Text('No awards this month.\nAward a writer using the control above.',
                   textAlign: TextAlign.center,
                   style: GoogleFonts.dmSans(color: col.muted, fontSize: 13, height: 1.5)),
             ),
