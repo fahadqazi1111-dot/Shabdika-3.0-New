@@ -1224,179 +1224,82 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
   }
 
   Widget _buildProfileInfo(UserModel user) {
+    final col = AppColors.of(context);
     final storyGroup = _targetStoryGroup;
     final hasStory = storyGroup != null && storyGroup.stories.isNotEmpty;
     final storyUnviewed = storyGroup?.hasUnviewed ?? false;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          // Centered avatar — story ring + change-photo badge.
+          Stack(
+            clipBehavior: Clip.none,
             children: [
-              Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  GestureDetector(
-                    // Instagram behaviour: active story → story viewer,
-                    // otherwise → full-screen profile-photo viewer.
-                    // Task 41: long-press → explicit View Story / View Pic sheet.
-                    onTap: () => _onAvatarTap(user),
-                    onLongPress: () => _onAvatarLongPress(user),
-                    child: Hero(
-                      tag: 'profile-dp-${user.uid}',
-                      child: _ProfileStoryRing(
-                        hasStory: hasStory,
-                        unviewed: storyUnviewed,
-                        child: UserAvatar(
-                          name: user.name,
-                          imageUrl: _pendingImagePath ?? user.profileImageUrl,
-                          radius: 44,
-                        ),
-                      ),
+              GestureDetector(
+                // Instagram behaviour: active story → story viewer,
+                // otherwise → full-screen profile-photo viewer.
+                // Long-press → explicit View Story / View Pic sheet.
+                onTap: () => _onAvatarTap(user),
+                onLongPress: () => _onAvatarLongPress(user),
+                child: Hero(
+                  tag: 'profile-dp-${user.uid}',
+                  child: _ProfileStoryRing(
+                    hasStory: hasStory,
+                    unviewed: storyUnviewed,
+                    child: UserAvatar(
+                      name: user.name,
+                      imageUrl: _pendingImagePath ?? user.profileImageUrl,
+                      radius: 44,
                     ),
                   ),
-                  if (_isOwner)
-                    Positioned(
-                      bottom: 0, right: 0,
-                      child: GestureDetector(
-                        // The badge owns "change photo" — the avatar itself
-                        // now opens the photo viewer / story viewer.
-                        onTap: _showImageOptions,
-                        child: Container(
-                          padding: const EdgeInsets.all(4),
-                          decoration: BoxDecoration(
-                            color: AppConstants.inkColor,
-                            shape: BoxShape.circle,
-                            border: Border.all(color: AppColors.of(context).bg, width: 2),
-                          ),
-                          child: const Icon(Icons.add, size: 14, color: Colors.white),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(width: 24),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceAround,
-                      children: [
-                        _buildStat("Posts", (user.publicPostsCount + _localPostCountOffset).clamp(0, 999999), onTap: () {}),
-                        _buildStat("Followers", user.followersCount, onTap: () {
-                          Navigator.push(context, MaterialPageRoute(builder: (_) => UserListScreen(title: "Followers", userStream: SupabaseService.instance.getFollowersStream(user.uid), listType: 'followers', isOwner: _isOwner)));
-                        }),
-                        _buildStat("Following", user.followingCount, onTap: () {
-                          Navigator.push(context, MaterialPageRoute(builder: (_) => UserListScreen(title: "Following", userStream: SupabaseService.instance.getFollowingStream(user.uid), listType: 'following', isOwner: _isOwner)));
-                        }),
-                      ],
-                    ),
-                    if (_isOwner) ...[
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Center(
-                              child: GestureDetector(
-                                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => InsightsScreen(uid: _targetUid!))),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                                  decoration: BoxDecoration(
-                                    gradient: const LinearGradient(
-                                      colors: [Color(0xFF4A145C), Color(0xFF9B30D0)],
-                                      begin: Alignment.centerLeft,
-                                      end: Alignment.centerRight,
-                                    ),
-                                    borderRadius: BorderRadius.circular(20),
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: const Color(0xFF4A145C).withOpacity(0.3),
-                                        blurRadius: 8,
-                                        offset: const Offset(0, 3),
-                                      ),
-                                    ],
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      const Icon(Icons.auto_graph_rounded, size: 13, color: Colors.white),
-                                      const SizedBox(width: 5),
-                                      Text(
-                                        'Insights',
-                                        style: GoogleFonts.dmSans(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.bold,
-                                          color: Colors.white,
-                                          letterSpacing: 0.3,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 4),
-                                      const Icon(Icons.arrow_forward_ios_rounded, size: 9, color: Colors.white),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Center(
-                              child: GestureDetector(
-                                onTap: _openRewards,
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                                  decoration: BoxDecoration(
-                                    gradient: const LinearGradient(
-                                      colors: [Color(0xFF8A6D1B), Color(0xFFD4AF37)],
-                                      begin: Alignment.centerLeft,
-                                      end: Alignment.centerRight,
-                                    ),
-                                    borderRadius: BorderRadius.circular(20),
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: const Color(0xFFD4AF37).withOpacity(0.3),
-                                        blurRadius: 8,
-                                        offset: const Offset(0, 3),
-                                      ),
-                                    ],
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      const Icon(Icons.stars_rounded, size: 13, color: Colors.white),
-                                      const SizedBox(width: 5),
-                                      Text(
-                                        'Rewards',
-                                        style: GoogleFonts.dmSans(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.bold,
-                                          color: Colors.white,
-                                          letterSpacing: 0.3,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 4),
-                                      const Icon(Icons.arrow_forward_ios_rounded, size: 9, color: Colors.white),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ],
                 ),
               ),
+              if (_isOwner)
+                Positioned(
+                  bottom: 0, right: 0,
+                  child: GestureDetector(
+                    // The badge owns "change photo" — the avatar itself
+                    // opens the photo viewer / story viewer.
+                    onTap: _showImageOptions,
+                    child: Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        color: AppConstants.inkColor,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: AppColors.of(context).bg, width: 2),
+                      ),
+                      child: const Icon(Icons.add, size: 14, color: Colors.white),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          // Open stats — plain numbers, nothing drawn around them.
+          const SizedBox(height: 14),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: [
+              _buildStat("Posts", (user.publicPostsCount + _localPostCountOffset).clamp(0, 999999), onTap: () {}),
+              _buildStat("Followers", user.followersCount, onTap: () {
+                Navigator.push(context, MaterialPageRoute(builder: (_) => UserListScreen(title: "Followers", userStream: SupabaseService.instance.getFollowersStream(user.uid), listType: 'followers', isOwner: _isOwner)));
+              }),
+              _buildStat("Following", user.followingCount, onTap: () {
+                Navigator.push(context, MaterialPageRoute(builder: (_) => UserListScreen(title: "Following", userStream: SupabaseService.instance.getFollowingStream(user.uid), listType: 'following', isOwner: _isOwner)));
+              }),
             ],
           ),
           const SizedBox(height: 12),
+          // Name + badges.
           Row(
+            mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Text(user.name, style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 15, color: AppColors.of(context).text)),
+              Flexible(
+                child: Text(user.name,
+                    style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 15, color: col.text),
+                    overflow: TextOverflow.ellipsis),
+              ),
               if (user.isVerified || user.badges.contains('admin')) const Padding(padding: EdgeInsets.only(left: 4), child: BadgeIcon(badgeId: 'verified', size: 16)),
               ...user.badges.where((b) => b != 'verified').map((b) => Padding(padding: const EdgeInsets.only(left: 4), child: BadgeIcon(badgeId: b, size: 16))),
             ],
@@ -1404,11 +1307,47 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
           const SizedBox(height: 2),
           Text(user.formattedUsername, style: GoogleFonts.dmSans(fontSize: 13, color: AppConstants.goldColor, fontWeight: FontWeight.w600)),
           if (user.bio != null && user.bio!.isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(user.bio!, style: GoogleFonts.dmSans(fontSize: 13, color: AppColors.of(context).text, height: 1.4), maxLines: 3, overflow: TextOverflow.ellipsis),
+            const SizedBox(height: 7),
+            Text(user.bio!,
+                textAlign: TextAlign.center,
+                style: GoogleFonts.dmSans(fontSize: 12.5, color: col.subtext, height: 1.45),
+                maxLines: 3, overflow: TextOverflow.ellipsis),
           ],
-          const SizedBox(height: 12),
-          if (!_isOwner)
+          const SizedBox(height: 14),
+          if (_isOwner)
+            Row(
+              children: [
+                Expanded(
+                  child: _buildActionPill(
+                    icon: Icons.auto_graph_rounded,
+                    label: 'Insights',
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFF4A145C), Color(0xFF9B30D0)],
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
+                    ),
+                    shadow: const Color(0xFF4A145C),
+                    onTap: () => Navigator.push(context,
+                        MaterialPageRoute(builder: (_) => InsightsScreen(uid: _targetUid!))),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _buildActionPill(
+                    icon: Icons.stars_rounded,
+                    label: 'Rewards',
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFF8A6D1B), Color(0xFFD4AF37)],
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
+                    ),
+                    shadow: const Color(0xFFD4AF37),
+                    onTap: _openRewards,
+                  ),
+                ),
+              ],
+            )
+          else
             _isBlockedByMe
                 ? _buildUnblockRow(user.uid, user.name)
                 : _isBlockedByThem
@@ -1424,7 +1363,7 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                           _MessageButton(targetUid: user.uid),
                         ],
                       ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
         ],
       ),
     );
@@ -1434,10 +1373,59 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     return GestureDetector(
       onTap: onTap,
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Text(FormatUtil.formatCount(value), style: GoogleFonts.dmSans(fontSize: 18, fontWeight: FontWeight.bold, color: AppColors.of(context).text)),
-          Text(label, style: GoogleFonts.dmSans(fontSize: 12, color: AppColors.of(context).muted)),
+          Text(FormatUtil.formatCount(value), style: GoogleFonts.dmSans(fontSize: 20, fontWeight: FontWeight.bold, color: AppColors.of(context).text)),
+          const SizedBox(height: 2),
+          Text(label, style: GoogleFonts.dmSans(fontSize: 11.5, color: AppColors.of(context).muted)),
         ],
+      ),
+    );
+  }
+
+  /// Soft gradient action pill (owner: Insights / Rewards) — no borders.
+  Widget _buildActionPill({
+    required IconData icon,
+    required String label,
+    required Gradient gradient,
+    required Color shadow,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(21),
+        child: Container(
+          height: 42,
+          decoration: BoxDecoration(
+            gradient: gradient,
+            borderRadius: BorderRadius.circular(21),
+            boxShadow: [
+              BoxShadow(
+                color: shadow.withValues(alpha: 0.35),
+                blurRadius: 12,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 14, color: Colors.white),
+              const SizedBox(width: 7),
+              Text(label,
+                  style: GoogleFonts.dmSans(
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                      letterSpacing: 0.3)),
+              const SizedBox(width: 5),
+              const Icon(Icons.arrow_forward_ios_rounded,
+                  size: 9, color: Colors.white70),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1896,18 +1884,19 @@ class _FollowButtonState extends State<_FollowButton> {
         final isFollowing = status == 'following';
         final isRequested = status == 'requested';
 
+        final outline = AppColors.of(context).ink;
         String label;
         Color bg;
         Color fg;
         BorderSide? side;
         if (isFollowing) {
           label = 'Unfollow';
-          bg = Colors.white;
-          fg = AppConstants.inkColor;
-          side = const BorderSide(color: AppConstants.inkColor);
+          bg = Colors.transparent;
+          fg = outline;
+          side = BorderSide(color: outline);
         } else if (isRequested) {
           label = 'Requested';
-          bg = Colors.grey.shade200;
+          bg = Colors.transparent;
           fg = AppConstants.mutedColor;
           side = BorderSide(color: Colors.grey.shade400);
         } else if (widget.isTargetPrivate) {
@@ -1943,8 +1932,8 @@ class _FollowButtonState extends State<_FollowButton> {
                   backgroundColor: bg,
                   foregroundColor: fg,
                   side: side,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                  minimumSize: const Size(double.infinity, 36),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(23)),
+                  minimumSize: const Size(double.infinity, 46),
                   elevation: 0,
                 ),
                 child: Text(label, style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 14)),
@@ -2030,19 +2019,19 @@ class _MessageButtonState extends State<_MessageButton> {
         return GestureDetector(
           onTap: _busy ? null : _open,
           child: Container(
-            width: 40,
-            height: 40,
+            width: 46,
+            height: 46,
             decoration: BoxDecoration(
               color: AppConstants.inkColor,
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(23),
             ),
             child: _busy
                 ? const Padding(
-                    padding: EdgeInsets.all(10),
+                    padding: EdgeInsets.all(13),
                     child: CircularProgressIndicator(
                         strokeWidth: 2, color: Colors.white))
                 : const Icon(Icons.chat_bubble_outline_rounded,
-                    size: 19, color: Colors.white),
+                    size: 20, color: Colors.white),
           ),
         );
       },
