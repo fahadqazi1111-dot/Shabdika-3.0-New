@@ -1026,36 +1026,28 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
               : null,
           body: NestedScrollView(
             headerSliverBuilder: (ctx, _) => [
-              // Task 42 — template header: deep-purple patterned appbar that
-              // visually merges with the cover strip below it.
               SliverAppBar(
-                backgroundColor: _kProfileCoverPurple,
+                backgroundColor: col.surface,
                 surfaceTintColor: Colors.transparent,
                 elevation: 0,
                 pinned: true,
                 automaticallyImplyLeading: !_isOwner,
                 leading: !_isOwner
-                    ? IconButton(icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white), onPressed: () => Navigator.pop(context))
+                    ? IconButton(icon: Icon(Icons.arrow_back_ios_new_rounded, color: col.ink), onPressed: () => Navigator.pop(context))
                     : null,
-                title: Text(user.name, style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.white)),
-                flexibleSpace: ClipRect(
-                  child: CustomPaint(
-                    painter: _DiamondCoverPatternPainter(),
-                    child: const SizedBox.expand(),
-                  ),
-                ),
+                title: Text(user.name, style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 16, color: col.text)),
                 actions: [
                   if (_isOwner)
-                    IconButton(icon: const Icon(Icons.settings_outlined, color: Colors.white), onPressed: _showSettings),
+                    IconButton(icon: Icon(Icons.settings_outlined, color: col.ink), onPressed: _showSettings),
                   if (!_isOwner)
                     IconButton(
-                      icon: const Icon(Icons.more_vert_rounded, color: Colors.white),
+                      icon: Icon(Icons.more_vert_rounded, color: col.ink),
                       onPressed: () => _showUserOptions(user.uid, user.name),
                     ),
                   const SizedBox(width: 4),
                 ],
               ),
-              SliverToBoxAdapter(child: _buildProfileHeader(user)),
+              SliverToBoxAdapter(child: _buildProfileInfo(user)),
               SliverPersistentHeader(
                 pinned: true,
                 delegate: _TabBarDelegate(_buildTabBar()),
@@ -1231,61 +1223,17 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     );
   }
 
-  /// Task 42 — profile top section rebuilt after the user's reference
-  /// template: deep-purple patterned cover strip continuing the appbar, then
-  /// an overlapping rounded card (28 px top corners) that holds avatar +
-  /// stats, name, handle, bio, category chips and actions. The posts grid
-  /// below the tab bar is intentionally untouched.
-  Widget _buildProfileHeader(UserModel user) {
-    final col = AppColors.of(context);
-    return Stack(
-      children: [
-        // Purple strip the card overlaps — reads as one block with the appbar.
-        SizedBox(
-          height: 64,
-          width: double.infinity,
-          child: ClipRect(
-            child: CustomPaint(
-              painter: _DiamondCoverPatternPainter(),
-              child: const SizedBox.expand(),
-            ),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.only(top: 38),
-          child: Container(
-            width: double.infinity,
-            decoration: BoxDecoration(
-              color: col.surface,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-              boxShadow: [
-                BoxShadow(
-                  color: _kProfileCoverPurple.withValues(alpha: 0.12),
-                  blurRadius: 18,
-                  offset: const Offset(0, -6),
-                ),
-              ],
-            ),
-            child: _buildProfileInfo(user),
-          ),
-        ),
-      ],
-    );
-  }
-
   Widget _buildProfileInfo(UserModel user) {
-    final col = AppColors.of(context);
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     final storyGroup = _targetStoryGroup;
     final hasStory = storyGroup != null && storyGroup.stories.isNotEmpty;
     final storyUnviewed = storyGroup?.hasUnviewed ?? false;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Stack(
                 clipBehavior: Clip.none,
@@ -1329,102 +1277,138 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                     ),
                 ],
               ),
-              const SizedBox(width: 18),
-              // Template stats card — elevated capsule with Playfair numbers.
-              Expanded(child: _buildStatsCard(user)),
+              const SizedBox(width: 24),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceAround,
+                      children: [
+                        _buildStat("Posts", (user.publicPostsCount + _localPostCountOffset).clamp(0, 999999), onTap: () {}),
+                        _buildStat("Followers", user.followersCount, onTap: () {
+                          Navigator.push(context, MaterialPageRoute(builder: (_) => UserListScreen(title: "Followers", userStream: SupabaseService.instance.getFollowersStream(user.uid), listType: 'followers', isOwner: _isOwner)));
+                        }),
+                        _buildStat("Following", user.followingCount, onTap: () {
+                          Navigator.push(context, MaterialPageRoute(builder: (_) => UserListScreen(title: "Following", userStream: SupabaseService.instance.getFollowingStream(user.uid), listType: 'following', isOwner: _isOwner)));
+                        }),
+                      ],
+                    ),
+                    if (_isOwner) ...[
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Center(
+                              child: GestureDetector(
+                                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => InsightsScreen(uid: _targetUid!))),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    gradient: const LinearGradient(
+                                      colors: [Color(0xFF4A145C), Color(0xFF9B30D0)],
+                                      begin: Alignment.centerLeft,
+                                      end: Alignment.centerRight,
+                                    ),
+                                    borderRadius: BorderRadius.circular(20),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: const Color(0xFF4A145C).withOpacity(0.3),
+                                        blurRadius: 8,
+                                        offset: const Offset(0, 3),
+                                      ),
+                                    ],
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(Icons.auto_graph_rounded, size: 13, color: Colors.white),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        'Insights',
+                                        style: GoogleFonts.dmSans(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.bold,
+                                          color: Colors.white,
+                                          letterSpacing: 0.3,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      const Icon(Icons.arrow_forward_ios_rounded, size: 9, color: Colors.white),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Center(
+                              child: GestureDetector(
+                                onTap: _openRewards,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    gradient: const LinearGradient(
+                                      colors: [Color(0xFF8A6D1B), Color(0xFFD4AF37)],
+                                      begin: Alignment.centerLeft,
+                                      end: Alignment.centerRight,
+                                    ),
+                                    borderRadius: BorderRadius.circular(20),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: const Color(0xFFD4AF37).withOpacity(0.3),
+                                        blurRadius: 8,
+                                        offset: const Offset(0, 3),
+                                      ),
+                                    ],
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(Icons.stars_rounded, size: 13, color: Colors.white),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        'Rewards',
+                                        style: GoogleFonts.dmSans(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.bold,
+                                          color: Colors.white,
+                                          letterSpacing: 0.3,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      const Icon(Icons.arrow_forward_ios_rounded, size: 9, color: Colors.white),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
           Row(
             children: [
-              Flexible(
-                child: Text(user.name,
-                    style: GoogleFonts.playfairDisplay(
-                        fontWeight: FontWeight.bold, fontSize: 26, color: col.text),
-                    overflow: TextOverflow.ellipsis),
-              ),
-              if (user.isVerified || user.badges.contains('admin'))
-                const Padding(
-                    padding: EdgeInsets.only(left: 5),
-                    child: BadgeIcon(badgeId: 'verified', size: 17)),
-              ...user.badges
-                  .where((b) => b != 'verified')
-                  .map((b) => Padding(
-                      padding: const EdgeInsets.only(left: 5),
-                      child: BadgeIcon(badgeId: b, size: 17))),
+              Text(user.name, style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 15, color: AppColors.of(context).text)),
+              if (user.isVerified || user.badges.contains('admin')) const Padding(padding: EdgeInsets.only(left: 4), child: BadgeIcon(badgeId: 'verified', size: 16)),
+              ...user.badges.where((b) => b != 'verified').map((b) => Padding(padding: const EdgeInsets.only(left: 4), child: BadgeIcon(badgeId: b, size: 16))),
             ],
           ),
-          const SizedBox(height: 3),
-          Text(user.formattedUsername,
-              style: GoogleFonts.dmSans(
-                  fontSize: 14,
-                  color: AppConstants.goldColor,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0.3)),
+          const SizedBox(height: 2),
+          Text(user.formattedUsername, style: GoogleFonts.dmSans(fontSize: 13, color: AppConstants.goldColor, fontWeight: FontWeight.w600)),
           if (user.bio != null && user.bio!.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Text(user.bio!, style: GoogleFonts.dmSans(fontSize: 14, color: col.subtext, height: 1.55), maxLines: 5, overflow: TextOverflow.ellipsis),
+            const SizedBox(height: 6),
+            Text(user.bio!, style: GoogleFonts.dmSans(fontSize: 13, color: AppColors.of(context).text, height: 1.4), maxLines: 3, overflow: TextOverflow.ellipsis),
           ],
-          // Template tag chips — the writer's categories.
-          if (user.categories.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: user.categories
-                  .take(4)
-                  .map((c) => Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: isDark ? col.card : Colors.white,
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(
-                              color: isDark ? col.border : const Color(0xFFEBDCC8)),
-                        ),
-                        child: Text(c,
-                            style: GoogleFonts.dmSans(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: col.ink)),
-                      ))
-                  .toList(),
-            ),
-          ],
-          const SizedBox(height: 16),
-          if (_isOwner)
-            Row(
-              children: [
-                Expanded(
-                  child: _buildOwnerAction(
-                    icon: Icons.auto_graph_rounded,
-                    label: 'Insights',
-                    gradient: const LinearGradient(
-                      colors: [Color(0xFF4A145C), Color(0xFF9B30D0)],
-                      begin: Alignment.centerLeft,
-                      end: Alignment.centerRight,
-                    ),
-                    shadow: const Color(0xFF4A145C),
-                    onTap: () => Navigator.push(context,
-                        MaterialPageRoute(builder: (_) => InsightsScreen(uid: _targetUid!))),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _buildOwnerAction(
-                    icon: Icons.stars_rounded,
-                    label: 'Rewards',
-                    gradient: const LinearGradient(
-                      colors: [Color(0xFF8A6D1B), Color(0xFFD4AF37)],
-                      begin: Alignment.centerLeft,
-                      end: Alignment.centerRight,
-                    ),
-                    shadow: const Color(0xFFD4AF37),
-                    onTap: _openRewards,
-                  ),
-                ),
-              ],
-            )
-          else
+          const SizedBox(height: 12),
+          if (!_isOwner)
             _isBlockedByMe
                 ? _buildUnblockRow(user.uid, user.name)
                 : _isBlockedByThem
@@ -1436,7 +1420,7 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                                 targetUid: user.uid,
                                 isTargetPrivate: user.isPrivate),
                           ),
-                          const SizedBox(width: 10),
+                          const SizedBox(width: 8),
                           _MessageButton(targetUid: user.uid),
                         ],
                       ),
@@ -1446,155 +1430,14 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     );
   }
 
-  // ── Stats card v3 (Task 42) — reference-template look: elevated capsule
-  // (white in light / lifted card in dark) with Playfair numbers, hairline
-  // dividers, tappable cells. Labels are small + uppercase like the template,
-  // maxLines 1 so they can never wrap again.
-  Widget _buildStatsCard(UserModel user) {
-    final col = AppColors.of(context);
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 4),
-      decoration: BoxDecoration(
-        color: isDark ? col.card : Colors.white,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: isDark ? col.border : Colors.white),
-        boxShadow: [
-          BoxShadow(
-            color: _kProfileCoverPurple.withValues(alpha: isDark ? 0.25 : 0.12),
-            blurRadius: 24,
-            offset: const Offset(0, 8),
-          ),
-        ],
-      ),
-      child: Row(
+  Widget _buildStat(String label, int value, {required VoidCallback onTap}) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Column(
         children: [
-          _buildStatCell(
-            col,
-            FormatUtil.formatCount(
-                (user.publicPostsCount + _localPostCountOffset)
-                    .clamp(0, 999999)
-                    .toInt()),
-            "Posts",
-            null,
-          ),
-          _statDivider(col),
-          _buildStatCell(col, FormatUtil.formatCount(user.followersCount),
-              "Followers", () {
-            Navigator.push(
-                context,
-                MaterialPageRoute(
-                    builder: (_) => UserListScreen(
-                        title: "Followers",
-                        userStream: SupabaseService.instance
-                            .getFollowersStream(user.uid),
-                        listType: 'followers',
-                        isOwner: _isOwner)));
-          }),
-          _statDivider(col),
-          _buildStatCell(col, FormatUtil.formatCount(user.followingCount),
-              "Following", () {
-            Navigator.push(
-                context,
-                MaterialPageRoute(
-                    builder: (_) => UserListScreen(
-                        title: "Following",
-                        userStream: SupabaseService.instance
-                            .getFollowingStream(user.uid),
-                        listType: 'following',
-                        isOwner: _isOwner)));
-          }),
+          Text(FormatUtil.formatCount(value), style: GoogleFonts.dmSans(fontSize: 18, fontWeight: FontWeight.bold, color: AppColors.of(context).text)),
+          Text(label, style: GoogleFonts.dmSans(fontSize: 12, color: AppColors.of(context).muted)),
         ],
-      ),
-    );
-  }
-
-  Widget _statDivider(AppColors col) => Container(
-      width: 1,
-      height: 26,
-      margin: const EdgeInsets.symmetric(vertical: 10),
-      color: col.border.withValues(alpha: 0.55));
-
-  Widget _buildStatCell(
-      AppColors col, String value, String label, VoidCallback? onTap) {
-    return Expanded(
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(12),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(value,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.playfairDisplay(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                        color: col.text)),
-                const SizedBox(height: 2),
-                Text(label.toUpperCase(),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: GoogleFonts.dmSans(
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 1.0,
-                        color: col.muted)),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// Full-width premium gradient action pill (owner: Insights / Rewards).
-  Widget _buildOwnerAction({
-    required IconData icon,
-    required String label,
-    required Gradient gradient,
-    required Color shadow,
-    required VoidCallback onTap,
-  }) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(23),
-        child: Container(
-          height: 46,
-          decoration: BoxDecoration(
-            gradient: gradient,
-            borderRadius: BorderRadius.circular(23),
-            boxShadow: [
-              BoxShadow(
-                color: shadow.withValues(alpha: 0.35),
-                blurRadius: 10,
-                offset: const Offset(0, 4),
-              ),
-            ],
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, size: 16, color: Colors.white),
-              const SizedBox(width: 7),
-              Text(label,
-                  style: GoogleFonts.dmSans(
-                      fontSize: 13,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white,
-                      letterSpacing: 0.3)),
-              const SizedBox(width: 5),
-              const Icon(Icons.arrow_forward_ios_rounded,
-                  size: 10, color: Colors.white70),
-            ],
-          ),
-        ),
       ),
     );
   }
@@ -2052,10 +1895,6 @@ class _FollowButtonState extends State<_FollowButton> {
         final status = _localOverride ?? snap.data ?? 'none';
         final isFollowing = status == 'following';
         final isRequested = status == 'requested';
-        // Task 42 — template action colours: filled purple when not following,
-        // purple-outline pill on white once followed.
-        final isDark = Theme.of(context).brightness == Brightness.dark;
-        final cardColor = isDark ? AppColors.of(context).card : Colors.white;
 
         String label;
         Color bg;
@@ -2063,21 +1902,21 @@ class _FollowButtonState extends State<_FollowButton> {
         BorderSide? side;
         if (isFollowing) {
           label = 'Unfollow';
-          bg = cardColor;
-          fg = _kProfileAccentPurple;
-          side = const BorderSide(color: _kProfileAccentPurple, width: 1.5);
+          bg = Colors.white;
+          fg = AppConstants.inkColor;
+          side = const BorderSide(color: AppConstants.inkColor);
         } else if (isRequested) {
           label = 'Requested';
-          bg = isDark ? cardColor : Colors.grey.shade200;
+          bg = Colors.grey.shade200;
           fg = AppConstants.mutedColor;
           side = BorderSide(color: Colors.grey.shade400);
         } else if (widget.isTargetPrivate) {
           label = 'Request';
-          bg = _kProfileAccentPurple;
+          bg = AppConstants.inkColor;
           fg = Colors.white;
         } else {
           label = 'Follow';
-          bg = _kProfileAccentPurple;
+          bg = AppConstants.inkColor;
           fg = Colors.white;
         }
 
@@ -2104,11 +1943,11 @@ class _FollowButtonState extends State<_FollowButton> {
                   backgroundColor: bg,
                   foregroundColor: fg,
                   side: side,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
-                  minimumSize: const Size(double.infinity, 48),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  minimumSize: const Size(double.infinity, 36),
                   elevation: 0,
                 ),
-                child: Text(label, style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 15)),
+                child: Text(label, style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 14)),
               ),
             ),
           ],
@@ -2191,26 +2030,19 @@ class _MessageButtonState extends State<_MessageButton> {
         return GestureDetector(
           onTap: _busy ? null : _open,
           child: Container(
-            width: 52,
-            height: 48,
+            width: 40,
+            height: 40,
             decoration: BoxDecoration(
-              color: _kProfileAccentPurple,
-              borderRadius: BorderRadius.circular(26),
-              boxShadow: [
-                BoxShadow(
-                  color: _kProfileAccentPurple.withValues(alpha: 0.30),
-                  blurRadius: 14,
-                  offset: const Offset(0, 5),
-                ),
-              ],
+              color: AppConstants.inkColor,
+              borderRadius: BorderRadius.circular(10),
             ),
             child: _busy
                 ? const Padding(
-                    padding: EdgeInsets.all(14),
+                    padding: EdgeInsets.all(10),
                     child: CircularProgressIndicator(
                         strokeWidth: 2, color: Colors.white))
                 : const Icon(Icons.chat_bubble_outline_rounded,
-                    size: 20, color: Colors.white),
+                    size: 19, color: Colors.white),
           ),
         );
       },
@@ -2261,8 +2093,8 @@ class _ProfileStoryRing extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const double ringSize = 104;
-    const double gapSize = 96;
+    const double ringSize = 100;
+    const double gapSize = 92;
     const double avatarSize = 88;
 
     if (!hasStory) {
@@ -2312,11 +2144,11 @@ class _ProfileStoryRing extends StatelessWidget {
         alignment: Alignment.center,
         children: [
           ringLayer,
-          // Gap ring — matches the header card so the avatar floats.
+          // Gap ring — matches the profile background so the avatar floats.
           Container(
             width: gapSize,
             height: gapSize,
-            decoration: BoxDecoration(shape: BoxShape.circle, color: col.surface),
+            decoration: BoxDecoration(shape: BoxShape.circle, color: col.bg),
           ),
           SizedBox(
             width: avatarSize,
@@ -2327,42 +2159,4 @@ class _ProfileStoryRing extends StatelessWidget {
       ),
     );
   }
-}
-
-// ─── Task 42: profile header palette + cover pattern (reference template) ──
-const Color _kProfileCoverPurple = Color(0xFF4B0F78);
-const Color _kProfileAccentPurple = Color(0xFF6A11A8);
-
-/// Diamond-lattice cover pattern: faint white diamond strokes with a small
-/// gold dot at each centre — mirrors the SVG pattern of the reference HTML.
-class _DiamondCoverPatternPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    const cell = 44.0;
-    final stroke = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1
-      ..color = Colors.white.withValues(alpha: 0.07);
-    final dot = Paint()
-      ..color = const Color(0xFFD9B45A).withValues(alpha: 0.28);
-    double y = -cell;
-    while (y < size.height + cell) {
-      double x = -cell;
-      while (x < size.width + cell) {
-        final path = Path()
-          ..moveTo(x + cell / 2, y)
-          ..lineTo(x + cell, y + cell / 2)
-          ..lineTo(x + cell / 2, y + cell)
-          ..lineTo(x, y + cell / 2)
-          ..close();
-        canvas.drawPath(path, stroke);
-        canvas.drawCircle(Offset(x + cell / 2, y + cell / 2), 2, dot);
-        x += cell;
-      }
-      y += cell;
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
