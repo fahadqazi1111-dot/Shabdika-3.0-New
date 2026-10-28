@@ -17,6 +17,7 @@ import '../utils/format_util.dart';
 import '../models/post_model.dart';
 import '../widgets/soulful_audio_player_widget.dart';
 import '../widgets/comments_bottom_sheet.dart';
+import '../widgets/post_share_sheet.dart'; // Task 46: Instagram-style share
 import '../screens/profile/user_list_screen.dart';
 import '../services/supabase_service.dart';
 import '../services/auth_service.dart';
@@ -285,7 +286,10 @@ class _PostDetailBodyState extends State<_PostDetailBody> {
   }));
 }
 
-  void _handleToggleLike() {
+  // Task 46 — snaps the optimistic state back if the server toggle failed.
+  void _handleToggleLike() async {
+    final wasLiked = _isLiked;
+    final previousPost = _post;
     setState(() {
       if (_isLiked) {
         _isLiked = false;
@@ -296,11 +300,22 @@ class _PostDetailBodyState extends State<_PostDetailBody> {
         _post = _post.copyWith(likesCount: _post.likesCount + 1);
       }
     });
-    SupabaseService.instance.toggleLike(_post.id, originalPostId: _post.originalPostId);
+    final ok = await SupabaseService.instance.toggleLike(_post.id, originalPostId: _post.originalPostId);
+    if (!ok && mounted) {
+      setState(() {
+        _isLiked = wasLiked;
+        _post = previousPost;
+      });
+    }
   }
 
   void _handleToggleRepost() async {
   SoundUtil.playRepostSound();
+
+  // Task 46 — capture the pre-toggle values first so a failed server call
+  // can snap the UI back exactly.
+  final wasReposted = _isReposted;
+  final previousCount = _liveRepostCount;
 
   // Optimistic update
   final newRepostedState = !_isReposted;
@@ -311,7 +326,14 @@ class _PostDetailBodyState extends State<_PostDetailBody> {
     _liveRepostCount = newRepostCount;
   });
 
-  await _supabaseService.toggleRepost(_post);
+  // Task 46 — snap back if the server toggle failed.
+  final ok = await _supabaseService.toggleRepost(_post);
+  if (!ok && mounted) {
+    setState(() {
+      _isReposted = wasReposted;
+      _liveRepostCount = previousCount;
+    });
+  }
 }
 
   void _showComments() {
@@ -681,11 +703,9 @@ Widget _buildActionButtons() {
         _buildActionIcon(
           icon: Icons.send_rounded,
           count: _post.sharesCount,
-          onTap: () async {
-            await SharePlus.instance.share(ShareParams(
-              text: 'https://shabkda-4a767.web.app/post/${_post.id}',
-            ));
-            _supabaseService.incrementShareCount(_post.id);
+          onTap: () {
+            // Task 46 — Instagram-style share sheet (DM share + platforms).
+            PostShareSheet.show(context, _post);
           },
           isShare: true,
         ),

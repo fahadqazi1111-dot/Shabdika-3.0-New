@@ -1,0 +1,365 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../models/post_model.dart';
+import '../services/supabase_service.dart';
+import '../utils/app_theme.dart';
+import '../utils/constants.dart';
+import '../screens/chat/share_target_picker_screen.dart';
+
+/// Task 46 — Instagram-style share sheet for any post.
+///
+///   • "Send in Message" → pick from your followers + following (Instagram
+///     style, multi-select) → the post lands in their DMs as a rich card.
+///   • Platform row → WhatsApp, X, Facebook, Instagram + More (system sheet).
+///   • Every share path runs through [SupabaseService.incrementShareCount]
+///     so the existing share counter + rewards ledger keep working.
+class PostShareSheet {
+  PostShareSheet._();
+
+  /// Canonical public URL for a post (same link the old share button used —
+  /// main.dart deep-links `…/post/<id>` straight into the post).
+  static String postUrl(String postId) =>
+      'https://shabkda-4a767.web.app/post/$postId';
+
+  static void show(BuildContext context, PostModel post) {
+    final col = AppColors.of(context);
+    final targetId = post.originalPostId ?? post.id;
+
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (sheetCtx) {
+        return Container(
+          decoration: BoxDecoration(
+            color: col.surface,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+          ),
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 34),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: col.border,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Text(
+                'Share',
+                style: GoogleFonts.playfairDisplay(
+                  fontSize: 19,
+                  fontWeight: FontWeight.bold,
+                  color: col.text,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                post.title?.isNotEmpty == true
+                    ? post.title!
+                    : 'Share this piece with the world',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.dmSans(fontSize: 12, color: col.muted),
+              ),
+              const SizedBox(height: 16),
+
+              // ── Send in Message ────────────────────────────────────────
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Container(
+                  padding: const EdgeInsets.all(9),
+                  decoration: BoxDecoration(
+                    color: AppConstants.inkColor.withValues(alpha: 0.08),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.send_rounded,
+                    color: AppConstants.inkColor,
+                    size: 20,
+                  ),
+                ),
+                title: Text(
+                  'Send in Message',
+                  style: GoogleFonts.dmSans(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 15,
+                    color: col.text,
+                  ),
+                ),
+                subtitle: Text(
+                  'Share to your followers & following',
+                  style: GoogleFonts.dmSans(fontSize: 11.5, color: col.muted),
+                ),
+                trailing: Icon(Icons.chevron_right_rounded, color: col.muted),
+                onTap: () async {
+                  final sent = await Navigator.push<bool>(
+                    sheetCtx,
+                    MaterialPageRoute(
+                      builder: (_) => ShareTargetPickerScreen(
+                        post: post,
+                        postUrl: postUrl(targetId),
+                      ),
+                    ),
+                  );
+                  if (sheetCtx.mounted && sent == true) Navigator.pop(sheetCtx);
+                },
+              ),
+
+              const Divider(height: 20),
+
+              // ── Platforms ──────────────────────────────────────────────
+              Text(
+                'Share on',
+                style: GoogleFonts.dmSans(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.bold,
+                  color: col.muted,
+                  letterSpacing: 0.4,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: [
+                  _PlatformButton(
+                    label: 'WhatsApp',
+                    color: const Color(0xFF25D366),
+                    icon: Icons.chat_rounded,
+                    onTap: () => _launch(
+                      context,
+                      'https://wa.me/?text=${Uri.encodeComponent('${_shareText(post)}\n${postUrl(targetId)}')}',
+                      targetId,
+                    ),
+                  ),
+                  _PlatformButton(
+                    label: 'X',
+                    color: Colors.black,
+                    icon: Icons.alternate_email_rounded,
+                    onTap: () => _launch(
+                      context,
+                      'https://twitter.com/intent/tweet?text=${Uri.encodeComponent(_shareText(post))}&url=${Uri.encodeComponent(postUrl(targetId))}',
+                      targetId,
+                    ),
+                  ),
+                  _PlatformButton(
+                    label: 'Facebook',
+                    color: const Color(0xFF1877F2),
+                    icon: Icons.facebook_rounded,
+                    onTap: () => _launch(
+                      context,
+                      'https://www.facebook.com/sharer/sharer.php?u=${Uri.encodeComponent(postUrl(targetId))}',
+                      targetId,
+                    ),
+                  ),
+                  _PlatformButton(
+                    label: 'Instagram',
+                    gradient: const LinearGradient(
+                      colors: [
+                        Color(0xFF833AB4),
+                        Color(0xFFFD1D1D),
+                        Color(0xFFFCB045),
+                      ],
+                    ),
+                    icon: Icons.camera_alt_outlined,
+                    onTap: () => _shareInstagram(context, targetId),
+                  ),
+                  _PlatformButton(
+                    label: 'More',
+                    color: col.muted,
+                    icon: Icons.ios_share_rounded,
+                    onTap: () => _systemShare(context, post, targetId),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+
+              // ── Copy link ────────────────────────────────────────────
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Container(
+                  padding: const EdgeInsets.all(9),
+                  decoration: BoxDecoration(
+                    color: AppConstants.goldColor.withValues(alpha: 0.12),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.link_rounded,
+                    color: AppConstants.goldColor,
+                    size: 20,
+                  ),
+                ),
+                title: Text(
+                  'Copy Link',
+                  style: GoogleFonts.dmSans(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 14.5,
+                    color: col.text,
+                  ),
+                ),
+                onTap: () async {
+                  await Clipboard.setData(
+                    ClipboardData(text: postUrl(targetId)),
+                  );
+                  SupabaseService.instance.incrementShareCount(targetId);
+                  if (sheetCtx.mounted) {
+                    Navigator.pop(sheetCtx);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          'Link copied!',
+                          style: GoogleFonts.dmSans(),
+                        ),
+                        backgroundColor: AppConstants.inkColor,
+                        behavior: SnackBarBehavior.floating,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                    );
+                  }
+                },
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  static String _shareText(PostModel post) {
+    final title = post.title?.trim();
+    if (title != null && title.isNotEmpty) return '"$title" — Shabdika';
+    final content = (post.content ?? '').trim();
+    if (content.length > 60) return '"${content.substring(0, 60)}…" — Shabdika';
+    if (content.isNotEmpty) return '"$content" — Shabdika';
+    return 'Check out this piece on Shabdika';
+  }
+
+  static Future<void> _launch(
+    BuildContext context,
+    String url,
+    String targetId,
+  ) async {
+    SupabaseService.instance.incrementShareCount(targetId);
+    final uri = Uri.parse(url);
+    try {
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!ok && context.mounted)
+        _toast(context, 'Could not open the app. Link copied instead!');
+      if (!ok) await Clipboard.setData(ClipboardData(text: url));
+    } catch (_) {
+      if (context.mounted)
+        _toast(context, 'Could not open the app. Link copied instead!');
+      await Clipboard.setData(ClipboardData(text: url));
+    }
+  }
+
+  /// Instagram has no public web share intent — copy the link, then open the
+  /// app so the user can paste it into a story or DM.
+  static Future<void> _shareInstagram(
+    BuildContext context,
+    String targetId,
+  ) async {
+    SupabaseService.instance.incrementShareCount(targetId);
+    await Clipboard.setData(ClipboardData(text: postUrl(targetId)));
+    try {
+      await launchUrl(
+        Uri.parse('https://instagram.com'),
+        mode: LaunchMode.externalApplication,
+      );
+    } catch (_) {}
+    if (context.mounted)
+      _toast(context, 'Link copied — paste it in your Instagram story or DM');
+  }
+
+  static Future<void> _systemShare(
+    BuildContext context,
+    PostModel post,
+    String targetId,
+  ) async {
+    SupabaseService.instance.incrementShareCount(targetId);
+    await SharePlus.instance.share(
+      ShareParams(text: '${_shareText(post)}\n${postUrl(targetId)}'),
+    );
+  }
+
+  static void _toast(BuildContext context, String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message, style: GoogleFonts.dmSans()),
+        backgroundColor: AppConstants.inkColor,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+    );
+  }
+}
+
+class _PlatformButton extends StatelessWidget {
+  final String label;
+  final Color color;
+  final LinearGradient? gradient;
+  final IconData icon;
+  final VoidCallback onTap;
+
+  const _PlatformButton({
+    required this.label,
+    required this.color,
+    required this.icon,
+    required this.onTap,
+    this.gradient,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 46,
+            height: 46,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient:
+                  gradient ??
+                  LinearGradient(
+                    colors: [
+                      color.withValues(alpha: 0.12),
+                      color.withValues(alpha: 0.12),
+                    ],
+                  ),
+            ),
+            child: Icon(
+              icon,
+              color: gradient != null ? Colors.white : color,
+              size: 22,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            label,
+            style: GoogleFonts.dmSans(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
+              color: AppColors.of(context).subtext,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

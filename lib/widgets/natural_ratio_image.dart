@@ -1,0 +1,144 @@
+import 'package:flutter/material.dart';
+
+import '../utils/image_util.dart';
+
+/// Task 46 — renders an image at its NATURAL aspect ratio so long photos and
+/// reel covers are never cropped. The old fixed `AspectRatio` + `BoxFit.cover`
+/// chopped tall media top/bottom in the feed and detail view.
+///
+/// The intrinsic size is resolved from the image provider; until the first
+/// frame arrives a square placeholder keeps the card layout stable. Extreme
+/// ratios are clamped to [minRatio]..[maxRatio] with `BoxFit.contain`
+/// letterboxing, so even a 1:10 screenshot can't create an endless card and
+/// wide panoramas stay reasonable — the image itself is never cropped.
+class NaturalRatioImage extends StatefulWidget {
+  final String imageUrl;
+  final double minRatio;
+  final double maxRatio;
+  final Color letterboxColor;
+
+  /// Optional children painted over the media inside a StackFit.expand Stack
+  /// (play buttons, gradients, badges). They receive the final image bounds.
+  final List<Widget> overlayChildren;
+
+  const NaturalRatioImage({
+    super.key,
+    required this.imageUrl,
+    this.minRatio = 0.5,
+    this.maxRatio = 1.91,
+    this.letterboxColor = const Color(0xFF141420),
+    this.overlayChildren = const [],
+  });
+
+  @override
+  State<NaturalRatioImage> createState() => _NaturalRatioImageState();
+}
+
+class _NaturalRatioImageState extends State<NaturalRatioImage> {
+  ImageStream? _stream;
+  ImageStreamListener? _listener;
+  int? _imageWidth;
+  int? _imageHeight;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_listener == null) _attach();
+  }
+
+  @override
+  void didUpdateWidget(covariant NaturalRatioImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.imageUrl != widget.imageUrl) {
+      _imageWidth = null;
+      _imageHeight = null;
+      _attach();
+    }
+  }
+
+  void _attach() {
+    final oldStream = _stream;
+    final oldListener = _listener;
+    final newStream = ImageUtil.getImageProvider(
+      widget.imageUrl,
+    ).resolve(createLocalImageConfiguration(context));
+    _listener = ImageStreamListener(
+      _onImage,
+      onError: (Object e, StackTrace? s) {},
+    );
+    newStream.addListener(_listener!);
+    _stream = newStream;
+    // Fresh listeners replay the cached frame instantly; drop the old one only
+    // when the underlying stream actually changed.
+    if (oldStream != null &&
+        oldListener != null &&
+        !identical(oldStream, newStream)) {
+      oldStream.removeListener(oldListener);
+    }
+  }
+
+  void _onImage(ImageInfo info, bool synchronousCall) {
+    if (!mounted) return;
+    final w = info.image.width;
+    final h = info.image.height;
+    if (w != _imageWidth || h != _imageHeight) {
+      setState(() {
+        _imageWidth = w;
+        _imageHeight = h;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    final s = _stream;
+    final l = _listener;
+    if (s != null && l != null) s.removeListener(l);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final w = _imageWidth;
+    final h = _imageHeight;
+
+    final Widget media;
+    if (w == null || h == null || w == 0 || h == 0) {
+      media = AspectRatio(
+        aspectRatio: 1.0,
+        child: ColoredBox(
+          color: widget.letterboxColor,
+          child: const Center(
+            child: SizedBox(
+              width: 22,
+              height: 22,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: Colors.white70,
+              ),
+            ),
+          ),
+        ),
+      );
+    } else {
+      final natural = w / h;
+      final clamped = natural.clamp(widget.minRatio, widget.maxRatio);
+      final exactFit = (natural - clamped).abs() < 0.01;
+      media = AspectRatio(
+        aspectRatio: clamped,
+        child: Image(
+          image: ImageUtil.getImageProvider(widget.imageUrl),
+          // Exact ratio → cover shows every pixel; clamped extremes letterbox.
+          fit: exactFit ? BoxFit.cover : BoxFit.contain,
+          alignment: Alignment.center,
+        ),
+      );
+    }
+
+    if (widget.overlayChildren.isEmpty) return media;
+    return Stack(
+      fit: StackFit.expand,
+      children: [media, ...widget.overlayChildren],
+    );
+  }
+}

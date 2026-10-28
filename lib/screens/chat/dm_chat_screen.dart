@@ -15,6 +15,7 @@ import '../../utils/app_theme.dart';
 import '../../utils/constants.dart';
 import '../../widgets/chat_bubble.dart';
 import '../../widgets/report_sheet.dart';
+import '../../widgets/shared_post_bubble.dart'; // Task 46: rich shared-post cards
 import '../../widgets/voice_message_bubble.dart';
 import '../call/voice_call_screen.dart';
 
@@ -957,6 +958,19 @@ class _DmChatScreenState extends State<DmChatScreen> {
             id: msg.id,
             mediaUrl: msg.mediaUrl,
             durationSeconds: msg.mediaDurationSeconds ?? 0,
+            mine: mine,
+            createdAt: msg.createdAt,
+            read: mine && msg.isRead,
+            onLongPress: onMsgLongPress,
+          );
+        }
+        // Task 46 — shared posts render as rich cards (message content stays
+        // the plain deep link; the bubble just recognises it).
+        final sharedPostId =
+            !msg.isDeleted ? SharedPostBubble.extractPostId(msg.content) : null;
+        if (sharedPostId != null) {
+          return SharedPostBubble(
+            postId: sharedPostId,
             mine: mine,
             createdAt: msg.createdAt,
             read: mine && msg.isRead,

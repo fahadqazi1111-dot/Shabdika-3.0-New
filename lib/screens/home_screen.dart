@@ -1561,6 +1561,9 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     final isAudio = post.type == 'audio';
     final isReel = post.type == 'reel'; // Shabdika 2.0
     final hasImage = post.coverImageUrl != null && post.coverImageUrl!.isNotEmpty;
+    // Task 46 — text-style posts (poetry etc.) that carry a background image
+    // must still show their words on the tile; photos/reels/voice tiles don't.
+    final isTextType = !isReel && !isAudio && post.type != 'photo';
     final isSelected = _selectedPostIds.contains(post.id);
 
     Color bgColor = AppConstants.inkColor;
@@ -1628,23 +1631,10 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
               border: Border.all(color: Colors.grey.shade300, width: 0.5),
             ),
             child: hasImage
-                ? null
+                ? (isTextType ? _buildGridTextOverlay(post, onImage: true) : null)
                 : isAudio
                     ? Center(child: Icon(Icons.mic_rounded, color: Colors.white.withOpacity(0.7), size: 28))
-                    : Padding(
-                        padding: const EdgeInsets.all(6),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            if (post.title != null)
-                              Text(post.title!, maxLines: 2, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center,
-                                  style: GoogleFonts.playfairDisplay(fontSize: 9, fontWeight: FontWeight.bold, color: Colors.white.withOpacity(0.9))),
-                            const SizedBox(height: 3),
-                            Text(post.content ?? "", maxLines: 3, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center,
-                                style: GoogleFonts.dmSans(fontSize: 7.5, color: Colors.white.withOpacity(0.7), height: 1.3)),
-                          ],
-                        ),
-                      ),
+                    : _buildGridTextOverlay(post, onImage: false),
           ),
           // Shabdika 2.0: reel badge on grid cells
           if (isReel)
@@ -1674,6 +1664,45 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                 ),
                 child: isSelected ? const Icon(Icons.check_rounded, size: 13, color: Colors.white) : null,
               ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// Task 46 — text overlay for profile-grid tiles. Text posts with a
+  /// background image used to show ONLY the picture; now the poem renders on
+  /// the tile itself with a small "Read more" chip when the text is long.
+  Widget _buildGridTextOverlay(PostModel post, {required bool onImage}) {
+    final title = (post.title ?? '').trim();
+    final content = (post.content ?? '').trim();
+    final isLong = content.length > 90;
+    return Container(
+      color: onImage ? Colors.black.withValues(alpha: 0.35) : Colors.transparent,
+      padding: const EdgeInsets.all(6),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          if (title.isNotEmpty)
+            Text(title, maxLines: 2, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center,
+                style: GoogleFonts.playfairDisplay(fontSize: 9, fontWeight: FontWeight.bold, color: Colors.white.withOpacity(0.95))),
+          if (title.isNotEmpty) const SizedBox(height: 3),
+          if (content.isNotEmpty)
+            Flexible(
+              child: Text(content, maxLines: 4, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center,
+                  style: GoogleFonts.dmSans(fontSize: 7.5, color: Colors.white.withOpacity(onImage ? 0.9 : 0.7), height: 1.3)),
+            ),
+          if (isLong) ...[
+            const SizedBox(height: 3),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: AppConstants.goldColor.withValues(alpha: 0.6), width: 0.7),
+              ),
+              child: Text('Read more', style: GoogleFonts.dmSans(fontSize: 6.5, fontWeight: FontWeight.bold, color: AppConstants.goldColor)),
             ),
           ],
         ],

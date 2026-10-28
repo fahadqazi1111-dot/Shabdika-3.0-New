@@ -30,6 +30,10 @@ class SupabaseService {
   // Key → last successfully fetched value. Allows instant data on revisit.
   final Map<String, dynamic> _cache = {};
 
+  // Task 46 — in-flight social toggles (like/repost), keyed per target. Stops
+  // rapid double-taps from racing two concurrent toggles on the same post.
+  final Set<String> _pendingSocialToggles = <String>{};
+
   // Emits whenever a post is edited or its comment count changes — lets the home
   // feed update instantly without waiting for the next poll cycle.
   static final ValueNotifier<PostModel?> postUpdatedNotifier = ValueNotifier(null);
@@ -516,8 +520,10 @@ class SupabaseService {
     for (final key in _cache.keys.toList()) {
       final val = _cache[key];
       if (val is List<PostModel>) {
-        // Add to global feed caches only if post is published and public
-        if (key.startsWith('posts|') && post.status == 'published' && post.isPublic) {
+        // Add to global feed caches only if post is published, public AND the
+        // post actually belongs to that cache's category/type (Task 46 — the
+        // missing type check used to drop every new photo/reel onto the Voice page).
+        if (key.startsWith('posts|') && post.status == 'published' && post.isPublic && _postMatchesFeedCacheKey(post, key)) {
           _cache[key] = [post, ...val];
           _notifyPollStreams(key, _cache[key]);
         }
@@ -730,7 +736,8 @@ class SupabaseService {
           final before = updatedList.length;
           updatedList.removeWhere((p) => p.id == postId);
           if (updatedList.length != before) changed = true;
-        } else if (key.startsWith('posts|') || key.contains('|public|')) {
+        } else if ((key.startsWith('posts|') && _postMatchesFeedCacheKey(post, key)) ||
+            (key.contains('|public|') && !key.startsWith('posts|'))) {
           // Check if already in list to avoid duplicates
           final idx = updatedList.indexWhere((p) => p.id == postId);
           if (idx != -1) {
@@ -784,6 +791,55 @@ class SupabaseService {
         _notifyPollStreams(key, updated);
       }
     }
+  }
+
+  /// Task 46 — sets a numeric stat (likes/reposts) to an EXACT server-truth
+  /// value in ALL caches (post lists + single-post caches + repost copies).
+  void _setPostStatExactInCache(String postId, String statField, int exactValue) {
+    final safe = exactValue.clamp(0, 9999999);
+    for (final key in _cache.keys.toList()) {
+      final val = _cache[key];
+      if (val is List<PostModel>) {
+        bool changed = false;
+        for (int i = 0; i < val.length; i++) {
+          final p = val[i];
+          if (p.id == postId || p.originalPostId == postId) {
+            val[i] = p.copyWith(
+              likesCount: statField == 'likesCount' ? safe : p.likesCount,
+              repostsCount: statField == 'repostsCount' ? safe : p.repostsCount,
+            );
+            changed = true;
+          }
+        }
+        if (changed) _notifyPollStreams(key, val);
+      } else if (val is PostModel && (val.id == postId || val.originalPostId == postId)) {
+        final updated = val.copyWith(
+          likesCount: statField == 'likesCount' ? safe : val.likesCount,
+          repostsCount: statField == 'repostsCount' ? safe : val.repostsCount,
+        );
+        _cache[key] = updated;
+        _notifyPollStreams(key, updated);
+      }
+    }
+  }
+
+  /// Task 46 — retries a counter RPC a few times. Likes used to desync when a
+  /// single transient RPC failure left the engagement row in place while the
+  /// denormalised count never moved (heart filled, count stuck forever).
+  Future<void> _rpcRetry(String fn, Map<String, dynamic> params, {int attempts = 3}) async {
+    Object? lastError;
+    for (var attempt = 1; attempt <= attempts; attempt++) {
+      try {
+        await _sb.rpc(fn, params: params);
+        return;
+      } catch (e) {
+        lastError = e;
+        if (attempt < attempts) {
+          await Future<void>.delayed(Duration(milliseconds: 350 * attempt));
+        }
+      }
+    }
+    throw lastError ?? Exception('$fn failed after $attempts attempts');
   }
 
   /// Instantly adjusts a numeric stat (followers, following, posts) for a user in the cache.
@@ -871,6 +927,28 @@ class SupabaseService {
     }
     if (type != null) posts = posts.where((p) => p.type == type.toLowerCase()).toList();
     return posts;
+  }
+
+  /// Task 46 — does [post] belong in the feed cache with key 'posts|category|type'?
+  /// Mirrors _applyFeedFilter so OPTIMISTIC cache writes (new post / visibility
+  /// change) can never leak a photo or reel into the Voice page ('posts||audio')
+  /// or a mismatched category cache until the next poll cycle.
+  bool _postMatchesFeedCacheKey(PostModel post, String key) {
+    if (!key.startsWith('posts|')) return true;
+    final parts = key.split('|');
+    final category = parts.length > 1 ? parts[1] : '';
+    final type = parts.length > 2 ? parts[2] : '';
+    if (type.isNotEmpty && post.type != type.toLowerCase()) return false;
+    if (category.isNotEmpty && category != 'For You') {
+      if (category == 'Audio') {
+        if (post.type != 'audio') return false;
+      } else if (category == 'Poetry & Ghazal') {
+        if (!['Poetry & Ghazal', 'Poetry', 'Ghazal'].contains(post.category)) return false;
+      } else if (post.category != category) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// Returns the in-memory cached post list for a feed category, or null if not yet loaded.
@@ -2578,11 +2656,21 @@ class SupabaseService {
     );
   }
 
-  Future<void> toggleLike(String postId, {String? originalPostId}) async {
+  /// Toggles a like on [postId] (or the original behind a repost). Returns
+  /// true when the server state now matches the optimistic patch — callers
+  /// revert their local UI when it returns false.
+  Future<bool> toggleLike(String postId, {String? originalPostId}) async {
     final uid = currentUid;
-    if (uid == null) return;
+    if (uid == null) return false;
     final targetId = originalPostId ?? postId;
-    
+
+    // Task 46 — one in-flight toggle per target: rapid double-taps used to
+    // race (both saw "not liked", both inserted, the second hit 23505 and the
+    // revert corrupted the optimistic count).
+    final lockKey = 'like|$targetId';
+    if (_pendingSocialToggles.contains(lockKey)) return false;
+    _pendingSocialToggles.add(lockKey);
+
     // Optimistic social state patch
     final likeKey = 'liked|$uid|$targetId';
     final wasLiked = _cache[likeKey] as bool? ?? false;
@@ -2590,34 +2678,78 @@ class SupabaseService {
     _notifyPollStreams(likeKey, !wasLiked);
     _adjustPostStatInCache(targetId, 'likesCount', wasLiked ? -1 : 1);
 
+    bool ok = false;
     try {
       final existing = await _sb.from('engagements').select()
           .eq('user_uid', uid).eq('target_id', targetId).eq('type', 'like').maybeSingle();
       if (existing != null) {
         await _sb.from('engagements').delete().eq('id', existing['id']);
-        await _sb.rpc('decrement_likes', params: {'post_id': targetId});
+        await _rpcRetry('decrement_likes', {'post_id': targetId});
       } else {
         await _sb.from('engagements').insert({'user_uid': uid, 'target_id': targetId, 'type': 'like'});
-        await _sb.rpc('increment_likes', params: {'post_id': targetId});
+        await _rpcRetry('increment_likes', {'post_id': targetId});
         final post = await getPost(targetId);
         if (post != null && post.authorUid != uid) {
           await triggerNotification(recipientUid: post.authorUid, type: 'like', targetId: targetId);
         }
       }
+      ok = true;
     } catch (e) {
       // Revert on error
       _cache[likeKey] = wasLiked;
       _notifyPollStreams(likeKey, wasLiked);
       _adjustPostStatInCache(targetId, 'likesCount', wasLiked ? 1 : -1);
       print('SupabaseService.toggleLike: $e');
+    } finally {
+      _pendingSocialToggles.remove(lockKey);
+    }
+
+    // Task 46 — self-healing counter: recount from engagements (source of
+    // truth) after every confirmed toggle so a past failed increment can
+    // never leave "heart filled but count not added" stuck on screen.
+    if (ok) unawaited(_reconcileLikeCount(targetId));
+    return ok;
+  }
+
+  /// Task 46 — recounts engagements for [targetId] and patches every cache to
+  /// the exact number, then best-effort heals the denormalised column itself.
+  Future<void> _reconcileLikeCount(String targetId) async {
+    try {
+      int trueCount = 0;
+      try {
+        final res = await _sb.from('engagements').select('target_id')
+            .eq('target_id', targetId).eq('type', 'like').count(CountOption.exact);
+        trueCount = res.count ?? 0;
+      } catch (_) {
+        // Fallback: pull just the ids (fine for typical like counts).
+        final rows = await _sb.from('engagements').select('id')
+            .eq('target_id', targetId).eq('type', 'like');
+        trueCount = rows.length;
+      }
+      _setPostStatExactInCache(targetId, 'likesCount', trueCount);
+      try {
+        await _sb.from('posts').update({'likes_count': trueCount}).eq('id', targetId);
+      } catch (_) {
+        // RLS may forbid non-author updates — the cache patch already fixed
+        // what the user sees; the one-time SQL heal fixes the column globally.
+      }
+    } catch (e) {
+      print('SupabaseService._reconcileLikeCount: $e');
     }
   }
 
-  Future<void> toggleRepost(PostModel post) async {
+  /// Toggles a repost. Returns true when the server state now matches the
+  /// optimistic patch — callers revert their local UI when it returns false.
+  Future<bool> toggleRepost(PostModel post) async {
     final uid = currentUid;
-    if (uid == null) return;
+    if (uid == null) return false;
     final targetId = post.originalPostId ?? post.id;
-    
+
+    // Task 46 — one in-flight toggle per target (see toggleLike).
+    final lockKey = 'repost|$targetId';
+    if (_pendingSocialToggles.contains(lockKey)) return false;
+    _pendingSocialToggles.add(lockKey);
+
     // Optimistic social state patch
     final rptKey = 'rpted|$uid|$targetId';
     final wasRpted = _cache[rptKey] as bool? ?? false;
@@ -2625,12 +2757,13 @@ class SupabaseService {
     _notifyPollStreams(rptKey, !wasRpted);
     _adjustPostStatInCache(targetId, 'repostsCount', wasRpted ? -1 : 1);
 
+    bool ok = false;
     try {
       final isReposted = await _sb.from('posts').select()
           .eq('reposted_by_uid', uid).eq('original_post_id', targetId).maybeSingle();
       if (isReposted != null) {
         await _sb.from('posts').delete().eq('id', isReposted['id']);
-        await _sb.rpc('decrement_reposts', params: {'post_id': targetId});
+        await _rpcRetry('decrement_reposts', {'post_id': targetId});
       } else {
         await _sb.from('posts').insert({
           'id': const Uuid().v4(),
@@ -2646,7 +2779,7 @@ class SupabaseService {
           'is_public': true, 'is_original': false, 'status': 'published',
           'background_color': post.backgroundColor, 'text_color': post.textColor,
         });
-        await _sb.rpc('increment_reposts', params: {'post_id': targetId});
+        await _rpcRetry('increment_reposts', {'post_id': targetId});
         unawaited(_upsertWeeklyStats(uid, 'reposts_count'));
         if (post.authorUid != uid) {
           await triggerNotification(recipientUid: post.authorUid, type: 'repost', targetId: targetId);
@@ -2655,12 +2788,45 @@ class SupabaseService {
         // Pass original author UID so they are excluded (they get the direct notification above).
         unawaited(_fanOutRepostToFollowers(uid, targetId, post.authorUid));
       }
+      ok = true;
     } catch (e) {
       // Revert on error
       _cache[rptKey] = wasRpted;
       _notifyPollStreams(rptKey, wasRpted);
       _adjustPostStatInCache(targetId, 'repostsCount', wasRpted ? 1 : -1);
       print('SupabaseService.toggleRepost: $e');
+    } finally {
+      _pendingSocialToggles.remove(lockKey);
+    }
+
+    // Task 46 — self-healing repost counter (same drift guard as likes).
+    if (ok) unawaited(_reconcileRepostCount(targetId));
+    return ok;
+  }
+
+  /// Task 46 — recounts live repost rows for [targetId] and patches caches to
+  /// the exact number, then best-effort heals the denormalised column.
+  Future<void> _reconcileRepostCount(String targetId) async {
+    try {
+      int trueCount = 0;
+      try {
+        final res = await _sb.from('posts').select('id')
+            .eq('original_post_id', targetId).eq('is_original', false).eq('is_deleted', false)
+            .count(CountOption.exact);
+        trueCount = res.count ?? 0;
+      } catch (_) {
+        final rows = await _sb.from('posts').select('id')
+            .eq('original_post_id', targetId).eq('is_original', false).eq('is_deleted', false);
+        trueCount = rows.length;
+      }
+      _setPostStatExactInCache(targetId, 'repostsCount', trueCount);
+      try {
+        await _sb.from('posts').update({'reposts_count': trueCount}).eq('id', targetId);
+      } catch (_) {
+        // RLS may forbid non-author updates — cache patch already fixed the UI.
+      }
+    } catch (e) {
+      print('SupabaseService._reconcileRepostCount: $e');
     }
   }
 

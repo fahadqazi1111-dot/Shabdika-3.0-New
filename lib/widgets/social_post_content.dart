@@ -3,6 +3,8 @@ import 'package:google_fonts/google_fonts.dart';
 import '../models/post_model.dart';
 import '../utils/constants.dart';
 import '../utils/image_util.dart';
+import '../screens/reels/reels_viewer_screen.dart'; // Task 46: reel detail → viewer
+import 'natural_ratio_image.dart'; // Task 46: no-crop media
 import 'soulful_audio_player_widget.dart';
 
 class SocialPostContent extends StatelessWidget {
@@ -65,6 +67,59 @@ class SocialPostContent extends StatelessWidget {
             child: SoulfulAudioPlayer(post: post),
           ),
         ],
+      );
+    }
+
+    // Task 46 — photo posts: the picture IS the post. Rendered at its natural
+    // ratio (no crop, no dark scrim); the caption shows in the section below.
+    if (hasImage && post.type == 'photo') {
+      return NaturalRatioImage(imageUrl: post.coverImageUrl!);
+    }
+
+    // Task 46 — reel posts in detail/pager views: natural-ratio cover + play
+    // badge, tap opens the full vertical reels viewer (video never plays
+    // inline here).
+    if (hasImage && post.type == 'reel') {
+      return GestureDetector(
+        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ReelsViewerScreen(initialPostId: post.id))),
+        child: NaturalRatioImage(
+          imageUrl: post.coverImageUrl!,
+          overlayChildren: [
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Colors.transparent, Colors.black.withValues(alpha: 0.45)],
+                ),
+              ),
+            ),
+            Center(
+              child: Container(
+                width: 64,
+                height: 64,
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.45),
+                  shape: BoxShape.circle,
+                  border: Border.all(color: Colors.white70, width: 1.6),
+                ),
+                child: const Icon(Icons.play_arrow_rounded, size: 40, color: Colors.white),
+              ),
+            ),
+            Positioned(
+              right: 12,
+              bottom: 12,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.55),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text('REEL', style: GoogleFonts.dmSans(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.white70, letterSpacing: 1)),
+              ),
+            ),
+          ],
+        ),
       );
     }
 

@@ -2,7 +2,6 @@
 
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:share_plus/share_plus.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../models/post_model.dart';
@@ -11,6 +10,7 @@ import '../../services/supabase_service.dart';
 import '../../utils/image_util.dart';
 import '../../widgets/comments_bottom_sheet.dart';
 import '../../widgets/post_options_sheet.dart';
+import '../../widgets/post_share_sheet.dart'; // Task 46: Instagram-style share
 import '../../widgets/user_avatar.dart';
 import '../home_screen.dart'; // ProfileScreen
 
@@ -112,14 +112,26 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
     super.dispose();
   }
 
-  void _toggleLike(PostModel post) {
+  // Task 46 — snaps the optimistic heart back if the server toggle failed.
+  Future<void> _toggleLike(PostModel post) async {
     final was = _liked[post.id] ?? false;
+    final previousOverride = _likeOverrides[post.id];
     setState(() {
       _liked[post.id] = !was;
       final base = _likeOverrides[post.id] ?? post.likesCount;
       _likeOverrides[post.id] = was ? (base - 1) : (base + 1);
     });
-    _supabaseService.toggleLike(post.id);
+    final ok = await _supabaseService.toggleLike(post.id);
+    if (!ok && mounted) {
+      setState(() {
+        _liked[post.id] = was;
+        if (previousOverride != null) {
+          _likeOverrides[post.id] = previousOverride;
+        } else {
+          _likeOverrides.remove(post.id);
+        }
+      });
+    }
   }
 
   void _openComments(PostModel post) {
@@ -130,11 +142,9 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
     );
   }
 
-  Future<void> _share(PostModel post) async {
-    await SharePlus.instance.share(ShareParams(
-      text: 'https://shabkda-4a767.web.app/post/${post.id}',
-    ));
-    _supabaseService.incrementShareCount(post.id);
+  // Task 46 — Instagram-style share sheet (DM share + platforms).
+  void _share(PostModel post) {
+    PostShareSheet.show(context, post);
   }
 
   void _openAuthorProfile(PostModel post) {

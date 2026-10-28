@@ -16,7 +16,6 @@ import 'notifications_screen.dart';
 import '../../utils/image_util.dart';
 import '../../models/user_model.dart';
 import '../../widgets/soulful_audio_player_widget.dart';
-import 'package:share_plus/share_plus.dart';
 import '../../utils/format_util.dart';
 import '../home_screen.dart';
 import '../../widgets/comments_bottom_sheet.dart';
@@ -28,6 +27,8 @@ import '../reels/reels_viewer_screen.dart'; // Shabdika 2.0: reels
 import 'user_search_screen.dart';
 import '../edit_post_screen.dart';
 import '../../widgets/badge_icon.dart';
+import '../../widgets/natural_ratio_image.dart'; // Task 46: no-crop media
+import '../../widgets/post_share_sheet.dart'; // Task 46: Instagram-style share
 import '../../widgets/clickable_caption.dart';
 import '../../widgets/relative_time_text.dart';
 import '../../widgets/post_options_sheet.dart';
@@ -1311,74 +1312,67 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
                 ] else if (isReel) ...[
                   // Shabdika 2.0: reel preview — tap opens the Instagram-style
                   // vertical reels viewer (inner GestureDetector wins the tap).
-                  AspectRatio(
-                    aspectRatio: 0.9,
-                    child: GestureDetector(
-                      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ReelsViewerScreen(initialPostId: post.id))),
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          hasImage
-                              ? Image(image: ImageUtil.getImageProvider(post.coverImageUrl!), fit: BoxFit.cover)
-                              : Container(color: Colors.black),
-                          // Bottom gradient + duration badge
-                          Positioned(
-                            left: 0, right: 0, bottom: 0,
-                            child: Container(
-                              height: 70,
-                              decoration: BoxDecoration(
-                                gradient: LinearGradient(
-                                  begin: Alignment.topCenter,
-                                  end: Alignment.bottomCenter,
-                                  colors: [Colors.transparent, Colors.black.withValues(alpha: 0.55)],
+                  // Task 46: the cover renders at its NATURAL ratio — tall
+                  // reel covers are no longer cropped top/bottom in the feed.
+                  GestureDetector(
+                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ReelsViewerScreen(initialPostId: post.id))),
+                    child: hasImage
+                        ? NaturalRatioImage(
+                            imageUrl: post.coverImageUrl!,
+                            overlayChildren: [
+                              // Bottom gradient + duration badge
+                              Positioned(
+                                left: 0, right: 0, bottom: 0,
+                                child: Container(
+                                  height: 70,
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topCenter,
+                                      end: Alignment.bottomCenter,
+                                      colors: [Colors.transparent, Colors.black.withValues(alpha: 0.55)],
+                                    ),
+                                  ),
                                 ),
                               ),
-                            ),
-                          ),
-                          Center(
-                            child: Container(
-                              width: 62,
-                              height: 62,
-                              decoration: BoxDecoration(
-                                color: Colors.black.withValues(alpha: 0.45),
-                                shape: BoxShape.circle,
-                                border: Border.all(color: Colors.white70, width: 1.6),
+                              Center(
+                                child: Container(
+                                  width: 62,
+                                  height: 62,
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withValues(alpha: 0.45),
+                                    shape: BoxShape.circle,
+                                    border: Border.all(color: Colors.white70, width: 1.6),
+                                  ),
+                                  child: const Icon(Icons.play_arrow_rounded, size: 40, color: Colors.white),
+                                ),
                               ),
-                              child: const Icon(Icons.play_arrow_rounded, size: 40, color: Colors.white),
-                            ),
-                          ),
-                          Positioned(
-                            right: 12,
-                            bottom: 12,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: Colors.black.withValues(alpha: 0.55),
-                                borderRadius: BorderRadius.circular(12),
+                              Positioned(
+                                right: 12,
+                                bottom: 12,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withValues(alpha: 0.55),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(Icons.movie_rounded, size: 12, color: Colors.white70),
+                                      const SizedBox(width: 4),
+                                      Text('REEL', style: GoogleFonts.dmSans(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.white70, letterSpacing: 1)),
+                                    ],
+                                  ),
+                                ),
                               ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const Icon(Icons.movie_rounded, size: 12, color: Colors.white70),
-                                  const SizedBox(width: 4),
-                                  Text('REEL', style: GoogleFonts.dmSans(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.white70, letterSpacing: 1)),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                            ],
+                          )
+                        : Container(color: Colors.black),
                   ),
-                ] else if (isPhoto) ...[
+                ] else if (isPhoto && hasImage) ...[
                   // Shabdika 2.0: photo post — the picture IS the post.
-                  AspectRatio(
-                    aspectRatio: 0.9,
-                    child: Image(
-                      image: ImageUtil.getImageProvider(post.coverImageUrl!),
-                      fit: BoxFit.cover,
-                    ),
-                  ),
+                  // Task 46: natural aspect ratio — full photo, zero crop.
+                  NaturalRatioImage(imageUrl: post.coverImageUrl!),
                   if ((post.caption ?? post.content ?? post.title ?? '').trim().isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
@@ -1602,16 +1596,10 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
               _buildActionIcon(
                 icon: Icons.send_rounded,
                 count: (_localPostUpdates[post.id] ?? post).sharesCount,
-                onTap: () async {
-                  final postId = post.originalPostId ?? post.id;
-                  final effective = _localPostUpdates[post.id] ?? post;
-                  setState(() {
-                    _localPostUpdates[post.id] = effective.copyWith(sharesCount: effective.sharesCount + 1);
-                  });
-                  await SharePlus.instance.share(ShareParams(
-                    text: 'https://shabkda-4a767.web.app/post/$postId',
-                  ));
-                  _supabaseService.incrementShareCount(postId);
+                onTap: () {
+                  // Task 46 — Instagram-style share sheet (DM share +
+                  // WhatsApp / X / Facebook / Instagram + system More).
+                  PostShareSheet.show(context, post);
                 },
                 isShare: true,
               ),
@@ -1901,7 +1889,9 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
     });
   }
 
-  void _optimisticToggleLike(PostModel post, bool isCurrentlyLiked) {
+  // Task 46 — awaits the server toggle and snaps the optimistic UI back if
+  // the like could not be saved (prevents "heart filled but count never added").
+  Future<void> _optimisticToggleLike(PostModel post, bool isCurrentlyLiked) async {
     final effective = _localPostUpdates[post.id] ?? post;
     final delta = isCurrentlyLiked ? -1 : 1;
     setState(() {
@@ -1911,10 +1901,17 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
       );
     });
     if (!isCurrentlyLiked) SoundUtil.playLikeSound();
-    _supabaseService.toggleLike(post.id, originalPostId: post.originalPostId);
+    final ok = await _supabaseService.toggleLike(post.id, originalPostId: post.originalPostId);
+    if (!ok && mounted) {
+      setState(() {
+        _localLiked[post.id] = isCurrentlyLiked;
+        _localPostUpdates[post.id] = effective;
+      });
+    }
   }
 
-  void _optimisticToggleRepost(PostModel post, bool isCurrentlyReposted) {
+  // Task 46 — snaps the optimistic repost UI back if the server toggle failed.
+  Future<void> _optimisticToggleRepost(PostModel post, bool isCurrentlyReposted) async {
     final effective = _localPostUpdates[post.id] ?? post;
     final delta = isCurrentlyReposted ? -1 : 1;
     setState(() {
@@ -1924,7 +1921,13 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
       );
     });
     HapticFeedback.lightImpact();
-    _supabaseService.toggleRepost(post);
+    final ok = await _supabaseService.toggleRepost(post);
+    if (!ok && mounted) {
+      setState(() {
+        _localReposted[post.id] = isCurrentlyReposted;
+        _localPostUpdates[post.id] = effective;
+      });
+    }
   }
 
   void _optimisticToggleSave(PostModel post, bool isCurrentlySaved) {
