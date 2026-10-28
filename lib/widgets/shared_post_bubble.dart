@@ -29,10 +29,15 @@ class SharedPostBubble extends StatefulWidget {
     this.onLongPress,
   });
 
-  /// Post deep links look like https://shabkda-4a767.web.app/post/<uuid>
-  /// (or the custom shabdika://post/<uuid> scheme).
+  /// Post deep links look like:
+  ///   • https://shabkda-4a767.web.app/post/<uuid>   (legacy Firebase)
+  ///   • shabdika://post/<uuid>                      (custom scheme)
+  ///   • https://bgfkcspiofokvgkriptv.supabase.co/functions/v1/share-landing?id=<uuid>
+  ///     (Task 47 Supabase share-landing page — the new canonical share URL)
+  /// One capture group = post id in every branch, so extractPostId stays
+  /// untouched.
   static final RegExp linkPattern = RegExp(
-    r'(?:shabkda-4a767\.web\.app|shabdika://)/post/([0-9a-fA-F\-]{8,40})',
+    r'(?:shabkda-4a767\.web\.app/post/|shabdika://post/|share-landing\?id=)([0-9a-fA-F\-]{8,40})',
   );
 
   static bool matches(String content) => linkPattern.hasMatch(content.trim());

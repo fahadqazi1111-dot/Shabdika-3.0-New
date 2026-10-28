@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:font_awesome_flutter/font_awesome_flutter.dart'; // Task 47: real brand logos
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:share_plus/share_plus.dart';
@@ -20,10 +21,11 @@ import '../screens/chat/share_target_picker_screen.dart';
 class PostShareSheet {
   PostShareSheet._();
 
-  /// Canonical public URL for a post (same link the old share button used —
-  /// main.dart deep-links `…/post/<id>` straight into the post).
+  /// Canonical public URL for a post — served by the Shabdika share-landing
+  /// Supabase Edge Function (branded OG-preview page + "open in app" deep
+  /// link). Task 47: replaces the old Firebase hosting URL that 404'd.
   static String postUrl(String postId) =>
-      'https://shabkda-4a767.web.app/post/$postId';
+      'https://bgfkcspiofokvgkriptv.supabase.co/functions/v1/share-landing?id=$postId';
 
   static void show(BuildContext context, PostModel post) {
     final col = AppColors.of(context);
@@ -135,7 +137,7 @@ class PostShareSheet {
                   _PlatformButton(
                     label: 'WhatsApp',
                     color: const Color(0xFF25D366),
-                    icon: Icons.chat_rounded,
+                    icon: FontAwesomeIcons.whatsapp,
                     onTap: () => _launch(
                       context,
                       'https://wa.me/?text=${Uri.encodeComponent('${_shareText(post)}\n${postUrl(targetId)}')}',
@@ -145,7 +147,7 @@ class PostShareSheet {
                   _PlatformButton(
                     label: 'X',
                     color: Colors.black,
-                    icon: Icons.alternate_email_rounded,
+                    icon: FontAwesomeIcons.xTwitter,
                     onTap: () => _launch(
                       context,
                       'https://twitter.com/intent/tweet?text=${Uri.encodeComponent(_shareText(post))}&url=${Uri.encodeComponent(postUrl(targetId))}',
@@ -155,7 +157,7 @@ class PostShareSheet {
                   _PlatformButton(
                     label: 'Facebook',
                     color: const Color(0xFF1877F2),
-                    icon: Icons.facebook_rounded,
+                    icon: FontAwesomeIcons.facebookF,
                     onTap: () => _launch(
                       context,
                       'https://www.facebook.com/sharer/sharer.php?u=${Uri.encodeComponent(postUrl(targetId))}',
@@ -171,7 +173,7 @@ class PostShareSheet {
                         Color(0xFFFCB045),
                       ],
                     ),
-                    icon: Icons.camera_alt_outlined,
+                    icon: FontAwesomeIcons.instagram,
                     onTap: () => _shareInstagram(context, targetId),
                   ),
                   _PlatformButton(

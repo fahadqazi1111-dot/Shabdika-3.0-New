@@ -6,8 +6,10 @@ import 'package:video_player/video_player.dart';
 
 import '../../models/post_model.dart';
 import '../../services/auth_service.dart';
+import '../../services/reel_download_service.dart'; // Task 47: watermark download
 import '../../services/supabase_service.dart';
 import '../../utils/image_util.dart';
+import '../../utils/constants.dart'; // Task 47: AppConstants ink/gold snackbars
 import '../../widgets/comments_bottom_sheet.dart';
 import '../../widgets/post_options_sheet.dart';
 import '../../widgets/post_share_sheet.dart'; // Task 46: Instagram-style share
@@ -147,6 +149,42 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
     PostShareSheet.show(context, post);
   }
 
+  // Task 47 — TikTok-style download: save reel to gallery with the Shabdika
+  // watermark burned in. One download at a time; progress + result via
+  // snackbars so the video keeps playing underneath.
+  String? _downloadingReelId;
+
+  Future<void> _downloadReel(PostModel post) async {
+    if (_downloadingReelId != null) return;
+    setState(() => _downloadingReelId = post.id);
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text('Reel download ho rahi hai…',
+            style: GoogleFonts.dmSans()),
+        backgroundColor: AppConstants.inkColor,
+        behavior: SnackBarBehavior.floating,
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ));
+    String message;
+    try {
+      message = await ReelDownloadService.instance.download(post);
+    } finally {
+      if (mounted) setState(() => _downloadingReelId = null);
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(message, style: GoogleFonts.dmSans()),
+        backgroundColor:
+            message.contains('🎉') ? AppConstants.goldColor : AppConstants.inkColor,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ));
+  }
+
   void _openAuthorProfile(PostModel post) {
     Navigator.push(
       context,
@@ -215,6 +253,8 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
                     onToggleLike: () => _toggleLike(post),
                     onOpenComments: () => _openComments(post),
                     onShare: () => _share(post),
+                    onDownload: () => _downloadReel(post),
+                    downloading: _downloadingReelId == post.id,
                     onOpenProfile: () => _openAuthorProfile(post),
                     onOpenOptions: () => _openReelOptions(post),
                   );
@@ -297,6 +337,8 @@ class _ReelPage extends StatefulWidget {
   final VoidCallback onToggleLike;
   final VoidCallback onOpenComments;
   final VoidCallback onShare;
+  final VoidCallback onDownload; // Task 47: save-to-gallery
+  final bool downloading; // Task 47: spinner on the download rail button
   final VoidCallback onOpenProfile;
   final VoidCallback onOpenOptions;
 
@@ -310,6 +352,8 @@ class _ReelPage extends StatefulWidget {
     required this.onToggleLike,
     required this.onOpenComments,
     required this.onShare,
+    required this.onDownload,
+    required this.downloading,
     required this.onOpenProfile,
     required this.onOpenOptions,
   });
@@ -552,6 +596,18 @@ class _ReelPageState extends State<_ReelPage> {
                 color: Colors.white,
                 label: _formatCount(post.sharesCount),
                 onTap: widget.onShare,
+              ),
+              const SizedBox(height: 18),
+              // Task 47 — TikTok-style download (watermarked, gallery save)
+              _railButton(
+                icon: widget.downloading
+                    ? Icons.downloading_rounded
+                    : Icons.download_rounded,
+                color: widget.downloading
+                    ? const Color(0xFFD4AF37)
+                    : Colors.white,
+                label: widget.downloading ? '…' : 'Save',
+                onTap: widget.onDownload,
               ),
               const SizedBox(height: 18),
               _railButton(
