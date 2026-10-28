@@ -308,14 +308,17 @@ class PostShareSheet {
 
 class _PlatformButton extends StatelessWidget {
   final String label;
-  final Color color;
+
+  /// Solid brand colour for non-gradient buttons. Gradient buttons
+  /// (Instagram) may omit it — the gradient drives both bg and icon.
+  final Color? color;
   final LinearGradient? gradient;
   final IconData icon;
   final VoidCallback onTap;
 
   const _PlatformButton({
     required this.label,
-    required this.color,
+    this.color,
     required this.icon,
     required this.onTap,
     this.gradient,
@@ -323,6 +326,7 @@ class _PlatformButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final Color solid = color ?? AppColors.of(context).muted;
     return GestureDetector(
       onTap: onTap,
       behavior: HitTestBehavior.opaque,
@@ -338,14 +342,14 @@ class _PlatformButton extends StatelessWidget {
                   gradient ??
                   LinearGradient(
                     colors: [
-                      color.withValues(alpha: 0.12),
-                      color.withValues(alpha: 0.12),
+                      solid.withValues(alpha: 0.12),
+                      solid.withValues(alpha: 0.12),
                     ],
                   ),
             ),
             child: Icon(
               icon,
-              color: gradient != null ? Colors.white : color,
+              color: gradient != null ? Colors.white : solid,
               size: 22,
             ),
           ),
