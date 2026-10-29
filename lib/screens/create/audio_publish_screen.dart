@@ -1,5 +1,6 @@
 // ignore_for_file: deprecated_member_use, unused_import
 
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -11,8 +12,11 @@ import '../../utils/image_util.dart';
 import '../../utils/transliteration_util.dart';
 import '../../services/supabase_service.dart';
 import '../../services/auth_service.dart';
+import '../../services/bgm_mixer_service.dart';
+import '../../data/bgm_catalog.dart';
 import '../../models/post_model.dart';
 import '../../models/user_model.dart';
+import '../../widgets/bgm_picker_sheet.dart';
 import 'package:image_picker/image_picker.dart';
 
 class AudioPublishScreen extends StatefulWidget {
@@ -43,6 +47,13 @@ class _AudioPublishScreenState extends State<AudioPublishScreen> {
   bool _authorIsVerified = false;
   bool _authorIsAdmin = false;
   int? _audioDurationSeconds;
+
+  // Background music (BGM)
+  BgmSelection? _bgm;
+  bool _isMixPreviewing = false;
+  final ap.AudioPlayer _mixVoicePlayer = ap.AudioPlayer();
+  final ap.AudioPlayer _mixMusicPlayer = ap.AudioPlayer();
+  StreamSubscription? _mixVoiceSub;
 
   List<Map<String, dynamic>> _hashtagSuggestions = [];
   List<UserModel> _mentionSuggestions = [];
@@ -112,6 +123,9 @@ class _AudioPublishScreenState extends State<AudioPublishScreen> {
 
   @override
   void dispose() {
+    _mixVoiceSub?.cancel();
+    _mixVoicePlayer.dispose();
+    _mixMusicPlayer.dispose();
     _captionController.dispose();
     _previewPlayer.dispose();
     super.dispose();
@@ -183,7 +197,30 @@ class _AudioPublishScreenState extends State<AudioPublishScreen> {
     });
 
     try {
-      final audioFile = File(widget.audioPath);
+      // ── BGM: mix selected background music into the voice ──
+      String finalAudioPath = widget.audioPath;
+      if (_bgm != null) {
+        setState(() => _uploadStatus = "Mixing background music... 🎵");
+        final mixed = await BgmMixerService().mix(
+          voicePath: widget.audioPath,
+          selection: _bgm!,
+          voiceDurationSec: _audioDurationSeconds ?? 0,
+          onStatus: (s) { if (mounted) setState(() => _uploadStatus = "Music: $s"); },
+        );
+        if (mixed != null) {
+          finalAudioPath = mixed;
+        } else if (mounted) {
+          // Mixing failed — fall back to the original recording.
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text("Music mix failed — publishing your original recording."),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        }
+      }
+
+      final audioFile = File(finalAudioPath);
       final audioBytes = await audioFile.length();
       const maxBytes = 75 * 1024 * 1024;
       if (audioBytes > maxBytes) {
@@ -284,6 +321,8 @@ class _AudioPublishScreenState extends State<AudioPublishScreen> {
                 _buildHeader(),
                 const SizedBox(height: 24),
                 _buildPreviewPlayer(),
+                const SizedBox(height: 16),
+                _buildBgmSection(),
                 const SizedBox(height: 24),
                 _buildCaptionField(),
                 if (_showSuggestions) ...[
@@ -505,6 +544,259 @@ class _AudioPublishScreenState extends State<AudioPublishScreen> {
             ),
         ],
       ),
+    );
+  }
+
+  // ───────────────────────── Background Music (BGM) ─────────────────────────
+
+  Future<void> _openBgmPicker() async {
+    final sel = await showModalBottomSheet<BgmSelection>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => BgmPickerSheet(voicePath: widget.audioPath, initial: _bgm),
+    );
+    if (sel != null && mounted) {
+      await _stopMixPreview();
+      setState(() => _bgm = sel);
+    }
+  }
+
+  Future<void> _toggleMixPreview() async {
+    final bgm = _bgm;
+    if (bgm == null) return;
+    if (_isMixPreviewing) {
+      await _stopMixPreview();
+      return;
+    }
+    try {
+      await _previewPlayer.stop();
+      await _mixVoicePlayer.stop();
+      await _mixMusicPlayer.stop();
+      await _mixVoicePlayer.setReleaseMode(ap.ReleaseMode.release);
+      await _mixMusicPlayer.setReleaseMode(ap.ReleaseMode.loop);
+      // audioplayers volume range is 0..1 — values above 100% only apply
+      // in the final FFmpeg mix, preview clamps them.
+      await _mixVoicePlayer.setVolume(bgm.voiceVolume.clamp(0.0, 1.0));
+      await _mixMusicPlayer.setVolume(bgm.musicVolume.clamp(0.0, 1.0));
+      await _mixVoicePlayer.play(ap.DeviceFileSource(widget.audioPath));
+
+      String? musicPath;
+      if (bgm.isCustom) {
+        musicPath = (bgm.localPath != null && File(bgm.localPath!).existsSync())
+            ? bgm.localPath
+            : null;
+      } else {
+        musicPath = await BgmMixerService().resolveMusicFile(bgm);
+      }
+      if (musicPath == null) {
+        if (mounted) setState(() => _isMixPreviewing = false);
+        return;
+      }
+      await _mixMusicPlayer.play(ap.DeviceFileSource(musicPath));
+
+      _mixVoiceSub = _mixVoicePlayer.onPlayerComplete.listen((_) {
+        _stopMixPreview();
+      });
+      if (mounted) setState(() => _isMixPreviewing = true);
+    } catch (e) {
+      debugPrint('BGM mix preview error: $e');
+      if (mounted) setState(() => _isMixPreviewing = false);
+    }
+  }
+
+  Future<void> _stopMixPreview() async {
+    try { await _mixVoicePlayer.stop(); } catch (_) {}
+    try { await _mixMusicPlayer.stop(); } catch (_) {}
+    _mixVoiceSub?.cancel();
+    _mixVoiceSub = null;
+    if (mounted) setState(() => _isMixPreviewing = false);
+  }
+
+  Widget _buildBgmSection() {
+    final col = AppColors.of(context);
+    final bgm = _bgm;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: col.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: AppConstants.goldColor.withValues(alpha: bgm != null ? 0.35 : 0.15),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.music_note_rounded, color: AppConstants.goldColor, size: 16),
+              const SizedBox(width: 8),
+              Text("BACKGROUND MUSIC", style: GoogleFonts.dmSans(fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1, color: col.muted)),
+              const Spacer(),
+              if (bgm != null)
+                GestureDetector(
+                  onTap: () async {
+                    await _stopMixPreview();
+                    setState(() => _bgm = null);
+                  },
+                  child: Icon(Icons.close_rounded, size: 18, color: col.muted),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (bgm == null)
+            GestureDetector(
+              onTap: _openBgmPicker,
+              child: Container(
+                height: 52,
+                decoration: BoxDecoration(
+                  color: col.surface,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: col.border),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Icon(Icons.add_circle_outline_rounded, size: 18, color: AppConstants.goldColor),
+                    const SizedBox(width: 8),
+                    Text(
+                      "Add music to your recording",
+                      style: GoogleFonts.dmSans(fontSize: 13, fontWeight: FontWeight.bold, color: AppConstants.goldColor),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          else ...[
+            GestureDetector(
+              onTap: _openBgmPicker,
+              behavior: HitTestBehavior.opaque,
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: AppConstants.goldColor.withOpacity(0.1),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      bgm.isCustom ? Icons.library_music_rounded : Icons.music_note_rounded,
+                      size: 18,
+                      color: AppConstants.goldColor,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          bgm.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.dmSans(fontSize: 14, fontWeight: FontWeight.bold, color: col.text),
+                        ),
+                        Text(
+                          "Tap to change track",
+                          style: GoogleFonts.dmSans(fontSize: 10, color: col.muted),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Icon(Icons.chevron_right_rounded, color: col.muted),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            _bgmSlider(
+              col: col,
+              icon: Icons.mic_rounded,
+              label: "Your Voice",
+              value: bgm.voiceVolume,
+              onChanged: (v) => setState(() => _bgm = bgm.copyWith(voiceVolume: v)),
+            ),
+            const SizedBox(height: 6),
+            _bgmSlider(
+              col: col,
+              icon: Icons.music_note_rounded,
+              label: "Music",
+              value: bgm.musicVolume,
+              onChanged: (v) => setState(() => _bgm = bgm.copyWith(musicVolume: v)),
+            ),
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              height: 44,
+              child: OutlinedButton.icon(
+                onPressed: _toggleMixPreview,
+                style: OutlinedButton.styleFrom(
+                  side: BorderSide(color: AppConstants.goldColor.withOpacity(0.5)),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                icon: Icon(
+                  _isMixPreviewing ? Icons.stop_rounded : Icons.graphic_eq_rounded,
+                  size: 18,
+                  color: AppConstants.goldColor,
+                ),
+                label: Text(
+                  _isMixPreviewing ? "Stop preview" : "Preview mix with your voice",
+                  style: GoogleFonts.dmSans(fontSize: 12, fontWeight: FontWeight.bold, color: AppConstants.goldColor),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _bgmSlider({
+    required AppColors col,
+    required IconData icon,
+    required String label,
+    required double value,
+    required ValueChanged<double> onChanged,
+  }) {
+    final pct = (value * 100).round();
+    return Row(
+      children: [
+        Icon(icon, size: 15, color: col.muted),
+        const SizedBox(width: 8),
+        SizedBox(
+          width: 74,
+          child: Text(
+            label,
+            style: GoogleFonts.dmSans(fontSize: 11, fontWeight: FontWeight.bold, color: col.muted),
+          ),
+        ),
+        Expanded(
+          child: SliderTheme(
+            data: SliderThemeData(
+              trackHeight: 3,
+              overlayShape: SliderComponentShape.noOverlay,
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
+            ),
+            child: Slider(
+              value: value.clamp(0.0, 2.0),
+              min: 0.0,
+              max: 2.0,
+              divisions: 40,
+              activeColor: AppConstants.goldColor,
+              inactiveColor: col.muted.withOpacity(0.2),
+              onChanged: onChanged,
+            ),
+          ),
+        ),
+        SizedBox(
+          width: 42,
+          child: Text(
+            "$pct%",
+            textAlign: TextAlign.right,
+            style: GoogleFonts.dmSans(fontSize: 11, fontWeight: FontWeight.bold, color: col.text),
+          ),
+        ),
+      ],
     );
   }
 
