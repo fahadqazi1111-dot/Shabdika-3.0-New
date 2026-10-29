@@ -23,6 +23,9 @@ class ReelDownloadController extends ChangeNotifier {
   ReelDownloadPhase phase = ReelDownloadPhase.downloading;
   String? message; // final success / failure text
 
+  /// Task 51 — kept so a failed pill can RETRY the exact same reel on tap.
+  PostModel? _lastPost;
+
   Timer? _hideTimer;
 
   bool get busy =>
@@ -31,6 +34,7 @@ class ReelDownloadController extends ChangeNotifier {
   /// Kicks off a download. Safe to spam — a busy controller ignores taps.
   Future<void> start(PostModel post) async {
     if (busy) return;
+    _lastPost = post;
     _hideTimer?.cancel();
     uiState = ReelDownloadUiState.running;
     reelId = post.id;
@@ -56,6 +60,12 @@ class ReelDownloadController extends ChangeNotifier {
     }
   }
 
+  /// Task 51 — tap-to-retry on the failed pill.
+  Future<void> retry() async {
+    final post = _lastPost;
+    if (post != null && !busy) await start(post);
+  }
+
   void _finish(ReelDownloadUiState s, String msg) {
     uiState = s;
     message = msg;
@@ -63,7 +73,10 @@ class ReelDownloadController extends ChangeNotifier {
     notifyListeners();
     _hideTimer?.cancel();
     _hideTimer = Timer(
-      Duration(milliseconds: s == ReelDownloadUiState.done ? 2600 : 3800),
+      // Task 51: failures stay visible longer (7 s) so the user can read the
+      // reason and tap the pill to retry — silent 3.8 s disappearance felt
+      // like "nothing happens".
+      Duration(milliseconds: s == ReelDownloadUiState.done ? 2600 : 7000),
       () {
         if (uiState == s) {
           uiState = ReelDownloadUiState.hidden;
@@ -103,24 +116,30 @@ class ReelDownloadBanner extends StatelessWidget {
       builder: (context, _) {
         final c = ReelDownloadController.instance;
         final visible = c.uiState != ReelDownloadUiState.hidden;
+        final failed = c.uiState == ReelDownloadUiState.failed;
         final bottomInset = MediaQuery.of(context).padding.bottom;
 
         // NOTE: the app root (main.dart) already wraps this widget in a
         // Positioned(left/right/bottom) inside the global Stack — returning
         // another Positioned here would crash (ParentDataWidget error).
+        // Task 51: the pill stops ignoring pointers ONLY in the failed state
+        // so a tap retries the download; while running it never blocks swipes.
         return IgnorePointer(
-          ignoring: true, // never block swipes on the video underneath
-          child: SafeArea(
-            top: false,
-            child: AnimatedSlide(
-              offset: visible ? Offset.zero : const Offset(0, 1.6),
-              duration: const Duration(milliseconds: 320),
-              curve: Curves.easeOutCubic,
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(20, 0, 20, bottomInset + 14),
-                child: Align(
-                  alignment: Alignment.bottomCenter,
-                  child: _pill(context, c),
+          ignoring: !failed,
+          child: GestureDetector(
+            onTap: failed ? () => c.retry() : null,
+            child: SafeArea(
+              top: false,
+              child: AnimatedSlide(
+                offset: visible ? Offset.zero : const Offset(0, 1.6),
+                duration: const Duration(milliseconds: 320),
+                curve: Curves.easeOutCubic,
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(20, 0, 20, bottomInset + 14),
+                  child: Align(
+                    alignment: Alignment.bottomCenter,
+                    child: _pill(context, c),
+                  ),
                 ),
               ),
             ),
@@ -232,6 +251,18 @@ class ReelDownloadBanner extends StatelessWidget {
                         ),
                       ],
                     ],
+                  ),
+                ],
+                // Task 51 — the failed pill is tappable: tell the user.
+                if (failed) ...[
+                  const SizedBox(height: 5),
+                  Text(
+                    'Tap to try again',
+                    style: GoogleFonts.dmSans(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: accent,
+                    ),
                   ),
                 ],
               ],

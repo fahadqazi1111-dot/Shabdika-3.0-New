@@ -32,6 +32,56 @@ import 'widgets/reel_download_banner.dart'; // Task 49: TikTok-style download pi
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Task 51 — never let a widget-build error render as a silent blank area.
+  // In release builds Flutter's default error widget paints NOTHING the user
+  // can describe, which made feed issues impossible to diagnose remotely.
+  // Every build-phase exception now shows a compact, tappable-looking report
+  // with the actual error text — a single screenshot from a tester is enough
+  // to pinpoint the broken widget.
+  ErrorWidget.builder = (FlutterErrorDetails details) {
+    FlutterError.reportError(details); // keep normal logging too
+    final String msg = '${details.exception}';
+    return Material(
+      color: const Color(0xFFFFF4E5),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.bug_report_rounded,
+                      size: 16, color: Color(0xFFB3261E)),
+                  const SizedBox(width: 6),
+                  Text(
+                    'UI error',
+                    style: GoogleFonts.dmSans(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: const Color(0xFFB3261E),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                msg.length > 600 ? '${msg.substring(0, 600)}…' : msg,
+                style: GoogleFonts.dmSans(
+                  fontSize: 11,
+                  height: 1.4,
+                  color: const Color(0xFF5B3A1E),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  };
+
   runApp(_AppLoader());
 }
 

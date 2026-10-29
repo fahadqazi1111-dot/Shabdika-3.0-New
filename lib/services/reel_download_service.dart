@@ -166,8 +166,12 @@ class ReelDownloadService {
       }
       if (!burned) {
         print('ReelDownload: ALL encoders failed — last error: $lastError');
+        // Task 51: keep the short detail in the message so a single
+        // screenshot of the failure pill tells us which stage/encoder died.
+        final detail = lastError?.toString() ?? 'all encoders failed';
+        final short = detail.length > 90 ? detail.substring(0, 90) : detail;
         throw ReelDownloadException(
-            "Couldn't process the video with the watermark — please try again");
+            "Couldn't process the video with the watermark — please try again ($short)");
       }
       report(0.92, ReelDownloadPhase.watermarking);
 

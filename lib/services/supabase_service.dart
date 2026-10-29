@@ -992,9 +992,24 @@ class SupabaseService {
   /// blocked-user rules. Used by the polled feed stream AND paginated pages so
   /// infinite-scroll pages match the live feed exactly.
   Future<List<PostModel>> _filterFeedPosts(List<dynamic> data) async {
-    var published = data.map((m) => PostModel.fromSupabase(Map<String, dynamic>.from(m)))
-        .where((p) => p.status == 'published' && !p.isDeleted && !_permanentlyDeletedIds.contains(p.id))
-        .toList();
+    // Task 51 — parse each row in isolation. One malformed row (null where an
+    // int is expected, a string where a list is expected, …) used to throw out
+    // of fromSupabase and kill the WHOLE fetch, which left the home feed
+    // permanently blank. A bad row is now skipped and logged instead.
+    final published = <PostModel>[];
+    for (final m in data) {
+      try {
+        final p = PostModel.fromSupabase(Map<String, dynamic>.from(m));
+        if (p.status == 'published' &&
+            !p.isDeleted &&
+            !_permanentlyDeletedIds.contains(p.id)) {
+          published.add(p);
+        }
+      } catch (e) {
+        debugPrint(
+            'SupabaseService: skipped malformed post row in feed fetch: $e');
+      }
+    }
 
     // Filter posts from private accounts — only show them to followers.
     final uid = currentUid;
