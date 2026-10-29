@@ -211,9 +211,16 @@ class ReelDownloadService {
     required double? durationSec,
     required void Function(double progress) onProgress,
   }) async {
+    // Task 52 — cute ANIMATED watermark: the pill (logo + "Shabdika" + gold
+    // heart) gently floats — an organic bob + sway driven by two sin() waves
+    // with different periods (Lissajous drift). The expressions are written
+    // comma-free so the filter-graph parser can never split them; x/y are
+    // evaluated per frame by default (overlay eval=frame), so the watermark
+    // really MOVES. Bottom-left keeps the reel's right-side action rail clear.
     final cmd = '-y -i "$rawPath" -i "$wmPath" '
         '-filter_complex '
-        '"[1:v]scale=iw*0.38:-1[wm];[0:v][wm]overlay=W-w-26:H-h-54:format=auto" '
+        '"[1:v]scale=iw*0.26:-1[wm];[0:v][wm]overlay=x=28+6*sin(t*2*PI/4.4):'
+        'y=H-h-44-12*abs(sin(t*2*PI/3.4)):format=auto" '
         '-c:v $encoder -b:v 3500k -pix_fmt yuv420p -c:a copy '
         '-movflags +faststart "$outPath"';
 

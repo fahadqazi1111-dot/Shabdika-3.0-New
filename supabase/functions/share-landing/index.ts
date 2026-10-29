@@ -306,56 +306,92 @@ function defaultLandingPage(): string {
   });
 }
 
-// ───────────────────────────────── handler ─────────────────────────────────
+function redirect(location: string): Response {
+  return new Response(null, {
+    status: 302,
+    headers: { location, "cache-control": "no-store" },
+  });
+}
 
+// ───────────────────────────────── handler ─────────────────────────────────
+// Task 52b — hard lesson verified live: the Supabase *.supabase.co gateway
+// SANDBOXES text/html responses from edge functions (rewrites content-type to
+// text/plain + nosniff) as an anti-phishing measure. It is ALSO intermittent —
+// a tiny probe page slipped through once, the real page got clobbered minutes
+// later, which is exactly why users kept seeing raw source code.
+//
+// FINAL ARCHITECTURE (permanent):
+//   • The real landing page lives on GitHub Pages (public repo
+//     shabdika-landing → fahadqazi1111-dot.github.io/shabdika-landing) —
+//     GitHub serves text/html reliably.
+//   • This function stays the CANONICAL share URL (app + old links unchanged)
+//     and acts as a privacy-aware redirector: with service-role data it decides
+//     between the post view (?id=…) and the unavailable view (?status=…).
+//     Private/missing ids never reach the static page with their uuid.
+//   • Without LANDING_BASE set it still serves the server-rendered page below
+//     as a best-effort fallback (sandboxed rendering is better than a dead
+//     link).
 Deno.serve(async (req: Request) => {
   const url = new URL(req.url);
   const id = (url.searchParams.get("id") ?? "").trim();
   const uuidOk = /^[0-9a-fA-F-]{8,40}$/.test(id);
 
-  if (!uuidOk) {
-    return new Response(defaultLandingPage(), {
-      status: 200,
-      headers: { "content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=120" },
-    });
-  }
+  const landingBase = Deno.env.get("LANDING_BASE")?.replace(/\/+$/, "");
 
+  // Resolve post availability once (service role) — used by BOTH paths.
   let post: PostRow | null = null;
-  try {
-    const { data } = await admin
-      .from("posts")
-      .select(
-        "id,type,title,content,caption,video_url,audio_url,cover_image_url,author_uid,author_name,author_username,author_image,is_public,likes_count,reposts_count,comments_count,created_at",
-      )
-      .eq("id", id)
-      .eq("is_deleted", false)
-      .eq("status", "published")
-      .maybeSingle();
-    post = data as PostRow | null;
-  } catch (e) {
-    console.error("share-landing: post fetch failed", e);
-  }
-
-  // Drafts / private posts are never publicly viewable.
-  if (post && post.is_public === false) post = null;
-  if (post) {
+  if (uuidOk) {
     try {
-      const { data: author } = await admin
-        .from("users")
-        .select("is_private")
-        .eq("uid", post.author_uid)
+      const { data } = await admin
+        .from("posts")
+        .select(
+          "id,type,title,content,caption,video_url,audio_url,cover_image_url,author_uid,author_name,author_username,author_image,is_public,likes_count,reposts_count,comments_count,created_at",
+        )
+        .eq("id", id)
+        .eq("is_deleted", false)
+        .eq("status", "published")
         .maybeSingle();
-      if (author?.is_private === true) post = null;
-    } catch (_) {
-      /* users table hiccup → stay permissive, post data itself is public */
+      post = data as PostRow | null;
+    } catch (e) {
+      console.error("share-landing: post fetch failed", e);
+    }
+    // Drafts / private posts are never publicly viewable.
+    if (post && post.is_public === false) post = null;
+    if (post) {
+      try {
+        const { data: author } = await admin
+          .from("users")
+          .select("is_private")
+          .eq("uid", post.author_uid)
+          .maybeSingle();
+        if (author?.is_private === true) post = null;
+      } catch (_) {
+        /* users table hiccup → stay permissive, post data itself is public */
+      }
     }
   }
 
-  if (!post) {
-    return new Response(unavailablePage("We couldn't find this post."), {
-      status: 200,
-      headers: { "content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=60" },
-    });
+  // Preferred path: 302 to the GitHub Pages landing (real text/html host).
+  if (landingBase) {
+    if (!uuidOk) return redirect(landingBase); // welcome view
+    if (!post) return redirect(`${landingBase}?status=unavailable`);
+    return redirect(`${landingBase}?id=${encodeURIComponent(post.id)}`);
+  }
+
+  // Fallback: serve the server-rendered page right here (may be sandboxed).
+  if (!uuidOk || !post) {
+    return new Response(
+      uuidOk
+        ? unavailablePage("We couldn't find this post.")
+        : defaultLandingPage(),
+      {
+        status: 200,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "public, max-age=60",
+        },
+      },
+    );
   }
 
   const shareDesc = snippet(post) ||
