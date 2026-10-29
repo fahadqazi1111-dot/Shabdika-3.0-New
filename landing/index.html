@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Shabdika — Poetry, Ghazals &amp; Stories</title>
+<meta name="description" content="Read beautiful poetry, ghazals and stories on Shabdika — where words become feelings."/>
+<meta property="og:title" content="Shabdika — Poetry, Ghazals &amp; Stories"/>
+<meta property="og:description" content="Read this post on Shabdika — where words become feelings."/>
+<meta property="og:site_name" content="Shabdika"/>
+<meta property="og:type" content="article"/>
+<meta property="og:image" content="https://bgfkcspiofokvgkriptv.supabase.co/storage/v1/object/public/post_media/branding/shabdika-og-logo.png"/>
+<meta name="twitter:card" content="summary_large_image"/>
+<style>
+  :root { color-scheme: dark; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, "Segoe UI", Roboto, "Noto Sans Devanagari", sans-serif;
+    background: radial-gradient(1200px 600px at 50% -10%, #3d1146 0%, #17091f 45%, #0d0713 100%);
+    color: #f3eef9; min-height: 100vh; display: flex; flex-direction: column; align-items: center;
+    padding: 28px 16px 40px;
+  }
+  .wrap { width: 100%; max-width: 520px; }
+  .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
+  .brand-mark {
+    width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center;
+    background: linear-gradient(135deg, #4a145c, #9b30d0); color: #fff;
+    font-size: 20px; font-weight: 700; box-shadow: 0 6px 22px rgba(155,48,208,.45);
+  }
+  .brand-name { font-size: 19px; font-weight: 700; letter-spacing: .3px; }
+  .brand-tag { font-size: 11.5px; color: #b9a8d4; }
+  .card {
+    background: rgba(255,255,255,.045); border: 1px solid rgba(255,255,255,.09);
+    border-radius: 22px; padding: 22px 20px; backdrop-filter: blur(6px);
+  }
+  .author { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+  .avatar { width: 46px; height: 46px; border-radius: 50%; object-fit: cover; background: #4a145c; }
+  .avatar-ph { width: 46px; height: 46px; border-radius: 50%; background: linear-gradient(135deg,#4a145c,#9b30d0); display: grid; place-items: center; font-weight: 700; font-size: 18px; }
+  .a-name { font-weight: 700; font-size: 15.5px; }
+  .a-sub { font-size: 12.5px; color: #b9a8d4; }
+  .title { font-size: 21px; font-weight: 700; line-height: 1.35; margin-bottom: 10px; }
+  .content { font-size: 16px; line-height: 1.7; white-space: pre-wrap; color: #ece4f6; margin-bottom: 14px; }
+  video { width: 100%; max-height: 68vh; border-radius: 16px; background: #000; margin-bottom: 14px; }
+  img.post-media { width: 100%; max-height: 60vh; object-fit: cover; border-radius: 16px; margin-bottom: 14px; }
+  audio { width: 100%; margin-bottom: 14px; }
+  .counts { display: flex; gap: 18px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,.09); font-size: 13.5px; color: #cbbfe0; }
+  .counts b { color: #ffd76a; font-weight: 700; }
+  .cta {
+    display: block; width: 100%; margin-top: 18px; padding: 15px; text-align: center;
+    border-radius: 14px; text-decoration: none; font-weight: 700; font-size: 15.5px; color: #fff;
+    background: linear-gradient(135deg, #4a145c, #9b30d0); box-shadow: 0 8px 26px rgba(155,48,208,.4);
+  }
+  .cta.secondary {
+    background: transparent; color: #ffd76a; border: 1.5px solid rgba(255, 215, 106, .55);
+    box-shadow: none; margin-top: 10px; font-size: 14px; padding: 13px;
+  }
+  .hint { text-align: center; font-size: 12px; color: #9c8bb8; margin-top: 10px; display: none; }
+  .foot { margin-top: 22px; text-align: center; font-size: 12.5px; color: #8d7cab; }
+  .state { text-align: center; padding: 42px 18px; color: #cbbfe0; font-size: 15px; line-height: 1.6; }
+  .spinner {
+    width: 34px; height: 34px; margin: 0 auto 16px; border-radius: 50%;
+    border: 3px solid rgba(255,255,255,.15); border-top-color: #c084fc;
+    animation: spin 0.9s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .err-emoji { font-size: 40px; margin-bottom: 10px; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="brand">
+      <div class="brand-mark">श</div>
+      <div>
+        <div class="brand-name">Shabdika</div>
+        <div class="brand-tag">Where words become feelings</div>
+      </div>
+    </div>
+
+    <div class="card" id="card">
+      <div class="state" id="state"><div class="spinner"></div>Loading post…</div>
+      <div id="post" style="display:none;"></div>
+    </div>
+
+    <div class="foot">Shabdika · Where words become feelings</div>
+  </div>
+
+<script>
+(function () {
+  var SUPABASE_URL = "https://bgfkcspiofokvgkriptv.supabase.co";
+  var ANON_KEY = "sb_publishable_xSVm94tmYLevbThIJUya8Q_srXXQF2z";
+  var PLAY_STORE = "https://play.google.com/store/apps/details?id=com.shabdika.app";
+
+  function fmtCount(n) {
+    var v = n || 0;
+    if (v >= 1000000) return (v / 1000000).toFixed(1).replace(/\.0$/, "") + "M";
+    if (v >= 1000) return (v / 1000).toFixed(1).replace(/\.0$/, "") + "K";
+    return String(v);
+  }
+  function fmtDate(iso) {
+    try {
+      return new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+    } catch (e) { return ""; }
+  }
+  function el(tag, cls, text) {
+    var node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+  function setState(html) {
+    document.getElementById("state").innerHTML = html;
+  }
+
+  function render(post) {
+    var root = document.getElementById("post");
+    var card = document.getElementById("card");
+
+    // Author row
+    var author = el("div", "author");
+    if (post.author_image) {
+      var av = el("img", "avatar"); av.src = post.author_image; av.alt = post.author_name || "Writer";
+      author.appendChild(av);
+    } else {
+      author.appendChild(el("div", "avatar-ph", (post.author_name || "W").trim().charAt(0).toUpperCase()));
+    }
+    var who = el("div");
+    who.appendChild(el("div", "a-name", post.author_name || "Writer"));
+    var sub = (post.author_username ? "@" + post.author_username + " · " : "") + fmtDate(post.created_at);
+    who.appendChild(el("div", "a-sub", sub));
+    author.appendChild(who);
+    root.appendChild(author);
+
+    // Media
+    var isReel = post.type === "reel" && post.video_url;
+    if (isReel) {
+      var vid = el("video");
+      vid.controls = true; vid.preload = "metadata"; vid.playsInline = true;
+      if (post.cover_image_url) vid.poster = post.cover_image_url;
+      var src = document.createElement("source"); src.src = post.video_url;
+      vid.appendChild(src);
+      root.appendChild(vid);
+    } else if (post.cover_image_url) {
+      var img = el("img", "post-media"); img.src = post.cover_image_url; img.alt = post.title || "Post media";
+      root.appendChild(img);
+    }
+    if (!isReel && post.audio_url) {
+      var au = el("audio"); au.controls = true; au.preload = "metadata";
+      var asrc = document.createElement("source"); asrc.src = post.audio_url;
+      au.appendChild(asrc);
+      root.appendChild(au);
+    }
+
+    // Poetry posts can carry a custom card background / text color
+    if (post.background_color) card.style.background = post.background_color;
+    if (post.text_color) {
+      card.style.color = post.text_color;
+      root.appendChild(el("style", null, "#post .content,#post .a-name,#post .a-sub{color:" + post.text_color + "}"));
+    }
+
+    if (post.title && post.title.trim()) root.appendChild(el("div", "title", post.title));
+    var body = (post.content && post.content.trim()) ? post.content : (post.caption || "");
+    if (body.trim()) root.appendChild(el("div", "content", body));
+
+    // Counts
+    var counts = el("div", "counts");
+    function countSpan(label, value) {
+      var span = el("span");
+      span.appendChild(document.createTextNode(label + " "));
+      span.appendChild(el("b", null, fmtCount(value)));
+      return span;
+    }
+    counts.appendChild(countSpan("❤️", post.likes_count));
+    counts.appendChild(countSpan("🔁", post.reposts_count));
+    counts.appendChild(countSpan("💬", post.comments_count));
+    root.appendChild(counts);
+
+    // Actions
+    var open = el("a", "cta", "Open in the Shabdika app");
+    open.href = "shabdika://post/" + post.id;
+    root.appendChild(open);
+
+    var store = el("a", "cta secondary", "Install Shabdika from the Play Store");
+    store.href = PLAY_STORE;
+    root.appendChild(store);
+
+    var hint = el("div", "hint", "App didn't open? Install Shabdika from the Play Store.");
+    root.appendChild(hint);
+
+    open.addEventListener("click", function () {
+      setTimeout(function () {
+        if (document.visibilityState !== "hidden") hint.style.display = "block";
+      }, 1600);
+    });
+
+    document.getElementById("state").style.display = "none";
+    root.style.display = "block";
+  }
+
+  // ---- main ----
+  var id = new URLSearchParams(location.search).get("id") || "";
+  if (!/^[0-9a-fA-F\-]{8,40}$/.test(id)) {
+    setState('<div class="err-emoji">🪶</div>This post isn\u2019t available. Open the Shabdika app to explore more writing.');
+    return;
+  }
+
+  fetch(SUPABASE_URL + "/rest/v1/posts?id=eq." + encodeURIComponent(id) +
+        "&is_deleted=eq.false&select=id,type,title,content,caption,video_url,audio_url,cover_image_url,author_name,author_username,author_image,background_color,text_color,likes_count,reposts_count,comments_count,created_at",
+        { headers: { apikey: ANON_KEY, Authorization: "Bearer " + ANON_KEY } })
+    .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+    .then(function (rows) {
+      if (!rows || !rows.length) {
+        setState('<div class="err-emoji">🪶</div>This post isn\u2019t available. It may have been deleted, or the link is incomplete.<br/>Open the Shabdika app — amazing new writing is waiting for you.');
+        return;
+      }
+      render(rows[0]);
+    })
+    .catch(function () {
+      setState('<div class="err-emoji">😢</div>Could not load this post right now. Please check your connection and try again.');
+    });
+})();
+</script>
+</body>
+</html>

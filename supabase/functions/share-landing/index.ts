@@ -103,8 +103,13 @@ function snippet(post: PostRow, max = 140): string {
   return raw.length > max ? raw.slice(0, max).trim() + "…" : raw;
 }
 
+// Build marker — lets us verify EXACTLY which bundle is live in production
+// (guards against stale/failed deployments serving old code silently).
+const BUILD_MARKER = `sl-v7-build-20261029T1046Z`;
+
 function baseShell(title: string, desc: string, image: string | null, body: string): string {
   return `<!DOCTYPE html>
+<!-- ${BUILD_MARKER} -->
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
