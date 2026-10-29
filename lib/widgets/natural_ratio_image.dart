@@ -111,54 +111,60 @@ class _NaturalRatioImageState extends State<NaturalRatioImage> {
     final w = _imageWidth;
     final h = _imageHeight;
 
-    final Widget media;
+    // Task 52 — ROOT CAUSE of the "feed goes blank forever + infinite blank on
+    // scroll" bug: the old code returned `Stack(fit: StackFit.expand)` DIRECTLY
+    // when overlayChildren existed (every reel card in the feed). Inside a
+    // ListView item the height is UNBOUNDED, so StackFit.expand forced children
+    // to Size(width, INFINITY) — an aspect ratio cannot be computed against an
+    // infinite height and the layout phase explodes. Build-time guards
+    // (_guardFeedItem) can never catch it because layout errors happen AFTER
+    // build — the whole sliver dies and everything below renders blank.
+    // FIX: AspectRatio is now ALWAYS the outermost widget. It resolves a
+    // BOUNDED box (width from the viewport, height = width / ratio) in every
+    // state, and the Stack lives INSIDE that bounded box — an infinite
+    // constraint can now never reach it, with or without overlays.
+    double ratio = 1.0; // loading / failed states keep a stable square box
+    Widget media;
     if (_failed) {
-      media = AspectRatio(
-        aspectRatio: 1.0,
-        child: ColoredBox(
-          color: widget.letterboxColor,
-          child: const Center(
-            child: Icon(Icons.image_not_supported_outlined,
-                size: 40, color: Colors.white38),
-          ),
+      media = ColoredBox(
+        color: widget.letterboxColor,
+        child: const Center(
+          child: Icon(Icons.image_not_supported_outlined,
+              size: 40, color: Colors.white38),
         ),
       );
     } else if (w == null || h == null || w == 0 || h == 0) {
-      media = AspectRatio(
-        aspectRatio: 1.0,
-        child: ColoredBox(
-          color: widget.letterboxColor,
-          child: const Center(
-            child: SizedBox(
-              width: 22,
-              height: 22,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                color: Colors.white70,
-              ),
+      media = ColoredBox(
+        color: widget.letterboxColor,
+        child: const Center(
+          child: SizedBox(
+            width: 22,
+            height: 22,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: Colors.white70,
             ),
           ),
         ),
       );
     } else {
       final natural = w / h;
-      final clamped = natural.clamp(widget.minRatio, widget.maxRatio);
-      final exactFit = (natural - clamped).abs() < 0.01;
-      media = AspectRatio(
-        aspectRatio: clamped,
-        child: Image(
-          image: ImageUtil.getImageProvider(widget.imageUrl),
-          // Exact ratio → cover shows every pixel; clamped extremes letterbox.
-          fit: exactFit ? BoxFit.cover : BoxFit.contain,
-          alignment: Alignment.center,
-        ),
+      ratio = natural.clamp(widget.minRatio, widget.maxRatio).toDouble();
+      final exactFit = (natural - ratio).abs() < 0.01;
+      media = Image(
+        image: ImageUtil.getImageProvider(widget.imageUrl),
+        // Exact ratio → cover shows every pixel; clamped extremes letterbox.
+        fit: exactFit ? BoxFit.cover : BoxFit.contain,
+        alignment: Alignment.center,
       );
     }
 
-    if (widget.overlayChildren.isEmpty) return media;
-    return Stack(
-      fit: StackFit.expand,
-      children: [media, ...widget.overlayChildren],
+    return AspectRatio(
+      aspectRatio: ratio,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [media, ...widget.overlayChildren],
+      ),
     );
   }
 }
