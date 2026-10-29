@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:video_compress/video_compress.dart';
 import 'package:video_player/video_player.dart';
 import 'package:video_thumbnail/video_thumbnail.dart';
@@ -34,10 +35,135 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
   String _phase = '';
   double _progress = 0; // 0..1
 
+  // Task 54 — custom thumbnail: either a frame from the video (position
+  // slider) or an image picked from the gallery. Null = auto first frame.
+  String? _customThumbPath;
+  String? _autoThumbPreview; // first-frame preview shown in the thumb bar
+
   @override
   void initState() {
     super.initState();
     _initPreview();
+    _extractFrame(0).then((p) {
+      if (p != null && mounted) setState(() => _autoThumbPreview = p);
+    });
+  }
+
+  /// Extracts a JPEG frame from the source video at [timeMs].
+  Future<String?> _extractFrame(int timeMs) async {
+    try {
+      return await VideoThumbnail.thumbnailFile(
+        video: widget.videoPath,
+        timeMs: timeMs < 0 ? 0 : timeMs,
+        imageFormat: ImageFormat.JPEG,
+        maxWidth: 720,
+        quality: 88,
+      );
+    } catch (e) {
+      debugPrint('ReelUpload extractFrame: $e');
+      return null;
+    }
+  }
+
+  /// Frame picker: scrub through the video with a slider, live preview,
+  /// confirm to use that frame as the reel's thumbnail.
+  Future<void> _pickFrame() async {
+    final controller = _controller;
+    if (controller == null || !controller.value.isInitialized) return;
+    final durMs = controller.value.duration.inMilliseconds;
+    if (durMs <= 0) return;
+
+    double pos = 0;
+    String? preview;
+    final use = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          backgroundColor: const Color(0xFF17171F),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Text('Choose thumbnail frame',
+              style: GoogleFonts.dmSans(
+                  fontSize: 17,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.white)),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                height: 220,
+                width: double.infinity,
+                decoration: BoxDecoration(
+                  color: Colors.black,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: preview != null
+                    ? ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: Image.file(File(preview), fit: BoxFit.cover))
+                    : const Center(
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: Colors.white54)),
+              ),
+              const SizedBox(height: 8),
+              Slider(
+                value: pos,
+                min: 0,
+                max: 1,
+                activeColor: AppConstants.goldColor,
+                onChanged: (v) => setDialogState(() => pos = v),
+                onChangeEnd: (v) async {
+                  final p =
+                      await _extractFrame((durMs * v).round() - 50 < 0 ? 0 : (durMs * v).round() - 50);
+                  if (p != null) setDialogState(() => preview = p);
+                },
+              ),
+              Text(
+                '${(pos * durMs / 1000).toStringAsFixed(1)}s of ${durMs ~/ 1000}s',
+                style: GoogleFonts.dmSans(
+                    fontSize: 11, color: Colors.white54),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: Text('Cancel',
+                  style: GoogleFonts.dmSans(color: Colors.white54)),
+            ),
+            TextButton(
+              onPressed:
+                  preview == null ? null : () => Navigator.pop(dialogContext, true),
+              child: Text('Use this frame',
+                  style: GoogleFonts.dmSans(
+                      fontWeight: FontWeight.bold,
+                      color: preview == null
+                          ? Colors.white24
+                          : AppConstants.goldColor)),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (use == true && preview != null && mounted) {
+      setState(() => _customThumbPath = preview);
+    }
+  }
+
+  /// Gallery thumbnail pick.
+  Future<void> _pickThumbFromGallery() async {
+    try {
+      final XFile? picked = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1080,
+        imageQuality: 88,
+      );
+      if (picked != null && mounted) {
+        setState(() => _customThumbPath = picked.path);
+      }
+    } catch (e) {
+      debugPrint('ReelUpload thumb gallery: $e');
+    }
   }
 
   Future<void> _initPreview() async {
@@ -165,14 +291,18 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
         durationSec = (srcMs / 1000).round();
       }
 
-      // 2) Thumbnail — small JPEG so grids/feeds stay light.
+      // 2) Thumbnail — custom pick (video frame or gallery image) wins;
+      //    otherwise auto-extract the first frame so grids/feeds stay light.
       if (mounted) setState(() => _phase = 'Creating thumbnail…');
-      final String? thumbPath = await VideoThumbnail.thumbnailFile(
-        video: compressed.path,
-        imageFormat: ImageFormat.JPEG,
-        maxWidth: 720,
-        quality: 85,
-      );
+      final String customThumb = _customThumbPath ?? '';
+      final String? thumbPath = (customThumb.isNotEmpty && File(customThumb).existsSync())
+          ? customThumb
+          : await VideoThumbnail.thumbnailFile(
+              video: compressed.path,
+              imageFormat: ImageFormat.JPEG,
+              maxWidth: 720,
+              quality: 85,
+            );
       if (thumbPath == null) throw Exception('Could not create thumbnail.');
 
       // 3) Uploads.
@@ -330,7 +460,7 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
           if (!_busy)
             Positioned(
               left: 16,
-              bottom: 20,
+              bottom: 92,
               child: Container(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -341,6 +471,91 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
                 child: Text('Max 60 seconds • 720p',
                     style: GoogleFonts.dmSans(
                         fontSize: 11, color: Colors.white70)),
+              ),
+            ),
+
+          // Task 54 — thumbnail picker bar (frame from video / gallery)
+          if (!_busy)
+            Positioned(
+              left: 16,
+              right: 16,
+              bottom: 18,
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(10, 8, 4, 8),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.55),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.14)),
+                ),
+                child: Row(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: SizedBox(
+                        width: 42,
+                        height: 60,
+                        child: (_customThumbPath ?? _autoThumbPreview) != null
+                            ? Image.file(
+                                File(_customThumbPath ?? _autoThumbPreview!),
+                                fit: BoxFit.cover)
+                            : const ColoredBox(
+                                color: Colors.white12,
+                                child: Center(
+                                    child: SizedBox(
+                                        width: 14,
+                                        height: 14,
+                                        child: CircularProgressIndicator(
+                                            strokeWidth: 1.6,
+                                            color: Colors.white38)))),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('THUMBNAIL',
+                              style: GoogleFonts.dmSans(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                  letterSpacing: 1,
+                                  color: Colors.white70)),
+                          const SizedBox(height: 2),
+                          Text(
+                            _customThumbPath != null
+                                ? 'Custom thumbnail selected'
+                                : 'Auto — first frame',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.dmSans(
+                                fontSize: 10, color: Colors.white54),
+                          ),
+                        ],
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: _pickFrame,
+                      icon: const Icon(Icons.movie_filter_rounded,
+                          size: 16, color: AppConstants.goldColor),
+                      label: Text('Frame',
+                          style: GoogleFonts.dmSans(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: AppConstants.goldColor)),
+                    ),
+                    TextButton.icon(
+                      onPressed: _pickThumbFromGallery,
+                      icon: const Icon(Icons.photo_library_rounded,
+                          size: 16, color: Colors.white70),
+                      label: Text('Gallery',
+                          style: GoogleFonts.dmSans(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white70)),
+                    ),
+                  ],
+                ),
               ),
             ),
         ],

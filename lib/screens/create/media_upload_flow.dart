@@ -13,6 +13,7 @@ import '../../utils/constants.dart';
 import '../main/home_feed_screen.dart';
 import 'finalize_post_screen.dart';
 import 'reel_upload_screen.dart';
+import '../../widgets/age_content_gate.dart'; // Task 54: pending-review popup
 
 /// ─────────────────────────────────────────────────────────────────────────
 /// SHABDIKA 2.0 — "Upload Photo" + "Add Reel" create-sheet entry points.
@@ -149,7 +150,13 @@ Future<void> _finalizeAndPublish(BuildContext navContext, PostModel base) async 
   HomeFeedScreen.pendingUpload.value = result; // shows "uploading" state in feed
   try {
     await SupabaseService.instance.createPost(result);
-    _toast(navContext, 'Published! 🎉');
+    // Task 54 — age-restricted posts enter the review queue: swap the plain
+    // published toast for the cute "your post is in review" popup.
+    if (result.ageRestricted) {
+      if (navContext.mounted) await showPendingReviewDialog(navContext);
+    } else {
+      _toast(navContext, 'Published! 🎉');
+    }
   } catch (e) {
     debugPrint('_finalizeAndPublish publish: $e');
     _toast(navContext, 'Could not publish. Please try again.');

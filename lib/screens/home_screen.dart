@@ -11,6 +11,7 @@ import '../services/supabase_service.dart';
 import '../models/user_model.dart';
 import '../models/post_model.dart';
 import '../utils/image_util.dart';
+import '../widgets/age_content_gate.dart'; // Task 54: age-restricted blur gates
 import '../screens/post_detail_screen.dart';
 import '../screens/profile/user_list_screen.dart';
 import '../widgets/skeleton_loading.dart';
@@ -1561,6 +1562,24 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     }
   }
 
+  // ── Task 54: age-restricted grid gate ─────────────────────────────
+  /// Opens a grid tile that carries an age/review badge. Own posts open
+  /// directly (status banners live in the detail/pager); other people's
+  /// approved age-restricted posts require the one-time 18+ verification.
+  Future<void> _handleAgeGatedGridTap(PostModel post) async {
+    final isOwn = post.authorUid == SupabaseService.instance.currentUid;
+    if (!isOwn && post.isAgeGated) {
+      final ok = await ensureAgeVerified(context);
+      if (!ok) return;
+    }
+    if (!mounted) return;
+    if (post.type == 'reel') {
+      Navigator.push(context, MaterialPageRoute(builder: (_) => ReelsViewerScreen(initialPostId: post.id)));
+      return;
+    }
+    Navigator.push(context, MaterialPageRoute(builder: (_) => PostDetailScreen(post: post)));
+  }
+
   Widget _buildGridCell(PostModel post, {bool selectable = false, List<PostModel>? pagerPosts, int pagerIndex = 0, String? pagerAuthorUid, String? pagerPrivacy, String? pagerStatus}) {
     final isAudio = post.type == 'audio';
     final isReel = post.type == 'reel'; // Shabdika 2.0
@@ -1569,6 +1588,11 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     // must still show their words on the tile; photos/reels/voice tiles don't.
     final isTextType = !isReel && !isAudio && post.type != 'photo';
     final isSelected = _selectedPostIds.contains(post.id);
+    // Task 54 — badge (null when the tile needs no age/review gate)
+    final ageBadge = ageGateBadgeFor(
+      post,
+      isOwn: post.authorUid == SupabaseService.instance.currentUid,
+    );
 
     Color bgColor = AppConstants.inkColor;
     if (post.backgroundColor != null && post.backgroundColor!.isNotEmpty) {
@@ -1631,6 +1655,24 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
       child: Stack(
         fit: StackFit.expand,
         children: [
+          // Task 54 — age/review gate: blur the media behind a status badge.
+          // The tile is fixed-size (bounded), so a Stack-fit gate is safe here.
+          if (ageBadge != null)
+            Positioned.fill(
+              child: AgeGateBlur(
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: hasImage ? null : bgColor,
+                    image: hasImage ? DecorationImage(image: ImageUtil.getImageProvider(post.coverImageUrl), fit: BoxFit.cover) : null,
+                  ),
+                ),
+                label: ageBadge.label,
+                subtitle: ageBadge.subtitle,
+                accent: ageBadge.accent,
+                icon: ageBadge.icon,
+                onTap: () => _handleAgeGatedGridTap(post),
+              ),
+            ),
           Container(
             decoration: BoxDecoration(
               color: hasImage ? null : bgColor,
@@ -1638,10 +1680,14 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
               border: Border.all(color: Colors.grey.shade300, width: 0.5),
             ),
             child: hasImage
-                ? (isTextType ? _buildGridTextOverlay(post, onImage: true) : null)
-                : isAudio
-                    ? Center(child: Icon(Icons.mic_rounded, color: Colors.white.withOpacity(0.7), size: 28))
-                    : _buildGridTextOverlay(post, onImage: false),
+                ? (ageBadge != null
+                    ? null // hidden behind the gate overlay above
+                    : (isTextType ? _buildGridTextOverlay(post, onImage: true) : null))
+                : ageBadge != null
+                    ? null // hidden behind the gate overlay above
+                    : isAudio
+                        ? Center(child: Icon(Icons.mic_rounded, color: Colors.white.withOpacity(0.7), size: 28))
+                        : _buildGridTextOverlay(post, onImage: false),
           ),
           // Shabdika 2.0: reel badge on grid cells
           if (isReel)

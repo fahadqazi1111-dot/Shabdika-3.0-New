@@ -670,6 +670,12 @@ class SupabaseService {
   }
 
   Future<void> publishDraft(String postId) async {
+    // Task 54 — drafts marked age-restricted enter the review queue on
+    // publish. This targeted update is a no-op for normal drafts.
+    await _sb.from('posts').update({
+      'review_status': 'pending',
+      'review_requested_at': DateTime.now().toUtc().toIso8601String(),
+    }).eq('id', postId).eq('age_restricted', true);
     await _sb.from('posts').update({'status': 'published', 'is_public': true}).eq('id', postId);
     final uid = currentUid;
     if (uid != null) unawaited(syncUserCounts(uid));
@@ -998,12 +1004,19 @@ class SupabaseService {
     // permanently blank. A bad row is now skipped and logged instead.
     // (Reassigned by the private/blocked filters below — hence `var`.)
     var published = <PostModel>[];
+    final uid = currentUid;
     for (final m in data) {
       try {
         final p = PostModel.fromSupabase(Map<String, dynamic>.from(m));
         if (p.status == 'published' &&
             !p.isDeleted &&
             !_permanentlyDeletedIds.contains(p.id)) {
+          // Task 54 — age-restricted review: posts still awaiting the team
+          // review (pending) and rejected posts stay private to their author.
+          // Approved age-restricted posts remain in feeds (UI blurs them).
+          if ((p.isPendingReview || p.isRejected) && p.authorUid != uid) {
+            continue;
+          }
           published.add(p);
         }
       } catch (e) {
@@ -1013,7 +1026,6 @@ class SupabaseService {
     }
 
     // Filter posts from private accounts — only show them to followers.
-    final uid = currentUid;
     if (uid != null) {
       final privateAuthors = await _getPrivateAuthorUids(
         published.map((p) => p.authorUid).toSet(),
@@ -1120,6 +1132,11 @@ class SupabaseService {
           .eq('author_uid', uid)
           .eq('is_original', true)
           .eq('is_deleted', false);
+      // Task 54 — other people never see pending/rejected review posts;
+      // the author's own grids include them (blurred with a status badge).
+      if (uid != currentUid) {
+        query = query.not('review_status', 'in', '(pending,rejected)');
+      }
       if (status != null) {
         query = query.eq('status', status);
       } else if (privacy == 'public') {
@@ -1215,6 +1232,11 @@ class SupabaseService {
             .eq('author_uid', uid)
             .eq('is_original', true)
             .eq('is_deleted', false);
+        // Task 54 — hide pending/rejected review posts from everyone but the
+        // author (same rule as fetchUserPostsPage).
+        if (uid != currentUid) {
+          query = query.not('review_status', 'in', '(pending,rejected)');
+        }
         if (status != null) {
           query = query.eq('status', status);
         } else if (privacy == 'public') {
@@ -1253,6 +1275,93 @@ class SupabaseService {
     );
   }
 
+  // ── Task 54: age verification + age-restricted review queue ──────────────
+
+  static bool? _ageVerifiedCache;
+
+  /// True when the signed-in user has passed the one-time 18+ verification.
+  /// Cached for the session; the cache is refreshed after a successful
+  /// [verifyMyAge] call.
+  Future<bool> isAgeVerified() async {
+    if (_ageVerifiedCache != null) return _ageVerifiedCache!;
+    final uid = currentUid;
+    if (uid == null) return false;
+    try {
+      final res = await _sb.from('users')
+          .select('age_verified_at')
+          .eq('uid', uid)
+          .maybeSingle();
+      final verified = res != null && res['age_verified_at'] != null;
+      _ageVerifiedCache = verified;
+      return verified;
+    } catch (e) {
+      print('SupabaseService.isAgeVerified: $e');
+      return false;
+    }
+  }
+
+  /// Submits the user's date of birth for the one-time 18+ verification.
+  /// Returns false when the DOB is under 18 (or the RPC rejects).
+  Future<bool> verifyMyAge(DateTime dateOfBirth) async {
+    try {
+      final dob = '${dateOfBirth.year.toString().padLeft(4, '0')}-'
+          '${dateOfBirth.month.toString().padLeft(2, '0')}-'
+          '${dateOfBirth.day.toString().padLeft(2, '0')}';
+      final ok = await _sb.rpc('verify_my_age', params: {'p_dob': dob});
+      final verified = ok == true;
+      if (verified) _ageVerifiedCache = true;
+      return verified;
+    } catch (e) {
+      print('SupabaseService.verifyMyAge: $e');
+      return false;
+    }
+  }
+
+  /// Admin: posts waiting for the age-restricted review, oldest request first
+  /// is nicer for fairness — but newest first keeps the queue fresh. Using
+  /// newest first to match the rest of the app.
+  Future<List<PostModel>> fetchPendingReviewPosts({int limit = 100}) async {
+    try {
+      final data = await _sb.from('posts').select()
+          .eq('review_status', 'pending')
+          .eq('is_deleted', false)
+          .order('created_at', ascending: false)
+          .limit(limit);
+      return data
+          .map((m) => PostModel.fromSupabase(Map<String, dynamic>.from(m)))
+          .toList();
+    } catch (e) {
+      print('SupabaseService.fetchPendingReviewPosts: $e');
+      return [];
+    }
+  }
+
+  /// Admin: posts that already went through the review (approved/rejected).
+  Future<List<PostModel>> fetchReviewedPosts({int limit = 60}) async {
+    try {
+      final data = await _sb.from('posts').select()
+          .inFilter('review_status', ['approved', 'rejected'])
+          .eq('is_deleted', false)
+          .order('reviewed_at', ascending: false)
+          .limit(limit);
+      return data
+          .map((m) => PostModel.fromSupabase(Map<String, dynamic>.from(m)))
+          .toList();
+    } catch (e) {
+      print('SupabaseService.fetchReviewedPosts: $e');
+      return [];
+    }
+  }
+
+  /// Admin: approve or reject a pending age-restricted post. The RPC updates
+  /// the post AND inserts the author notification in one server-side step.
+  Future<void> adminReviewPost(String postId, {required bool approve}) async {
+    await _sb.rpc('admin_review_post', params: {
+      'p_post_id': postId,
+      'p_action': approve ? 'approve' : 'reject',
+    });
+  }
+
   Stream<List<PostModel>> getEvergreenPostsStream() {
     return _pollStream<List<PostModel>>(
       cacheKey: 'evergreen',
@@ -1284,6 +1393,7 @@ class SupabaseService {
             .select()
             .eq('status', 'published')
             .eq('is_public', true)
+            .not('review_status', 'in', '(pending,rejected)')
             .ilike('caption', '%#$hashtag%')
             .order('likes_count', ascending: false)
             .limit(100);
@@ -1293,6 +1403,7 @@ class SupabaseService {
             .select()
             .eq('status', 'published')
             .eq('is_public', true)
+            .not('review_status', 'in', '(pending,rejected)')
             .contains('tags', [hashtag])
             .order('likes_count', ascending: false)
             .limit(100);
@@ -1580,7 +1691,9 @@ class SupabaseService {
 
   Future<List<PostModel>> searchPosts(String query) async {
     try {
-      final data = await _sb.from('posts').select().textSearch('search_vector', query).limit(20);
+      final data = await _sb.from('posts').select().textSearch('search_vector', query)
+          .not('review_status', 'in', '(pending,rejected)')
+          .limit(20);
       return data.map((m) => PostModel.fromSupabase(m)).toList();
     } catch (e) {
       print('SupabaseService.searchPosts: $e');

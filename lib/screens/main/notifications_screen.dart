@@ -308,6 +308,11 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         icon = Icons.phone_rounded;
         iconColor = AppConstants.goldColor;
         break;
+      case 'post_review':
+        systemMessage = notification.content ?? 'Your post review is complete';
+        icon = Icons.verified_rounded;
+        iconColor = Colors.green.shade600;
+        break;
       default:
         // Defensive fallback for future notification types — always renders
         // a safe generic system row instead of crashing.
@@ -409,6 +414,13 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             return;
           }
           if (notification.targetId == null) return;
+          // Task 54 — review outcome: open the post (author sees the banner).
+          if (notification.type == 'post_review') {
+            final post = await SupabaseService.instance.getPost(notification.targetId!);
+            if (post == null || !context.mounted) return;
+            Navigator.push(context, MaterialPageRoute(builder: (_) => PostDetailScreen(post: post)));
+            return;
+          }
           if (notification.type == 'repost_activity' || notification.type == 'new_post') {
             final post = await SupabaseService.instance.getPost(notification.targetId!);
             if (post == null || !context.mounted) return;

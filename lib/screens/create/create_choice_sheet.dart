@@ -13,6 +13,7 @@ import '../main/home_feed_screen.dart';
 import '../../services/firestore_service.dart';
 import '../../services/supabase_service.dart';
 import '../../models/post_model.dart';
+import '../../widgets/age_content_gate.dart'; // Task 54: pending-review popup
 
 
 
@@ -143,6 +144,9 @@ class CreateChoiceSheet extends StatelessWidget {
   }
 
   Future<void> _handlePoetryCreate(BuildContext context, String category) async {
+    // Capture the NAVIGATOR's context — it stays mounted after the sheet
+    // pops, so we can still show the review popup once publishing finishes.
+    final nav = Navigator.of(context);
     Navigator.pop(context); // Close sheet
     final result = await Navigator.push(
       context,
@@ -157,6 +161,10 @@ class CreateChoiceSheet extends StatelessWidget {
         HomeFeedScreen.pendingUpload.value = result;
         try {
           await SupabaseService.instance.createPost(result);
+          // Task 54 — age-restricted posts enter the review queue.
+          if (result.ageRestricted && nav.context.mounted) {
+            await showPendingReviewDialog(nav.context);
+          }
         } finally {
           HomeFeedScreen.pendingUpload.value = null;
         }

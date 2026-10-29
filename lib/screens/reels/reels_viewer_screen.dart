@@ -8,9 +8,11 @@ import '../../models/post_model.dart';
 import '../../services/auth_service.dart';
 import '../../services/supabase_service.dart';
 import '../../utils/image_util.dart';
+import '../../utils/constants.dart';
 import '../../widgets/comments_bottom_sheet.dart';
 import '../../widgets/post_options_sheet.dart';
 import '../../widgets/post_share_sheet.dart'; // Task 46: Instagram-style share
+import '../../widgets/age_content_gate.dart'; // Task 54: age gate
 import '../../widgets/reel_download_banner.dart'; // Task 49: global download pill
 import '../../widgets/user_avatar.dart';
 import '../home_screen.dart'; // ProfileScreen
@@ -306,10 +308,35 @@ class _ReelPageState extends State<_ReelPage> {
   bool _ready = false;
   bool _failed = false;
   bool _showPlayIcon = false;
+  // Task 54 — age gate: age-restricted reels stay blurred until the viewer
+  // passes the one-time 18+ verification (video never loads while locked).
+  bool _locked = false;
 
   @override
   void initState() {
     super.initState();
+    _resolveLock();
+  }
+
+  Future<void> _resolveLock() async {
+    final isOwn = widget.post.authorUid == SupabaseService.instance.currentUid;
+    if (!widget.post.isAgeGated || isOwn) {
+      _init();
+      return;
+    }
+    final verified = await SupabaseService.instance.isAgeVerified();
+    if (!mounted) return;
+    if (verified) {
+      _init();
+    } else {
+      setState(() => _locked = true);
+    }
+  }
+
+  Future<void> _unlock() async {
+    final ok = await ensureAgeVerified(context);
+    if (!ok || !mounted) return;
+    setState(() => _locked = false);
     _init();
   }
 
@@ -389,6 +416,24 @@ class _ReelPageState extends State<_ReelPage> {
     final post = widget.post;
     final hasThumb =
         post.coverImageUrl != null && post.coverImageUrl!.isNotEmpty;
+
+    // Task 54 — locked age gate: blurred cover + verify prompt. The video
+    // controller is not even created until the viewer unlocks.
+    if (_locked) {
+      return AgeGateBlur(
+        child: hasThumb
+            ? Image(
+                image: ImageUtil.getImageProvider(post.coverImageUrl!),
+                fit: BoxFit.cover,
+              )
+            : Container(color: Colors.black),
+        label: 'Age restricted',
+        subtitle: '18+ • verify once to watch',
+        accent: AppConstants.goldColor,
+        icon: Icons.lock_rounded,
+        onTap: _unlock,
+      );
+    }
 
     return Stack(
       fit: StackFit.expand,

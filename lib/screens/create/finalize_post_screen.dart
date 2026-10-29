@@ -33,6 +33,8 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
   final FocusNode _captionFocusNode = FocusNode();
   String _visibility = 'public';
   bool _isPublishing = false;
+  // Task 54 — age-restricted content: author opts in, post goes to review.
+  bool _ageRestricted = false;
   
   List<Map<String, dynamic>> _matchingChallenges = [];
   String? _selectedChallengeId;
@@ -187,6 +189,7 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
                 ),
                 const SizedBox(height: 20),
                 Text("Visibility", style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 16, color: col.text)),
+                const SizedBox(height: 8),
                 Container(
                   decoration: BoxDecoration(
                     color: col.card,
@@ -201,6 +204,51 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
                       Divider(height: 1, color: col.border, indent: 56),
                       _buildVisibilityOption(id: 'draft', icon: Icons.edit_note_rounded, title: "Save as Draft", subtitle: "Keep working on it later"),
                     ],
+                  ),
+                ),
+
+                const SizedBox(height: 20),
+                Text("Age restriction", style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 16, color: col.text)),
+                const SizedBox(height: 8),
+                Container(
+                  decoration: BoxDecoration(
+                    color: col.card,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: _ageRestricted
+                          ? AppConstants.goldColor.withOpacity(0.55)
+                          : col.border,
+                    ),
+                  ),
+                  child: SwitchListTile(
+                    value: _ageRestricted,
+                    onChanged: (val) => setState(() => _ageRestricted = val),
+                    activeColor: AppConstants.goldColor,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                    secondary: Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: _ageRestricted
+                            ? AppConstants.goldColor.withOpacity(0.12)
+                            : col.surface,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(Icons.no_adult_content_outlined,
+                          color: _ageRestricted
+                              ? AppConstants.goldColor
+                              : col.muted,
+                          size: 20),
+                    ),
+                    title: Text(
+                      "Age-restricted content (18+)",
+                      style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 14, color: col.text),
+                    ),
+                    subtitle: Text(
+                      _ageRestricted
+                          ? "Our team will review this post before it goes live — usually within 24 hours"
+                          : "Mark mature content — it will be reviewed, then blurred for viewers",
+                      style: GoogleFonts.dmSans(fontSize: 11, color: col.muted),
+                    ),
                   ),
                 ),
                 
@@ -464,6 +512,9 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
       isPublic: _visibility == 'public',
       status: _visibility == 'draft' ? 'draft' : 'published',
       challengeId: _visibility == 'draft' ? null : _selectedChallengeId,
+      // Task 54 — age-restricted posts enter the review queue when published.
+      ageRestricted: _ageRestricted,
+      reviewStatus: (_ageRestricted && _visibility != 'draft') ? 'pending' : null,
     );
 
     Navigator.pop(context, finalPost);

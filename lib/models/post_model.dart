@@ -43,6 +43,8 @@ class PostModel {
   final String? caption;
   final List<String> mentions;
   final String? challengeId;
+  final bool ageRestricted; // Task 54: author marked this post 18+
+  final String? reviewStatus; // Task 54: null | 'pending' | 'approved' | 'rejected'
 
   PostModel({
     required this.id,
@@ -87,6 +89,8 @@ class PostModel {
     this.mentions = const [],
     this.caption,
     this.challengeId,
+    this.ageRestricted = false,
+    this.reviewStatus,
   });
 
   PostModel copyWith({
@@ -132,6 +136,8 @@ class PostModel {
     List<String>? mentions,
     String? caption,
     String? challengeId,
+    bool? ageRestricted,
+    String? reviewStatus,
   }) {
     return PostModel(
       id: id ?? this.id,
@@ -176,6 +182,8 @@ class PostModel {
       mentions: mentions ?? this.mentions,
       caption: caption ?? this.caption,
       challengeId: challengeId ?? this.challengeId,
+      ageRestricted: ageRestricted ?? this.ageRestricted,
+      reviewStatus: reviewStatus ?? this.reviewStatus,
     );
   }
 
@@ -225,6 +233,8 @@ class PostModel {
       mentions: List<String>.from(data['mentions'] ?? []),
       caption: data['caption'],
       challengeId: data['challenge_id']?.toString(),
+      ageRestricted: data['age_restricted'] ?? false,
+      reviewStatus: data['review_status'],
     );
   }
 
@@ -263,6 +273,11 @@ class PostModel {
       'mentions': mentions,
       'caption': caption,
       'challenge_id': challengeId,
+      'age_restricted': ageRestricted,
+      if (ageRestricted) ...{
+        'review_status': reviewStatus,
+        'review_requested_at': DateTime.now().toUtc().toIso8601String(),
+      },
     };
   }
 
@@ -310,8 +325,22 @@ class PostModel {
       'mentions': mentions,
       'caption': caption,
       'challenge_id': challengeId,
+      'age_restricted': ageRestricted,
+      'review_status': reviewStatus,
     };
   }
+
+  /// True when this post is still waiting for the admin review
+  /// (only age-restricted posts ever go through review).
+  bool get isPendingReview => reviewStatus == 'pending';
+
+  /// True when this post was rejected by the review team.
+  bool get isRejected => reviewStatus == 'rejected';
+
+  /// True when this post should be blurred behind an age gate for the
+  /// given viewer (author always sees their own posts un-gated in the
+  /// detail view; grids still blur to keep the badge visible).
+  bool get isAgeGated => ageRestricted && reviewStatus == 'approved';
 
   String get formattedAuthorUsername {
     if (authorUsername == null || authorUsername!.isEmpty) return "";

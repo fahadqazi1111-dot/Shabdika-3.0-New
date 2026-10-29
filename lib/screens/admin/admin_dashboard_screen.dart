@@ -18,6 +18,7 @@ import '../../utils/image_util.dart';
 import '../../screens/post_detail_screen.dart';
 import '../../screens/admin/competitions_admin_page.dart';
 import '../../screens/admin/monthly_awards_admin_page.dart';
+import '../../screens/admin/age_review_admin_page.dart'; // Task 54
 
 class AdminDashboardScreen extends StatefulWidget {
   final bool isSuperAdmin;
@@ -35,7 +36,7 @@ class AdminDashboardScreen extends StatefulWidget {
   State<AdminDashboardScreen> createState() => _AdminDashboardScreenState();
 }
 
-enum AdminPage { overview, reports, users, challenges, adminManagement, evergreen, content, announcements, sendNotification, topUsers, competitions, monthlyAwards }
+enum AdminPage { overview, reports, users, challenges, adminManagement, evergreen, content, announcements, sendNotification, topUsers, competitions, monthlyAwards, ageReview }
 
 class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   final _supabaseService = SupabaseService.instance;
@@ -183,6 +184,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       case AdminPage.topUsers: return "Top Users";
       case AdminPage.competitions: return "Competitions & Certificates";
       case AdminPage.monthlyAwards: return "Monthly Awards";
+      case AdminPage.ageReview: return "Age-Restricted Review";
     }
   }
 
@@ -226,6 +228,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                     _buildDrawerItem(AdminPage.topUsers, Icons.leaderboard_rounded, "Top Users"),
                     _buildDrawerItem(AdminPage.competitions, Icons.workspace_premium_rounded, "Competitions & Certificates"),
                     _buildDrawerItem(AdminPage.monthlyAwards, Icons.emoji_events_rounded, "Monthly Awards"),
+                    // Task 54 — age-restricted post review queue (all admins)
+                    _buildDrawerItem(AdminPage.ageReview, Icons.no_adult_content_outlined, "Age-Restricted Review"),
                 ],
               ),
             ),
@@ -313,6 +317,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         return const CompetitionsAdminPage();
       case AdminPage.monthlyAwards:
         return const MonthlyAwardsAdminPage();
+      case AdminPage.ageReview:
+        return const AgeReviewAdminPage();
     }
   }
 

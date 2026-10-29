@@ -18,6 +18,7 @@ import '../models/post_model.dart';
 import '../widgets/soulful_audio_player_widget.dart';
 import '../widgets/comments_bottom_sheet.dart';
 import '../widgets/post_share_sheet.dart'; // Task 46: Instagram-style share
+import '../widgets/age_content_gate.dart'; // Task 54: review banners + gates
 import '../screens/profile/user_list_screen.dart';
 import '../services/supabase_service.dart';
 import '../services/auth_service.dart';
@@ -506,13 +507,123 @@ class _PostDetailBodyState extends State<_PostDetailBody> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _buildHeader(),
-              _buildContent(),
-              _buildActionButtons(),
-              _buildLikesAndCaption(),
-              const SizedBox(height: 32),
+              _buildReviewBanner(),
+              // Task 54 — non-authors can't open posts that are still under
+              // review; the author sees their post with the status banner.
+              if (_post.isPendingReview && !_viewerIsAuthor) ...[
+                _buildUnderReviewCard(),
+                const SizedBox(height: 32),
+              ] else ...[
+                _buildHeader(),
+                _buildContent(),
+                _buildActionButtons(),
+                _buildLikesAndCaption(),
+                const SizedBox(height: 32),
+              ],
             ],
           ),
+        ),
+      ),
+    );
+  }
+
+  // ── Task 54: review status banner + under-review card ────────────────
+
+  bool get _viewerIsAuthor =>
+      _post.authorUid == SupabaseService.instance.currentUid;
+
+  Widget _buildReviewBanner() {
+    if (_viewerIsAuthor && _post.isPendingReview) {
+      return _statusBanner(
+        color: const Color(0xFFFFB300),
+        icon: Icons.hourglass_top_rounded,
+        title: 'Pending review',
+        subtitle: 'Our team usually reviews within 24 hours — we\u2019ll notify you.',
+      );
+    }
+    if (_viewerIsAuthor && _post.isRejected) {
+      return _statusBanner(
+        color: const Color(0xFFEF5350),
+        icon: Icons.block_rounded,
+        title: 'Rejected',
+        subtitle: 'This post was not approved by our team.',
+      );
+    }
+    if (_post.isAgeGated && !_viewerIsAuthor) {
+      return _statusBanner(
+        color: AppConstants.goldColor,
+        icon: Icons.lock_rounded,
+        title: 'Age restricted',
+        subtitle: '18+ content — verify your age once to view.',
+      );
+    }
+    return const SizedBox.shrink();
+  }
+
+  Widget _statusBanner({required Color color, required IconData icon, required String title, required String subtitle}) {
+    final col = AppColors.of(context);
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.10),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: color.withOpacity(0.45)),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, color: color, size: 20),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: GoogleFonts.dmSans(fontSize: 13, fontWeight: FontWeight.bold, color: color)),
+                const SizedBox(height: 2),
+                Text(subtitle, style: GoogleFonts.dmSans(fontSize: 11, color: col.muted)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildUnderReviewCard() {
+    final col = AppColors.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 24, 24, 8),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(24),
+        decoration: BoxDecoration(
+          color: col.card,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: col.border),
+        ),
+        child: Column(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFB300).withOpacity(0.12),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(Icons.hourglass_top_rounded,
+                  color: Color(0xFFFFB300), size: 28),
+            ),
+            const SizedBox(height: 12),
+            Text('This post is under review',
+                style: GoogleFonts.dmSans(
+                    fontSize: 15, fontWeight: FontWeight.bold, color: col.text)),
+            const SizedBox(height: 6),
+            Text(
+              'The author marked it age-restricted. It will be visible once our team approves it.',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.dmSans(
+                  fontSize: 12, height: 1.5, color: col.muted),
+            ),
+          ],
         ),
       ),
     );

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../../widgets/age_content_gate.dart'; // Task 54: age-restricted blur gates
 import '../../utils/constants.dart';
 import '../../utils/app_theme.dart';
 import '../../models/admin_models.dart';
@@ -1160,7 +1161,24 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
     );
   }
 
-  Widget _buildPostCard(PostModel rawPost, {Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}) {
+  // ── Task 54: age-restricted gate helpers ─────────────────────────────────
+  /// Verifies the viewer's age (one-time) and then opens the gated post.
+  Future<void> _handleAgeGatedTap(PostModel post, {bool openReels = false}) async {
+    final isOwn = post.authorUid == SupabaseService.instance.currentUid;
+    if (!isOwn) {
+      final ok = await ensureAgeVerified(context);
+      if (!ok) return;
+    }
+    if (!mounted) return;
+    if (openReels) {
+      Navigator.push(context, MaterialPageRoute(builder: (_) => ReelsViewerScreen(initialPostId: post.id)));
+    } else {
+      Navigator.push(context, MaterialPageRoute(builder: (context) => PostDetailScreen(post: post)));
+    }
+  }
+
+  Widget _buildPostCard(PostModel rawPost, {
+Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}) {
     // Merge any locally-applied overrides (edits, comment count deltas) so the
     // card reflects changes instantly without waiting for the stream to re-poll.
     final post = _localPostUpdates[rawPost.id] ?? rawPost;
@@ -1169,6 +1187,21 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
     final bool isReel = post.type == 'reel'; // Shabdika 2.0
     final bool isPhoto = post.type == 'photo'; // Shabdika 2.0
     final hasImage = post.coverImageUrl != null && post.coverImageUrl!.isNotEmpty;
+    // Task 54 — age gate: null badge = render exactly as before.
+    final isOwnPost = post.authorUid == SupabaseService.instance.currentUid;
+    final ageBadge = ageGateBadgeFor(post, isOwn: isOwnPost);
+    Widget gated(Widget media, {bool openReels = false}) {
+      final b = ageBadge;
+      if (b == null) return media;
+      return AgeGateBlur(
+        child: media,
+        label: b.label,
+        subtitle: b.subtitle,
+        accent: b.accent,
+        icon: b.icon,
+        onTap: () => _handleAgeGatedTap(post, openReels: openReels),
+      );
+    }
     final bool isRepost = post.repostedByUid != null;
     final bool hasContent = isAudio
         ? (post.audioUrl != null && post.audioUrl!.isNotEmpty)
@@ -1369,7 +1402,7 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
                   GestureDetector(
                     onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ReelsViewerScreen(initialPostId: post.id))),
                     child: hasImage
-                        ? NaturalRatioImage(
+                        ? gated(NaturalRatioImage(
                             imageUrl: post.coverImageUrl!,
                             overlayChildren: [
                               // Bottom gradient + duration badge
@@ -1418,13 +1451,13 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
                                 ),
                               ),
                             ],
-                          )
+                          ), openReels: true)
                         : Container(color: Colors.black),
                   ),
                 ] else if (isPhoto && hasImage) ...[
                   // Shabdika 2.0: photo post — the picture IS the post.
                   // Task 46: natural aspect ratio — full photo, zero crop.
-                  NaturalRatioImage(imageUrl: post.coverImageUrl!),
+                  gated(NaturalRatioImage(imageUrl: post.coverImageUrl!)),
                   if ((post.caption ?? post.content ?? post.title ?? '').trim().isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
@@ -1435,7 +1468,7 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
                     ),
                 ] else ...[
                   // Large Poetry Impact Card (Instagram style)
-                  AspectRatio(
+                  gated(AspectRatio(
                     aspectRatio: 1.0, // Square
                     child: Container(
                       width: double.infinity,
@@ -1554,7 +1587,7 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
                         ],
                       ),
                     ),
-                  ),
+                  ), openReels: false),
                 ],
               ],
             ),

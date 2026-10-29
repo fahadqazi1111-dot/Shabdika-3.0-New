@@ -6,6 +6,7 @@ import '../utils/image_util.dart';
 import '../screens/reels/reels_viewer_screen.dart'; // Task 46: reel detail → viewer
 import 'natural_ratio_image.dart'; // Task 46: no-crop media
 import 'soulful_audio_player_widget.dart';
+import 'age_content_gate.dart'; // Task 54: age media gate
 
 class SocialPostContent extends StatelessWidget {
   final PostModel post;
@@ -72,15 +73,21 @@ class SocialPostContent extends StatelessWidget {
 
     // Task 46 — photo posts: the picture IS the post. Rendered at its natural
     // ratio (no crop, no dark scrim); the caption shows in the section below.
+    // Task 54 — gated for unverified viewers when age-restricted.
     if (hasImage && post.type == 'photo') {
-      return NaturalRatioImage(imageUrl: post.coverImageUrl!);
+      return AgeMediaGate(
+        post: post,
+        child: NaturalRatioImage(imageUrl: post.coverImageUrl!),
+      );
     }
 
     // Task 46 — reel posts in detail/pager views: natural-ratio cover + play
     // badge, tap opens the full vertical reels viewer (video never plays
     // inline here).
     if (hasImage && post.type == 'reel') {
-      return GestureDetector(
+      return AgeMediaGate(
+        post: post,
+        child: GestureDetector(
         onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ReelsViewerScreen(initialPostId: post.id))),
         child: NaturalRatioImage(
           imageUrl: post.coverImageUrl!,
@@ -120,6 +127,7 @@ class SocialPostContent extends StatelessWidget {
             ),
           ],
         ),
+      ),
       );
     }
 
