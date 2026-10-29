@@ -996,7 +996,8 @@ class SupabaseService {
     // int is expected, a string where a list is expected, …) used to throw out
     // of fromSupabase and kill the WHOLE fetch, which left the home feed
     // permanently blank. A bad row is now skipped and logged instead.
-    final published = <PostModel>[];
+    // (Reassigned by the private/blocked filters below — hence `var`.)
+    var published = <PostModel>[];
     for (final m in data) {
       try {
         final p = PostModel.fromSupabase(Map<String, dynamic>.from(m));
