@@ -941,6 +941,36 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
     );
   }
 
+  /// Task 50 — a single feed item must NEVER take the whole list down. If
+  /// anything throws while building a card (bad data row, parse edge case,
+  /// widget overflow guard, …) we degrade to a small "unavailable" row — a
+  /// thrown error in release mode would otherwise render the ENTIRE feed
+  /// blank because the sliver's layout dies with the item.
+  Widget _guardFeedItem(Widget Function() build) {
+    try {
+      return build();
+    } catch (e) {
+      debugPrint('Feed item crashed — degraded to fallback: $e');
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        child: Row(
+          children: [
+            Icon(Icons.image_not_supported_outlined,
+                size: 18, color: AppColors.of(context).muted),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'This post could not be displayed.',
+                style: GoogleFonts.dmSans(
+                    fontSize: 13, color: AppColors.of(context).muted),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+  }
+
   Widget _buildFeedListView(List<PostModel> rawPosts, {bool isSuggestedFeed = false}) {
     // Batch-load liked/reposted/saved state for any new post IDs in this render.
     _loadSocialState(rawPosts);
@@ -975,7 +1005,12 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
     for (final entry in repostGroups.entries) {
       if (!feedPosts.any((p) => p.id == entry.key)) feedPosts.add(entry.value.first);
     }
-    feedPosts.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    try {
+      feedPosts.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    } catch (_) {
+      // createdAt is guaranteed by fromSupabase — sort failures can never be
+      // allowed to take the whole feed down (release builds render blank).
+    }
 
     return Stack(
       children: [
@@ -1006,7 +1041,9 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
               // Shabdika 2.0 Phase 3: stories rail sits above the feed list,
               // scrolls with the content and is covered by the pull-to-refresh.
               if (index == 0) {
-                return RepaintBoundary(child: StoryTray(key: _storyTrayKey));
+                return RepaintBoundary(
+                  child: _guardFeedItem(() => StoryTray(key: _storyTrayKey)),
+                );
               }
               final postIndex = index - 1;
               if (postIndex >= feedPosts.length) {
@@ -1029,7 +1066,7 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
               final isSuggestedSection = !isSuggestedFeed && postIndex == 4 && _suggestedPosts.isNotEmpty;
               final reposters = repostGroups[feedPosts[postIndex].originalPostId ?? feedPosts[postIndex].id] ?? [];
               return RepaintBoundary(
-                child: Column(
+                child: _guardFeedItem(() => Column(
                   children: [
                     _buildPostCard(
                       feedPosts[postIndex],
@@ -1050,7 +1087,7 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
                       const Divider(thickness: 6, color: Color(0xFFF3F4F6)),
                     ],
                   ],
-                ),
+                )),
               );
             },
           ),

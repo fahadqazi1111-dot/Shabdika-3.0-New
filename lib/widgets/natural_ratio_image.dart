@@ -39,6 +39,7 @@ class _NaturalRatioImageState extends State<NaturalRatioImage> {
   ImageStreamListener? _listener;
   int? _imageWidth;
   int? _imageHeight;
+  bool _failed = false; // Task 50 — surface load errors instead of a blank box
 
   @override
   void didChangeDependencies() {
@@ -52,6 +53,7 @@ class _NaturalRatioImageState extends State<NaturalRatioImage> {
     if (oldWidget.imageUrl != widget.imageUrl) {
       _imageWidth = null;
       _imageHeight = null;
+      _failed = false;
       _attach();
     }
   }
@@ -59,12 +61,18 @@ class _NaturalRatioImageState extends State<NaturalRatioImage> {
   void _attach() {
     final oldStream = _stream;
     final oldListener = _listener;
+    _failed = false;
     final newStream = ImageUtil.getImageProvider(
       widget.imageUrl,
     ).resolve(createLocalImageConfiguration(context));
     _listener = ImageStreamListener(
       _onImage,
-      onError: (Object e, StackTrace? s) {},
+      // Task 50 — never stay on the silent placeholder forever: a failed
+      // image now swaps to an explicit "media unavailable" state so the
+      // feed never shows an unexplained dark blank box.
+      onError: (Object e, StackTrace? s) {
+        if (mounted && !_failed) setState(() => _failed = true);
+      },
     );
     newStream.addListener(_listener!);
     _stream = newStream;
@@ -78,9 +86,10 @@ class _NaturalRatioImageState extends State<NaturalRatioImage> {
   }
 
   void _onImage(ImageInfo info, bool synchronousCall) {
-    if (!mounted) return;
     final w = info.image.width;
     final h = info.image.height;
+    info.dispose(); // we only read dimensions — release the handle
+    if (!mounted) return;
     if (w != _imageWidth || h != _imageHeight) {
       setState(() {
         _imageWidth = w;
@@ -103,7 +112,18 @@ class _NaturalRatioImageState extends State<NaturalRatioImage> {
     final h = _imageHeight;
 
     final Widget media;
-    if (w == null || h == null || w == 0 || h == 0) {
+    if (_failed) {
+      media = AspectRatio(
+        aspectRatio: 1.0,
+        child: ColoredBox(
+          color: widget.letterboxColor,
+          child: const Center(
+            child: Icon(Icons.image_not_supported_outlined,
+                size: 40, color: Colors.white38),
+          ),
+        ),
+      );
+    } else if (w == null || h == null || w == 0 || h == 0) {
       media = AspectRatio(
         aspectRatio: 1.0,
         child: ColoredBox(
