@@ -553,7 +553,9 @@ class _ReelPageState extends State<_ReelPage> {
                         ? const Color(0xFFD4AF37)
                         : Colors.white,
                     label: busy ? 'Saving' : 'Save',
-                    onTap: busy ? () {} : () => _downloadReel(post),
+                    onTap: busy
+                        ? () {}
+                        : () => ReelDownloadController.instance.start(post),
                   );
                 },
               ),
