@@ -82,9 +82,14 @@ class _AgeReviewAdminPageState extends State<AgeReviewAdminPage>
     } catch (e) {
       debugPrint('AgeReviewAdmin review: $e');
       if (!mounted) return;
+      // Surface the REAL reason (PostgREST/RPC message) so failures are
+      // diagnosable from the screen instead of a generic retry loop.
+      final detail = e.toString().replaceAll('Exception: ', '').trim();
+      final clipped =
+          detail.length > 140 ? '${detail.substring(0, 140)}…' : detail;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Review action failed. Please try again.',
+          content: Text('Review action failed: $clipped',
               style: GoogleFonts.dmSans()),
           behavior: SnackBarBehavior.floating,
           backgroundColor: Colors.red.shade700,

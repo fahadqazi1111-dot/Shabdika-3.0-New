@@ -371,6 +371,22 @@ class SupabaseService {
     try {
       final result = await _sb.from('posts').insert(data).select().single();
       final created = PostModel.fromSupabase(result);
+      // Task 54 hotfix — self-heal: a published age-restricted post must
+      // ALWAYS sit in the review queue. If the review stamp was silently
+      // dropped anywhere in the chain, stamp it now (targeted, rare path).
+      if (created.ageRestricted &&
+          created.status == 'published' &&
+          created.reviewStatus != 'pending') {
+        try {
+          await _sb.from('posts').update({
+            'review_status': 'pending',
+            'review_requested_at': DateTime.now().toUtc().toIso8601String(),
+          }).eq('id', created.id);
+          debugPrint('createPost: healed missing pending review stamp');
+        } catch (e) {
+          debugPrint('createPost review-stamp heal: $e');
+        }
+      }
       // Only surface published, original posts to the live feed and profile count.
       if (created.status == 'published' && created.originalPostId == null) {
         _prependPostToFeedCaches(created);
@@ -1135,7 +1151,7 @@ class SupabaseService {
       // Task 54 — other people never see pending/rejected review posts;
       // the author's own grids include them (blurred with a status badge).
       if (uid != currentUid) {
-        query = query.not('review_status', 'in', '(pending,rejected)');
+        query = query.or('review_status.is.null,review_status.eq.approved');
       }
       if (status != null) {
         query = query.eq('status', status);
@@ -1235,7 +1251,7 @@ class SupabaseService {
         // Task 54 — hide pending/rejected review posts from everyone but the
         // author (same rule as fetchUserPostsPage).
         if (uid != currentUid) {
-          query = query.not('review_status', 'in', '(pending,rejected)');
+          query = query.or('review_status.is.null,review_status.eq.approved');
         }
         if (status != null) {
           query = query.eq('status', status);
@@ -1323,7 +1339,10 @@ class SupabaseService {
   Future<List<PostModel>> fetchPendingReviewPosts({int limit = 100}) async {
     try {
       final data = await _sb.from('posts').select()
-          .eq('review_status', 'pending')
+          // Task 54 hotfix — pending posts AND any age-restricted post that
+          // somehow slipped through without its pending stamp (self-heal
+          // backstop so the admin queue can never miss one).
+          .or('review_status.eq.pending,and(age_restricted.eq.true,review_status.is.null)')
           .eq('is_deleted', false)
           .order('created_at', ascending: false)
           .limit(limit);
@@ -1393,7 +1412,7 @@ class SupabaseService {
             .select()
             .eq('status', 'published')
             .eq('is_public', true)
-            .not('review_status', 'in', '(pending,rejected)')
+            .or('review_status.is.null,review_status.eq.approved')
             .ilike('caption', '%#$hashtag%')
             .order('likes_count', ascending: false)
             .limit(100);
@@ -1403,7 +1422,7 @@ class SupabaseService {
             .select()
             .eq('status', 'published')
             .eq('is_public', true)
-            .not('review_status', 'in', '(pending,rejected)')
+            .or('review_status.is.null,review_status.eq.approved')
             .contains('tags', [hashtag])
             .order('likes_count', ascending: false)
             .limit(100);
@@ -1692,7 +1711,7 @@ class SupabaseService {
   Future<List<PostModel>> searchPosts(String query) async {
     try {
       final data = await _sb.from('posts').select().textSearch('search_vector', query)
-          .not('review_status', 'in', '(pending,rejected)')
+          .or('review_status.is.null,review_status.eq.approved')
           .limit(20);
       return data.map((m) => PostModel.fromSupabase(m)).toList();
     } catch (e) {

@@ -6,12 +6,15 @@
 // - "Upload your own music" tile for custom background music
 // - Returns a BgmSelection to the caller (AudioPublishScreen)
 
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:audioplayers/audioplayers.dart' as ap;
 import 'package:file_picker/file_picker.dart' as fp;
 
 import '../data/bgm_catalog.dart';
+import '../services/bgm_mixer_service.dart'; // hotfix: preview via download+local file
 import '../utils/app_theme.dart';
 import '../utils/constants.dart';
 
@@ -31,6 +34,7 @@ class _BgmPickerSheetState extends State<BgmPickerSheet> {
   String? _customPath;
   String? _customName;
   String? _previewingId; // track id or 'custom'
+  String? _loadingId; // hotfix: track currently downloading for preview
   bool _isUploading = false;
 
   final ap.AudioPlayer _preview = ap.AudioPlayer();
@@ -91,20 +95,41 @@ class _BgmPickerSheetState extends State<BgmPickerSheet> {
     if (mounted) setState(() => _previewingId = null);
   }
 
+  /// Hotfix — remote UrlSource streaming was SILENT on some devices
+  /// (Cloudflare/CDN + MediaPlayer quirk). Preview now uses the exact same
+  /// download+cache → local-file path the mixer uses; local playback is
+  /// proven working in this app (voice notes).
   Future<void> _togglePreviewTrack(BgmTrack t) async {
     if (_previewingId == t.id) {
       await _stopPreview();
       return;
     }
+    if (_loadingId != null) return; // one download at a time
+    setState(() => _loadingId = t.id);
     try {
-      await _preview.play(ap.UrlSource(t.url));
-      if (mounted) setState(() => _previewingId = t.id);
-    } catch (e) {
-      print('BGM preview error: $e');
+      final path = await BgmMixerService().resolveMusicFile(BgmSelection(
+        title: t.title,
+        url: t.url,
+      ));
+      if (!mounted) return;
+      if (path == null || !File(path).existsSync()) {
+        throw Exception('Could not download the track.');
+      }
+      await _preview.play(ap.DeviceFileSource(path));
       if (mounted) {
+        setState(() {
+          _previewingId = t.id;
+          _loadingId = null;
+        });
+      }
+    } catch (e) {
+      debugPrint('BGM preview error: $e');
+      if (mounted) {
+        setState(() => _loadingId = null);
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text("Couldn't play the preview. Check your internet connection."),
+            content: Text(
+                "Couldn't play the preview. Check your internet connection."),
             behavior: SnackBarBehavior.floating,
           ),
         );
@@ -355,6 +380,7 @@ class _BgmPickerSheetState extends State<BgmPickerSheet> {
   Widget _buildTrackRow(AppColors col, BgmTrack t) {
     final selected = _selectedTrackId == t.id;
     final playing = _previewingId == t.id;
+    final loading = _loadingId == t.id;
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       decoration: BoxDecoration(
@@ -376,16 +402,22 @@ class _BgmPickerSheetState extends State<BgmPickerSheet> {
             width: 40,
             height: 40,
             decoration: BoxDecoration(
-              color: playing
+              color: playing || loading
                   ? AppConstants.goldColor
                   : AppConstants.goldColor.withOpacity(0.12),
               shape: BoxShape.circle,
             ),
-            child: Icon(
-              playing ? Icons.stop_rounded : Icons.play_arrow_rounded,
-              color: playing ? Colors.black : AppConstants.goldColor,
-              size: 22,
-            ),
+            child: loading
+                ? const Padding(
+                    padding: EdgeInsets.all(10),
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2, color: Colors.black),
+                  )
+                : Icon(
+                    playing ? Icons.stop_rounded : Icons.play_arrow_rounded,
+                    color: playing ? Colors.black : AppConstants.goldColor,
+                    size: 22,
+                  ),
           ),
         ),
         title: Text(

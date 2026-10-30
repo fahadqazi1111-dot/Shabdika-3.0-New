@@ -10,6 +10,7 @@ import 'package:supabase_flutter/supabase_flutter.dart' show RealtimeChannel;
 import 'package:zego_express_engine/zego_express_engine.dart';
 
 import '../../services/voice_call_service.dart';
+import '../../services/call_keep_alive.dart'; // Task 54 hotfix: FGS keeps call audio alive on lock
 import '../../services/notification_service.dart'; // Shabdika 2.0: stop ring loop
 import '../../utils/call_ringtone.dart'; // Shabdika 2.0: ringback tone
 import '../../utils/constants.dart';
@@ -379,6 +380,11 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
       rethrow;
     }
 
+    // Task 54 hotfix — hold a microphone-type foreground service for the
+    // whole call so locking the screen / backgrounding the app does NOT
+    // silence the call (Android 11+ kills background mics without it).
+    unawaited(CallKeepAlive.start());
+
     final myZegoId = _zegoUid(widget.myUid);
     final peerZegoId = _zegoUid(_otherUid);
     _myStreamId = 'voice_$myZegoId';
@@ -501,6 +507,7 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
   }
 
   void _teardown() {
+    unawaited(CallKeepAlive.stop()); // Task 54 hotfix: release the call FGS
     _clearZegoHandlers();
     final engine = ZegoExpressEngine.instance;
     Future<void>(() async {

@@ -165,6 +165,18 @@ class CreateChoiceSheet extends StatelessWidget {
           if (result.ageRestricted && nav.context.mounted) {
             await showPendingReviewDialog(nav.context);
           }
+        } catch (e) {
+          // Task 54 hotfix — a failed publish used to escape uncaught
+          // (silent nothing). Always tell the user what happened.
+          debugPrint('poetry publish: $e');
+          if (nav.context.mounted) {
+            ScaffoldMessenger.of(nav.context).showSnackBar(
+              const SnackBar(
+                content: Text('Could not publish. Please try again.'),
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+          }
         } finally {
           HomeFeedScreen.pendingUpload.value = null;
         }

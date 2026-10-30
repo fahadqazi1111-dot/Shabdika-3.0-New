@@ -64,7 +64,7 @@
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>This app requires photo library access to let you select a profile picture or share images.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Shabdika reels aapki gallery mein save karne ke liye.</string>
+	<string>Shabdika needs this permission to save reels to your photo gallery.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>This app uses speech recognition to convert your voice to text.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
