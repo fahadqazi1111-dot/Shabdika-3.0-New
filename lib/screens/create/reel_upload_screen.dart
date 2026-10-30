@@ -100,7 +100,9 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
                 child: preview != null
                     ? ClipRRect(
                         borderRadius: BorderRadius.circular(12),
-                        child: Image.file(File(preview), fit: BoxFit.cover))
+                        child: Image.file(
+                            File(preview!), // promoted via closure-safe assert
+                            fit: BoxFit.cover))
                     : const Center(
                         child: CircularProgressIndicator(
                             strokeWidth: 2, color: Colors.white54)),
