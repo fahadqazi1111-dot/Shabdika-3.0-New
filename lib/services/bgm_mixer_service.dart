@@ -133,11 +133,13 @@ class BgmMixerService {
       final musicVol = selection.musicVolume.clamp(0.0, 2.0).toStringAsFixed(2);
 
       // Decide whether the music needs to loop under the voice.
+      // Catalog rows carry their duration in the selection; custom files
+      // are probed on the spot.
       int? musicDur;
       if (selection.isCustom) {
         musicDur = await probeDurationSec(musicPath);
       } else {
-        musicDur = _catalogDurationSec(selection);
+        musicDur = selection.durationSec > 0 ? selection.durationSec : null;
       }
       final needsLoop = voiceDurationSec > 0 &&
           (musicDur == null || musicDur < voiceDurationSec);
@@ -187,13 +189,6 @@ class BgmMixerService {
     } finally {
       _isProcessing = false;
     }
-  }
-
-  int? _catalogDurationSec(BgmSelection selection) {
-    for (final t in BgmCatalog.tracks) {
-      if (t.url == selection.url) return t.durationSec;
-    }
-    return null;
   }
 
   /// Best-effort cleanup of old mixed/cached files (call on screen dispose

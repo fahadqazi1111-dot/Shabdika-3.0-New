@@ -1,8 +1,10 @@
 // ignore_for_file: use_build_context_synchronously, avoid_print
 
-// Background Music picker bottom sheet.
-// - Mood tabs (All / Happy / Love / Sad / Calm / Energy / Funny)
-// - Tap a track to preview it instantly
+// Background Music picker bottom sheet (Task 55 — admin-managed catalog).
+// - Category chips come from the admin's `bgm_tracks` catalog (fully dynamic)
+// - Tap a track to preview it instantly (download+cache → local playback —
+//   the path proven to work; remote UrlSource streaming was silent on some
+//   devices)
 // - "Upload your own music" tile for custom background music
 // - Returns a BgmSelection to the caller (AudioPublishScreen)
 
@@ -14,7 +16,8 @@ import 'package:audioplayers/audioplayers.dart' as ap;
 import 'package:file_picker/file_picker.dart' as fp;
 
 import '../data/bgm_catalog.dart';
-import '../services/bgm_mixer_service.dart'; // hotfix: preview via download+local file
+import '../services/bgm_mixer_service.dart';
+import '../services/supabase_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/constants.dart';
 
@@ -29,12 +32,14 @@ class BgmPickerSheet extends StatefulWidget {
 }
 
 class _BgmPickerSheetState extends State<BgmPickerSheet> {
-  String _mood = 'all';
+  final SupabaseService _service = SupabaseService.instance;
+
+  String _category = 'all';
   String? _selectedTrackId;
   String? _customPath;
   String? _customName;
   String? _previewingId; // track id or 'custom'
-  String? _loadingId; // hotfix: track currently downloading for preview
+  String? _loadingId; // track currently downloading for preview
   bool _isUploading = false;
 
   final ap.AudioPlayer _preview = ap.AudioPlayer();
@@ -47,10 +52,8 @@ class _BgmPickerSheetState extends State<BgmPickerSheet> {
       if (init.isCustom && init.localPath != null) {
         _customPath = init.localPath;
         _customName = init.title;
-      } else {
-        for (final t in BgmCatalog.tracks) {
-          if (t.url == init.url) _selectedTrackId = t.id;
-        }
+      } else if (init.url != null) {
+        _selectedTrackId = init.url; // url uniquely identifies a catalog row
       }
     }
     _preview.onPlayerComplete.listen((_) {
@@ -66,26 +69,12 @@ class _BgmPickerSheetState extends State<BgmPickerSheet> {
     super.dispose();
   }
 
-  BgmTrack? get _selectedTrack {
-    for (final t in BgmCatalog.tracks) {
-      if (t.id == _selectedTrackId) return t;
-    }
-    return null;
-  }
-
   bool get _hasSelection => _customPath != null || _selectedTrackId != null;
 
   String _fmt(int sec) {
     final m = (sec ~/ 60).toString();
     final s = (sec % 60).toString().padLeft(2, '0');
     return '$m:$s';
-  }
-
-  String _moodEmoji(String key) {
-    for (final m in BgmCatalog.moods) {
-      if (m.key == key) return m.emoji;
-    }
-    return '🎵';
   }
 
   Future<void> _stopPreview() async {
@@ -95,10 +84,8 @@ class _BgmPickerSheetState extends State<BgmPickerSheet> {
     if (mounted) setState(() => _previewingId = null);
   }
 
-  /// Hotfix — remote UrlSource streaming was SILENT on some devices
-  /// (Cloudflare/CDN + MediaPlayer quirk). Preview now uses the exact same
-  /// download+cache → local-file path the mixer uses; local playback is
-  /// proven working in this app (voice notes).
+  /// Preview through the SAME download+cache → local-file path the mixer
+  /// uses — local playback is proven working in this app (voice notes).
   Future<void> _togglePreviewTrack(BgmTrack t) async {
     if (_previewingId == t.id) {
       await _stopPreview();
@@ -198,15 +185,22 @@ class _BgmPickerSheetState extends State<BgmPickerSheet> {
     }
   }
 
-  void _apply() {
+  void _apply(List<BgmTrack> tracks) {
     if (!_hasSelection) return;
-    final track = _selectedTrack;
+    BgmTrack? track;
+    for (final t in tracks) {
+      if (t.id == _selectedTrackId || t.url == _selectedTrackId) {
+        track = t;
+        break;
+      }
+    }
     final sel = BgmSelection(
       title: _customPath != null
           ? (_customName ?? 'My music')
           : (track?.title ?? 'Track'),
       url: _customPath != null ? null : track?.url,
       localPath: _customPath,
+      durationSec: _customPath != null ? 0 : (track?.durationSec ?? 0),
       voiceVolume: widget.initial?.voiceVolume ?? 1.0,
       musicVolume: widget.initial?.musicVolume ?? 0.35,
       isCustom: _customPath != null,
@@ -217,131 +211,156 @@ class _BgmPickerSheetState extends State<BgmPickerSheet> {
   @override
   Widget build(BuildContext context) {
     final col = AppColors.of(context);
-    final tracks = BgmCatalog.byMood(_mood);
+    final cached = _service.getCachedBgmTracks();
 
-    return Container(
-      height: MediaQuery.of(context).size.height * 0.86,
-      decoration: BoxDecoration(
-        color: col.bg,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      child: SafeArea(
-        child: Column(
-          children: [
-            const SizedBox(height: 10),
-            Container(
-              width: 44,
-              height: 4,
-              decoration: BoxDecoration(
-                color: col.muted.withOpacity(0.3),
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 12, 0),
-              child: Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: AppConstants.goldColor.withOpacity(0.12),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(Icons.library_music_rounded,
-                        color: AppConstants.goldColor, size: 20),
+    return StreamBuilder<List<BgmTrack>>(
+      stream: _service.getBgmTracksStream(),
+      initialData: cached,
+      builder: (context, snap) {
+        final tracks = snap.data ?? const <BgmTrack>[];
+
+        // Distinct categories in catalog order.
+        final categories = <String>[];
+        for (final t in tracks) {
+          if (!categories.contains(t.category)) categories.add(t.category);
+        }
+        final visible = _category == 'all'
+            ? tracks
+            : tracks.where((t) => t.category == _category).toList();
+
+        return Container(
+          height: MediaQuery.of(context).size.height * 0.86,
+          decoration: BoxDecoration(
+            color: col.bg,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+          ),
+          child: SafeArea(
+            child: Column(
+              children: [
+                const SizedBox(height: 10),
+                Container(
+                  width: 44,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: col.muted.withOpacity(0.3),
+                    borderRadius: BorderRadius.circular(2),
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text("Background Music",
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 12, 0),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: AppConstants.goldColor.withOpacity(0.12),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(Icons.library_music_rounded,
+                            color: AppConstants.goldColor, size: 20),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text("Background Music",
+                                style: GoogleFonts.dmSans(
+                                    fontSize: 17,
+                                    fontWeight: FontWeight.bold,
+                                    color: col.text)),
+                            Text(
+                              tracks.isEmpty
+                                  ? "Music library"
+                                  : "${tracks.length} track${tracks.length == 1 ? '' : 's'} • tap ▶ to preview",
+                              style: GoogleFonts.dmSans(
+                                  fontSize: 11, color: col.muted),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        icon: Icon(Icons.close_rounded, color: col.muted),
+                        onPressed: () => Navigator.pop(context),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                // ── Category chips (All + admin-managed categories) ──
+                SizedBox(
+                  height: 40,
+                  child: ListView.separated(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    scrollDirection: Axis.horizontal,
+                    itemCount: categories.length + 1,
+                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                    itemBuilder: (context, i) {
+                      final key = i == 0 ? 'all' : categories[i - 1];
+                      final label = i == 0
+                          ? '✨ All'
+                          : '${bgmCategoryEmoji(categories[i - 1])} ${categories[i - 1]}';
+                      final active = _category == key;
+                      return GestureDetector(
+                        onTap: () {
+                          _stopPreview();
+                          setState(() => _category = key);
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: active
+                                ? AppConstants.goldColor
+                                : col.card,
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: active
+                                  ? AppConstants.goldColor
+                                  : col.border,
+                            ),
+                          ),
+                          child: Text(
+                            label,
                             style: GoogleFonts.dmSans(
-                                fontSize: 17,
-                                fontWeight: FontWeight.bold,
-                                color: col.text)),
-                        Text(
-                          "${BgmCatalog.tracks.length} royalty-free tracks",
-                          style: GoogleFonts.dmSans(
-                              fontSize: 11, color: col.muted),
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: active ? Colors.black : col.muted,
+                            ),
+                          ),
                         ),
-                      ],
-                    ),
+                      );
+                    },
                   ),
-                  IconButton(
-                    icon: Icon(Icons.close_rounded, color: col.muted),
-                    onPressed: () => Navigator.pop(context),
+                ),
+                const SizedBox(height: 12),
+                // ── Track list ──
+                Expanded(
+                  child: visible.isEmpty
+                      ? _buildEmpty(col, hasCatalog: tracks.isNotEmpty)
+                      : ListView.builder(
+                          padding: const EdgeInsets.symmetric(horizontal: 20),
+                          itemCount: visible.length + 1, // + custom upload tile
+                          itemBuilder: (context, i) {
+                            if (i == visible.length) {
+                              return _buildCustomTile(col);
+                            }
+                            return _buildTrackRow(col, visible[i]);
+                          },
+                        ),
+                ),
+                // ── Footer ──
+                Container(
+                  padding: const EdgeInsets.fromLTRB(20, 10, 20, 12),
+                  decoration: BoxDecoration(
+                    color: col.surface,
+                    border: Border(top: BorderSide(color: col.border)),
                   ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 12),
-            // ── Mood chips ──
-            SizedBox(
-              height: 40,
-              child: ListView.separated(
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                scrollDirection: Axis.horizontal,
-                itemCount: BgmCatalog.moods.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 8),
-                itemBuilder: (context, i) {
-                  final m = BgmCatalog.moods[i];
-                  final active = _mood == m.key;
-                  return GestureDetector(
-                    onTap: () => setState(() => _mood = m.key),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: active
-                            ? AppConstants.goldColor
-                            : col.card,
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                          color: active
-                              ? AppConstants.goldColor
-                              : col.border,
-                        ),
-                      ),
-                      child: Text(
-                        '${m.emoji} ${m.label}',
-                        style: GoogleFonts.dmSans(
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                          color: active ? Colors.black : col.muted,
-                        ),
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
-            const SizedBox(height: 12),
-            // ── Track list ──
-            Expanded(
-              child: ListView.builder(
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                itemCount: tracks.length + 1, // + custom upload tile
-                itemBuilder: (context, i) {
-                  if (i == tracks.length) return _buildCustomTile(col);
-                  return _buildTrackRow(col, tracks[i]);
-                },
-              ),
-            ),
-            // ── Footer ──
-            Container(
-              padding: const EdgeInsets.fromLTRB(20, 10, 20, 12),
-              decoration: BoxDecoration(
-                color: col.surface,
-                border: Border(top: BorderSide(color: col.border)),
-              ),
-              child: Column(
-                children: [
-                  SizedBox(
+                  child: SizedBox(
                     width: double.infinity,
                     height: 48,
                     child: ElevatedButton.icon(
-                      onPressed: _hasSelection ? _apply : null,
+                      onPressed: _hasSelection ? () => _apply(tracks) : null,
                       style: ElevatedButton.styleFrom(
                         backgroundColor: AppConstants.goldColor,
                         disabledBackgroundColor:
@@ -361,24 +380,46 @@ class _BgmPickerSheetState extends State<BgmPickerSheet> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 8),
-                  Text(
-                    BgmCatalog.attribution,
-                    style: GoogleFonts.dmSans(
-                        fontSize: 9, color: col.muted.withOpacity(0.7)),
-                    textAlign: TextAlign.center,
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
-          ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildEmpty(AppColors col, {required bool hasCatalog}) {
+    return ListView(
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      children: [
+        const SizedBox(height: 34),
+        Icon(Icons.library_music_rounded,
+            size: 52, color: AppConstants.goldColor.withOpacity(0.35)),
+        const SizedBox(height: 14),
+        Text(
+          hasCatalog ? "No tracks in this category" : "No music added yet",
+          textAlign: TextAlign.center,
+          style: GoogleFonts.dmSans(
+              fontSize: 15, fontWeight: FontWeight.bold, color: col.text),
         ),
-      ),
+        const SizedBox(height: 6),
+        Text(
+          hasCatalog
+              ? "Try another category, or upload your own music below."
+              : "The music library is being set up — you can still upload your own music below.",
+          textAlign: TextAlign.center,
+          style: GoogleFonts.dmSans(fontSize: 12.5, color: col.muted),
+        ),
+        const SizedBox(height: 18),
+        _buildCustomTile(col),
+      ],
     );
   }
 
   Widget _buildTrackRow(AppColors col, BgmTrack t) {
-    final selected = _selectedTrackId == t.id;
+    final selected =
+        _selectedTrackId == t.id || _selectedTrackId == t.url;
     final playing = _previewingId == t.id;
     final loading = _loadingId == t.id;
     return Container(
@@ -430,14 +471,21 @@ class _BgmPickerSheetState extends State<BgmPickerSheet> {
               color: col.text),
         ),
         subtitle: Text(
-          '${_moodEmoji(t.mood)} ${_fmt(t.durationSec)}',
+          '${bgmCategoryEmoji(t.category)} ${t.category}'
+          '${t.artist.trim().isNotEmpty ? ' • ${t.artist.trim()}' : ''}'
+          '${t.durationSec > 0 ? ' • ${_fmt(t.durationSec)}' : ''}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: GoogleFonts.dmSans(fontSize: 11, color: col.muted),
         ),
         trailing: selected
             ? const Icon(Icons.check_circle_rounded,
                 color: AppConstants.goldColor, size: 22)
             : null,
-        onTap: () => setState(() => _selectedTrackId = t.id),
+        onTap: () {
+          _stopPreview();
+          setState(() => _selectedTrackId = t.id);
+        },
       ),
     );
   }

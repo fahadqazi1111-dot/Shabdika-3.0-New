@@ -1,30 +1,97 @@
-// BGM (Background Music) catalog for voice recordings.
+// Task 55 — Admin-managed Background Music catalog.
 //
-// All tracks are royalty-free instrumentals by Kevin MacLeod (incompetech.com),
-// licensed under Creative Commons: By Attribution 4.0.
-// Files are hosted on Supabase Storage (post_media/bgm/) and streamed/cached
-// on demand — they are NOT bundled in the APK to keep app size small.
+// The 17 hardcoded Kevin MacLeod demo tracks are GONE (catalog + Storage).
+// The live catalog now lives in the `bgm_tracks` table — managed by the
+// admin from the Admin Dashboard → "Background Music" — and the audio files
+// play from Supabase Storage (post_media/bgm/<category>/...).
+// This file keeps the shared models + suggested category list that the
+// picker sheet, the admin manager and the mixer all build on.
 
-class BgmMood {
-  final String key;
-  final String label;
-  final String emoji;
-  const BgmMood(this.key, this.label, this.emoji);
-}
-
+/// One admin-added background music track (a row of `bgm_tracks`).
 class BgmTrack {
   final String id;
   final String title;
-  final String mood; // BgmMood key
-  final String url;
+  final String artist; // optional
+  final String category;
+  final String url; // public playback URL (post_media bucket)
+  final String storagePath; // path inside post_media (used for deletion)
   final int durationSec;
+  final int fileSizeBytes;
+  final int sortOrder;
+  final DateTime createdAt;
+
   const BgmTrack({
     required this.id,
     required this.title,
-    required this.mood,
+    this.artist = '',
+    required this.category,
     required this.url,
-    required this.durationSec,
+    required this.storagePath,
+    this.durationSec = 0,
+    this.fileSizeBytes = 0,
+    this.sortOrder = 0,
+    required this.createdAt,
   });
+
+  factory BgmTrack.fromSupabase(Map<String, dynamic> m) {
+    final path = (m['file_path'] ?? m['storage_path'] ?? '') as String;
+    final directUrl = (m['public_url'] ?? '') as String;
+    return BgmTrack(
+      id: (m['id'] ?? '').toString(),
+      title: (m['title'] ?? 'Untitled') as String,
+      artist: (m['artist'] ?? '') as String,
+      category: (m['category'] ?? 'Other') as String,
+      url: directUrl.isNotEmpty
+          ? directUrl
+          : bgmPublicUrlFromPath(path), // legacy rows without public_url
+      storagePath: path,
+      durationSec: (m['duration_seconds'] as num?)?.toInt() ?? 0,
+      fileSizeBytes: (m['file_size_bytes'] as num?)?.toInt() ?? 0,
+      sortOrder: (m['sort_order'] as num?)?.toInt() ?? 0,
+      createdAt:
+          DateTime.tryParse('${m['created_at'] ?? ''}')?.toUtc() ??
+              DateTime.now().toUtc(),
+    );
+  }
+}
+
+/// Deterministic public URL for a path inside the public post_media bucket —
+/// used as a fallback when a row predates the public_url column.
+String bgmPublicUrlFromPath(String path) =>
+    'https://bgfkcspiofokvgkriptv.supabase.co/storage/v1/object/public/post_media/$path';
+
+/// Chip suggestions in the picker + admin form (admin can type any new
+/// category as well — the catalog is fully dynamic).
+const List<String> kBgmSuggestedCategories = [
+  'Happy',
+  'Love',
+  'Sad',
+  'Calm',
+  'Energy',
+  'Funny',
+  'Devotional',
+  'Other',
+];
+
+String bgmCategoryEmoji(String category) {
+  switch (category.toLowerCase()) {
+    case 'happy':
+      return '😄';
+    case 'love':
+      return '❤️';
+    case 'sad':
+      return '🌧️';
+    case 'calm':
+      return '🌙';
+    case 'energy':
+      return '⚡';
+    case 'funny':
+      return '🎪';
+    case 'devotional':
+      return '🪔';
+    default:
+      return '🎵';
+  }
 }
 
 /// What the user picked in the BGM picker sheet.
@@ -38,6 +105,9 @@ class BgmSelection {
   /// Custom local music file path (user's own upload).
   final String? localPath;
 
+  /// Track duration in seconds (0 = unknown — the mixer then probes it).
+  final int durationSec;
+
   /// Voice volume multiplier (0.0 - 2.0, 1.0 = original recording).
   final double voiceVolume;
 
@@ -50,6 +120,7 @@ class BgmSelection {
     required this.title,
     this.url,
     this.localPath,
+    this.durationSec = 0,
     this.voiceVolume = 1.0,
     this.musicVolume = 0.35,
     this.isCustom = false,
@@ -60,160 +131,10 @@ class BgmSelection {
       title: title,
       url: url,
       localPath: localPath,
+      durationSec: durationSec,
       voiceVolume: voiceVolume ?? this.voiceVolume,
       musicVolume: musicVolume ?? this.musicVolume,
       isCustom: isCustom,
     );
-  }
-}
-
-class BgmCatalog {
-  static const String _base =
-      'https://bgfkcspiofokvgkriptv.supabase.co/storage/v1/object/public/post_media/bgm';
-
-  static const String attribution =
-      'Music: Kevin MacLeod (incompetech.com) • CC-BY 4.0';
-
-  static const List<BgmMood> moods = [
-    BgmMood('all', 'All', '✨'),
-    BgmMood('happy', 'Happy', '😄'),
-    BgmMood('love', 'Love', '❤️'),
-    BgmMood('sad', 'Sad', '🌧️'),
-    BgmMood('calm', 'Calm', '🌙'),
-    BgmMood('motivate', 'Energy', '⚡'),
-    BgmMood('funny', 'Funny', '🎪'),
-  ];
-
-  static const List<BgmTrack> tracks = [
-    // ── Happy 😄 ──────────────────────────────────────────────
-    BgmTrack(
-      id: 'happy-carefree',
-      title: 'Carefree',
-      mood: 'happy',
-      url: '$_base/bgm/happy-carefree.mp3',
-      durationSec: 120,
-    ),
-    BgmTrack(
-      id: 'happy-fluffing-duck',
-      title: 'Fluffing a Duck',
-      mood: 'happy',
-      url: '$_base/bgm/happy-fluffing-duck.mp3',
-      durationSec: 67,
-    ),
-    BgmTrack(
-      id: 'happy-wallpaper',
-      title: 'Wallpaper',
-      mood: 'happy',
-      url: '$_base/bgm/happy-wallpaper.mp3',
-      durationSec: 120,
-    ),
-    // ── Love ❤️ ───────────────────────────────────────────────
-    BgmTrack(
-      id: 'love-almost-in-f',
-      title: 'Almost in F',
-      mood: 'love',
-      url: '$_base/bgm/love-almost-in-f.mp3',
-      durationSec: 120,
-    ),
-    BgmTrack(
-      id: 'love-canon-in-d',
-      title: 'Canon in D',
-      mood: 'love',
-      url: '$_base/bgm/love-canon-in-d.mp3',
-      durationSec: 120,
-    ),
-    // ── Sad 🌧️ ────────────────────────────────────────────────
-    BgmTrack(
-      id: 'sad-heartbreaking',
-      title: 'Heartbreaking',
-      mood: 'sad',
-      url: '$_base/bgm/sad-heartbreaking.mp3',
-      durationSec: 96,
-    ),
-    BgmTrack(
-      id: 'sad-wounded',
-      title: 'Wounded',
-      mood: 'sad',
-      url: '$_base/bgm/sad-wounded.mp3',
-      durationSec: 120,
-    ),
-    // ── Calm 🌙 ───────────────────────────────────────────────
-    BgmTrack(
-      id: 'calm-immersed',
-      title: 'Immersed',
-      mood: 'calm',
-      url: '$_base/bgm/calm-immersed.mp3',
-      durationSec: 120,
-    ),
-    BgmTrack(
-      id: 'calm-meditation',
-      title: 'Meditation Impromptu',
-      mood: 'calm',
-      url: '$_base/bgm/calm-meditation.mp3',
-      durationSec: 120,
-    ),
-    BgmTrack(
-      id: 'calm-deep-relaxation',
-      title: 'Deep Relaxation',
-      mood: 'calm',
-      url: '$_base/bgm/calm-deep-relaxation.mp3',
-      durationSec: 120,
-    ),
-    BgmTrack(
-      id: 'calm-dreams-become-real',
-      title: 'Dreams Become Real',
-      mood: 'calm',
-      url: '$_base/bgm/calm-dreams-become-real.mp3',
-      durationSec: 120,
-    ),
-    // ── Energy ⚡ ──────────────────────────────────────────────
-    BgmTrack(
-      id: 'motivate-electrodoodle',
-      title: 'Electrodoodle',
-      mood: 'motivate',
-      url: '$_base/bgm/motivate-electrodoodle.mp3',
-      durationSec: 120,
-    ),
-    BgmTrack(
-      id: 'motivate-take-the-lead',
-      title: 'Take the Lead',
-      mood: 'motivate',
-      url: '$_base/bgm/motivate-take-the-lead.mp3',
-      durationSec: 120,
-    ),
-    BgmTrack(
-      id: 'motivate-crossing-divide',
-      title: 'Crossing the Divide',
-      mood: 'motivate',
-      url: '$_base/bgm/motivate-crossing-divide.mp3',
-      durationSec: 120,
-    ),
-    BgmTrack(
-      id: 'motivate-rynos-theme',
-      title: "Ryno's Theme",
-      mood: 'motivate',
-      url: '$_base/bgm/motivate-rynos-theme.mp3',
-      durationSec: 120,
-    ),
-    // ── Funny 🎪 ──────────────────────────────────────────────
-    BgmTrack(
-      id: 'funny-monkeys',
-      title: 'Monkeys Spinning Monkeys',
-      mood: 'funny',
-      url: '$_base/bgm/funny-monkeys.mp3',
-      durationSec: 120,
-    ),
-    BgmTrack(
-      id: 'funny-sneaky-snitch',
-      title: 'Sneaky Snitch',
-      mood: 'funny',
-      url: '$_base/bgm/funny-sneaky-snitch.mp3',
-      durationSec: 120,
-    ),
-  ];
-
-  static List<BgmTrack> byMood(String key) {
-    if (key == 'all') return tracks;
-    return tracks.where((t) => t.mood == key).toList();
   }
 }

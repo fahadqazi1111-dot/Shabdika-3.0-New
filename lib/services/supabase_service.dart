@@ -9,6 +9,7 @@ import '../models/comment_model.dart';
 import '../models/notification_model.dart';
 import '../models/admin_models.dart';
 import '../models/live_room_model.dart';
+import '../data/bgm_catalog.dart';
 import 'auth_service.dart';
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -988,24 +989,50 @@ class SupabaseService {
       cacheKey: 'posts|${category ?? ''}|${type ?? ''}',
       defaultValue: [],
       fetch: () async {
+        // Task 55 — the Voice page was stuck on 'No Voices Yet': the feed
+        // fetched only the newest 50 posts ACROSS ALL TYPES and filtered
+        // audio client-side. With 7k+ text-poetry posts the newest-50 window
+        // no longer contains a single audio row, so the Voice tab always
+        // came out empty. Audio is now fetched SERVER-SIDE (own query, own
+        // limit) and merged into the mixed feeds.
+        final audioData = await _sb.from('posts').select()
+            .eq('type', 'audio')
+            .order('created_at', ascending: false)
+            .limit(50);
+        final audioPublished = await _filterFeedPosts(audioData);
+        _cache['posts||audio'] = audioPublished;
+        _cache['posts|Audio|'] = audioPublished;
+
+        // Requested view IS the audio-only feed (Voice page / Audio tab).
+        if (type?.toLowerCase() == 'audio' || category == 'Audio') {
+          unawaited(getReelsPosts());
+          return audioPublished;
+        }
+
         final data = await _sb.from('posts').select()
             .order('created_at', ascending: false)
             .limit(50);
         final published = await _filterFeedPosts(data);
 
-        // Pre-warm ALL feed category caches from this single fetch.
-        for (final cat in ['For You', 'Poetry & Ghazal', 'Story', 'Audio']) {
+        // Pre-warm the non-audio category caches from the general fetch.
+        for (final cat in ['Poetry & Ghazal', 'Story']) {
           _cache['posts|$cat|'] = _applyFeedFilter(published, category: cat);
         }
-        _cache['posts||'] = _applyFeedFilter(published);
-        // Shabdika 2.0: pre-warm the Voice tab (type-based key) so it paints
-        // instantly on first open instead of waiting for its own fetch.
-        _cache['posts||audio'] = _applyFeedFilter(published, type: 'audio');
+        // For You: merge both windows (deduped, newest first) so voices
+        // survive the poetry flood in the mixed feed.
+        final seen = <String>{};
+        final forYou = [...published, ...audioPublished]
+            .where((p) => seen.add(p.id))
+            .toList()
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+        _cache['posts||'] = forYou;
+        _cache['posts|For You|'] = forYou;
         // Task 41: keep the reels feed hot too — opening Reels is then
         // instant (cache paints, fresh list refreshes in background).
         unawaited(getReelsPosts());
 
-        return _applyFeedFilter(published, category: category, type: type);
+        if (category == null || category == 'For You') return forYou;
+        return _applyFeedFilter(published, category: category);
       },
     );
   }
@@ -1080,9 +1107,17 @@ class SupabaseService {
     int limit = 20,
   }) async {
     try {
-      final data = await _sb.from('posts').select()
-          .order('created_at', ascending: false)
-          .range(offset, offset + limit - 1);
+      // Task 55 — the Audio tab must filter SERVER-SIDE: an unfiltered
+      // latest-N window is flooded by text poetry, so audio rows never
+      // survived the client-side type filter and pagination came back empty.
+      final data = (category == 'Audio')
+          ? await _sb.from('posts').select()
+              .eq('type', 'audio')
+              .order('created_at', ascending: false)
+              .range(offset, offset + limit - 1)
+          : await _sb.from('posts').select()
+              .order('created_at', ascending: false)
+              .range(offset, offset + limit - 1);
       final published = await _filterFeedPosts(data);
       return _applyFeedFilter(published, category: category);
     } catch (e) {
@@ -1374,11 +1409,184 @@ class SupabaseService {
 
   /// Admin: approve or reject a pending age-restricted post. The RPC updates
   /// the post AND inserts the author notification in one server-side step.
+  ///
+  /// Task 55 — bulletproofing: the RPC itself is healthy (verified live via
+  /// PostgREST with anon AND authenticated JWTs), but staff admins log in
+  /// WITHOUT a Supabase session and some devices carried expired tokens, so
+  /// the RPC path could fail with 401/PGRST errors. Now:
+  ///   1. an expired local session is refreshed first,
+  ///   2. the RPC is attempted,
+  ///   3. on ANY RPC failure we fall back to a DIRECT posts.update +
+  ///      notifications.insert (both RLS-permitted) so the review action
+  ///      still lands; only a double failure surfaces an error.
   Future<void> adminReviewPost(String postId, {required bool approve}) async {
-    await _sb.rpc('admin_review_post', params: {
-      'p_post_id': postId,
-      'p_action': approve ? 'approve' : 'reject',
-    });
+    // 1) Refresh an expired session so PostgREST doesn't bounce the JWT.
+    try {
+      final session = _sb.auth.currentSession;
+      final expiresAt = session?.expiresAt; // seconds since epoch (may be null)
+      final expired = expiresAt != null &&
+          DateTime.fromMillisecondsSinceEpoch(expiresAt * 1000)
+              .isBefore(DateTime.now());
+      if (expired) {
+        await _sb.auth.refreshSession();
+      }
+    } catch (_) {}
+
+    // 2) Preferred path: the server-side RPC (atomic update + notification).
+    try {
+      await _sb.rpc('admin_review_post', params: {
+        'p_post_id': postId,
+        'p_action': approve ? 'approve' : 'reject',
+      });
+      return;
+    } catch (e) {
+      print('adminReviewPost: RPC failed, falling back to direct update: $e');
+    }
+
+    // 3) Fallback: direct table writes (RLS permits authenticated users).
+    try {
+      await _sb.from('posts').update({
+        'review_status': approve ? 'approved' : 'rejected',
+        'reviewed_at': DateTime.now().toUtc().toIso8601String(),
+      }).eq('id', postId);
+    } catch (e) {
+      throw Exception('Review failed — could not update the post: $e');
+    }
+    // Best-effort author notification (never blocks the review result).
+    try {
+      final rows = await _sb.from('posts').select('author_uid, title, caption, content')
+          .eq('id', postId).limit(1);
+      if (rows.isNotEmpty) {
+        final row = Map<String, dynamic>.from(rows.first);
+        final author = (row['author_uid'] ?? '') as String;
+        final title = ((row['title'] ?? row['caption'] ?? row['content'] ?? 'your post') as String)
+            .trim();
+        final shown = title.isEmpty ? 'your post' : title;
+        await _sb.from('notifications').insert({
+          'recipient_uid': author,
+          'sender_uid': _sb.auth.currentUser?.id ?? '',
+          'sender_name': 'Shabdika Team',
+          'type': 'post_review',
+          'target_id': postId,
+          'content': approve
+              ? 'Your post "$shown" passed review and is now live 🎉'
+              : 'Your post "$shown" was rejected after review by our team.',
+          'is_read': false,
+          'count': 1,
+        });
+      }
+    } catch (e) {
+      print('adminReviewPost: notification insert skipped: $e');
+    }
+  }
+
+  // ── Task 55 — Admin-managed Background Music (BGM) catalog ─────────────
+  // The old 17 hardcoded demo tracks are removed. The live catalog is the
+  // `bgm_tracks` table + files in post_media/bgm/<category>/ — added and
+  // removed by the admin from the dashboard's "Background Music" page.
+
+  /// Live BGM catalog (polled like every other stream so the picker
+  /// refreshes itself when the admin adds or removes music).
+  Stream<List<BgmTrack>> getBgmTracksStream() {
+    return _pollStream<List<BgmTrack>>(
+      cacheKey: 'bgm_tracks',
+      defaultValue: const <BgmTrack>[],
+      fetch: () => _fetchBgmTracks(),
+    );
+  }
+
+  /// Cached catalog for first-frame paints (null until the first fetch).
+  List<BgmTrack>? getCachedBgmTracks() {
+    final v = _cache['bgm_tracks'];
+    return v is List<BgmTrack> ? v : null;
+  }
+
+  Future<List<BgmTrack>> _fetchBgmTracks() async {
+    final data = await _sb.from('bgm_tracks').select()
+        .eq('is_active', true)
+        .order('category', ascending: true)
+        .order('sort_order', ascending: true)
+        .order('created_at', ascending: false)
+        .limit(300);
+    return data
+        .map((m) => BgmTrack.fromSupabase(Map<String, dynamic>.from(m)))
+        .toList();
+  }
+
+  /// Re-fetch + broadcast so admin edits appear instantly in the picker.
+  /// Public: also used as the admin page's pull-to-refresh action.
+  Future<void> refreshBgmTracks() async {
+    try {
+      final list = await _fetchBgmTracks();
+      _cache['bgm_tracks'] = list;
+      _notifyPollStreams('bgm_tracks', list);
+    } catch (e) {
+      print('SupabaseService.refreshBgmTracks: $e');
+    }
+  }
+
+  String _bgmSlug(String raw) {
+    final s = raw.trim().toLowerCase();
+    final slug = s.replaceAll(RegExp(r'[^a-z0-9]+'), '-');
+    return (slug.isEmpty || slug == '-') ? 'other' : slug;
+  }
+
+  /// Admin: upload a music file into post_media/bgm/<category>/ and register
+  /// it in `bgm_tracks`. Returns the created track. Throws with the real
+  /// reason (storage or DB) so the admin UI can surface it.
+  Future<BgmTrack> addBgmTrack({
+    required String title,
+    String artist = '',
+    required String category,
+    required File file,
+    required int durationSec,
+    void Function(String message)? onStatus,
+  }) async {
+    final slug = _bgmSlug(category);
+    onStatus?.call('Uploading "$title"...');
+    final url = await uploadMedia(
+      file: file,
+      path: 'bgm/$slug',
+      bucket: 'post_media',
+      onStatus: onStatus,
+    );
+
+    // Derive the storage path from the returned public URL so deletion can
+    // remove the exact object later.
+    String storagePath = 'bgm/$slug';
+    const marker = '/object/public/post_media/';
+    final idx = url.indexOf(marker);
+    if (idx >= 0) {
+      storagePath = url.substring(idx + marker.length).split('?').first;
+    }
+
+    final row = await _sb.from('bgm_tracks').insert({
+      'title': title.trim(),
+      if (artist.trim().isNotEmpty) 'artist': artist.trim(),
+      'category': category.trim(),
+      'file_path': storagePath,
+      'public_url': url,
+      'duration_seconds': durationSec,
+      'file_size_bytes': file.existsSync() ? file.lengthSync() : 0,
+      'created_by': currentUid ?? '',
+    }).select().single();
+    final track = BgmTrack.fromSupabase(Map<String, dynamic>.from(row));
+    unawaited(refreshBgmTracks());
+    return track;
+  }
+
+  /// Admin: remove a track — deletes the Storage object (best-effort) and the
+  /// catalog row. Both are RLS-permitted for the dashboard's admin session.
+  Future<void> deleteBgmTrack(BgmTrack track) async {
+    try {
+      if (track.storagePath.isNotEmpty) {
+        await _sb.storage.from('post_media').remove([track.storagePath]);
+      }
+    } catch (e) {
+      print('deleteBgmTrack: storage remove failed (row is still deleted): $e');
+    }
+    await _sb.from('bgm_tracks').delete().eq('id', track.id);
+    await refreshBgmTracks();
   }
 
   Stream<List<PostModel>> getEvergreenPostsStream() {
