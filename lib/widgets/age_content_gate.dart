@@ -49,6 +49,14 @@ class AgeGateBlur extends StatelessWidget {
     // under unbounded constraints explodes at layout time). The stack sizes
     // itself to the media child (which is aspect-ratio bounded), and every
     // overlay is Positioned.fill so it matches the media's size exactly.
+    //
+    // Task 55 fix — the badge overlay MUST be Positioned.fill, never a bare
+    // Center: a bare Center receives the stack's loose incoming constraints
+    // (unbounded height inside scroll columns), shrink-wraps to the badge's
+    // own height and is then pinned at the Stack's default topStart alignment
+    // — the badge ended up tucked into the top edge of the media. Inside a
+    // Positioned.fill the Center always resolves against the media's final
+    // bounds, so the badge is perfectly centered in every context.
     return Stack(
       children: [
         child,
@@ -61,53 +69,55 @@ class AgeGateBlur extends StatelessWidget {
         Positioned.fill(
           child: ColoredBox(color: Colors.black.withOpacity(0.34)),
         ),
-        Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Colors.black.withOpacity(0.55),
-                  shape: BoxShape.circle,
-                  border: Border.all(color: accent, width: 1.6),
-                ),
-                child: Icon(icon, color: accent, size: 22),
-              ),
-              const SizedBox(height: 8),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-                decoration: BoxDecoration(
-                  color: Colors.black.withOpacity(0.55),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: accent.withOpacity(0.7)),
-                ),
-                child: Text(
-                  label,
-                  style: GoogleFonts.dmSans(
-                    fontSize: 11,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: 0.4,
-                    color: Colors.white,
+        Positioned.fill(
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withOpacity(0.55),
+                    shape: BoxShape.circle,
+                    border: Border.all(color: accent, width: 1.6),
                   ),
+                  child: Icon(icon, color: accent, size: 22),
                 ),
-              ),
-              if (subtitle != null) ...[
-                const SizedBox(height: 4),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                const SizedBox(height: 8),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withOpacity(0.55),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: accent.withOpacity(0.7)),
+                  ),
                   child: Text(
-                    subtitle!,
-                    textAlign: TextAlign.center,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
+                    label,
                     style: GoogleFonts.dmSans(
-                        fontSize: 9, color: Colors.white70),
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 0.4,
+                      color: Colors.white,
+                    ),
                   ),
                 ),
+                if (subtitle != null) ...[
+                  const SizedBox(height: 4),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    child: Text(
+                      subtitle!,
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.dmSans(
+                          fontSize: 9, color: Colors.white70),
+                    ),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
         Positioned.fill(
