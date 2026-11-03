@@ -995,8 +995,14 @@ class SupabaseService {
         // no longer contains a single audio row, so the Voice tab always
         // came out empty. Audio is now fetched SERVER-SIDE (own query, own
         // limit) and merged into the mixed feeds.
+        // Task 56 (Disk IO rescue): published/deleted filters moved SERVER-
+        // side — the window of 50 is now filled with usable rows only, and
+        // the new idx_posts_type_created index makes this an index scan
+        // instead of a full-table scan of 7.7k+ rows on every poll.
         final audioData = await _sb.from('posts').select()
             .eq('type', 'audio')
+            .eq('status', 'published')
+            .eq('is_deleted', false)
             .order('created_at', ascending: false)
             .limit(50);
         final audioPublished = await _filterFeedPosts(audioData);
@@ -1009,7 +1015,13 @@ class SupabaseService {
           return audioPublished;
         }
 
+        // Task 56 (Disk IO rescue): server-side published/deleted filters —
+        // same rule the client applied anyway, but drafts/deleted rows no
+        // longer occupy feed-window slots, and idx_posts_created_at turns
+        // the ORDER BY … LIMIT 50 into an index scan (was a full scan).
         final data = await _sb.from('posts').select()
+            .eq('status', 'published')
+            .eq('is_deleted', false)
             .order('created_at', ascending: false)
             .limit(50);
         final published = await _filterFeedPosts(data);
@@ -2832,7 +2844,9 @@ class SupabaseService {
     return _pollStream<String>(
       cacheKey: 'flwstatus|$uid|$targetUid',
       defaultValue: 'none',
-      interval: const Duration(seconds: 20),
+      // Task 56 (Disk IO rescue): follow state changes rarely and the UI
+      // patches it optimistically on tap — 60 s is plenty (was 20 s).
+      interval: const Duration(seconds: 60),
       fetch: () async {
         final followRow = await _sb.from('follows').select()
             .eq('follower_uid', uid).eq('following_uid', targetUid).maybeSingle();
@@ -2920,7 +2934,9 @@ class SupabaseService {
     return _pollStream<List<Map<String, dynamic>>>(
       cacheKey: 'flwreqs|$uid',
       defaultValue: [],
-      interval: const Duration(seconds: 20),
+      // Task 56 (Disk IO rescue): follow requests trickle in — 60 s polling
+      // is plenty (was 20 s, i.e. 3 queries/min per open profile screen).
+      interval: const Duration(seconds: 60),
       fetch: () async {
         final rows = await _sb.from('follow_requests').select()
             .eq('target_uid', uid)
@@ -3445,10 +3461,18 @@ class SupabaseService {
       defaultValue: 0,
       interval: const Duration(seconds: 60),
       fetch: () async {
-        final data = await _sb.from('notifications').select()
+        // Task 56 (Disk IO rescue): the badge used to SELECT every unread row
+        // WITH ALL COLUMNS just to return data.length — power users have
+        // thousands of unread rows (live max: 5,545), re-downloaded every
+        // minute. limit(0) + count(exact) returns the count from the
+        // Content-Range header and transfers ZERO rows.
+        final res = await _sb.from('notifications')
+            .select('id')
             .eq('recipient_uid', uid)
-            .eq('is_read', false);
-        return data.length;
+            .eq('is_read', false)
+            .limit(0)
+            .count(CountOption.exact);
+        return res.count;
       },
     );
   }
@@ -3461,9 +3485,15 @@ class SupabaseService {
       defaultValue: [],
       interval: const Duration(seconds: 60),
       fetch: () async {
+        // Task 56 (Disk IO rescue): this poll re-downloaded the user's ENTIRE
+        // notification history every 60 s (live data: avg 464 / max 5,545
+        // rows per user). The inbox screen renders a plain ListView nobody
+        // scrolls past the first screens, so 150 newest is a transparent cap
+        // that bounds the payload permanently.
         final data = await _sb.from('notifications').select()
             .eq('recipient_uid', uid)
-            .order('created_at', ascending: false);
+            .order('created_at', ascending: false)
+            .limit(150);
         final allBlocked = {..._myBlockedUids, ..._blockedByUids};
         return data.map((m) => NotificationModel.fromSupabase(m))
             .where((n) => allBlocked.isEmpty || !allBlocked.contains(n.senderUid))
