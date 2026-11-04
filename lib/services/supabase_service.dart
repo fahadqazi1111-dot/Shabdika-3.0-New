@@ -1606,9 +1606,15 @@ class SupabaseService {
       cacheKey: 'evergreen',
       defaultValue: [],
       fetch: () async {
+        // Task 57 (Disk IO rescue round 2): bounded window. Evergreen is a
+        // curated list (live count: 0 rows) — without a limit this poll
+        // re-read the whole posts table every cycle (100k+ full scans).
+        // The partial idx_posts_evergreen makes the fetch an instant empty
+        // index scan, and 100 caps the worst future case.
         final data = await _sb.from('posts').select()
             .eq('is_evergreen', true)
-            .order('created_at', ascending: false);
+            .order('created_at', ascending: false)
+            .limit(100);
         var posts = data.map((m) => PostModel.fromSupabase(m)).toList();
         // Apply in-memory block cache first (instant, no extra DB round-trip).
         final allBlocked = {..._myBlockedUids, ..._blockedByUids};
