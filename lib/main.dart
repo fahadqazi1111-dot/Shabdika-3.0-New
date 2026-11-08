@@ -29,6 +29,7 @@ import 'screens/post_detail_screen.dart';
 import 'screens/profile_screen.dart';
 import 'screens/audio/live_room_screen.dart';
 import 'widgets/reel_download_banner.dart'; // Task 49: TikTok-style download pill
+import 'utils/app_font_controller.dart'; // Task 58: app-wide font style
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -223,17 +224,27 @@ class _AppBootstrapState extends State<AppBootstrap> {
       final uid = AuthService.instance.currentUid;
       if (authState.session != null && uid != null) {
         NotificationService().startRealtimeListener(uid);
+        // Task 58: presence heartbeat ("Active now" / last seen in DMs).
+        SupabaseService.instance.startLastSeenHeartbeat();
         if (uid != _lastSessionUid) {
           _lastSessionUid = uid;
           AuthService.instance.loadProfile();
           unawaited(SupabaseService.instance.loadBlockCache());
           unawaited(SupabaseService.instance.runWeeklyBadgePipeline());
+          unawaited(_loadFontPref(uid));
         }
       } else {
         NotificationService().stopRealtimeListener();
+        SupabaseService.instance.stopLastSeenHeartbeat();
       }
     });
     _initDeepLinks();
+  }
+
+  // Task 58: adopt the account's font style when no local choice exists yet.
+  Future<void> _loadFontPref(String uid) async {
+    final serverFont = await SupabaseService.instance.fetchAppFontStyle(uid);
+    await AppFontController.instance.load(serverFont: serverFont);
   }
 
   // Runs on iOS only, after the UI is visible.
@@ -338,7 +349,7 @@ class ShabkadaApp extends StatefulWidget {
   State<ShabkadaApp> createState() => _ShabkadaAppState();
 }
 
-class _ShabkadaAppState extends State<ShabkadaApp> {
+class _ShabkadaAppState extends State<ShabkadaApp> with WidgetsBindingObserver {
   final ConnectivityService _connectivityService = ConnectivityService();
   static final GlobalKey<ScaffoldMessengerState> scaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
   bool _wasOffline = false;
@@ -346,6 +357,10 @@ class _ShabkadaAppState extends State<ShabkadaApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    // Task 58: load the persisted font choice and rebuild on changes.
+    AppFontController.instance.addListener(_onFontChanged);
+    unawaited(AppFontController.instance.load());
     _connectivityService.statusStream.listen((status) {
       if (status == ConnectivityStatus.offline) {
         _wasOffline = true;
@@ -384,15 +399,39 @@ class _ShabkadaAppState extends State<ShabkadaApp> {
     });
   }
 
+  void _onFontChanged() {
+    if (mounted) setState(() {});
+  }
+
+  // Task 58: accurate presence — touch the instant the app returns to the
+  // foreground; the periodic heartbeat keeps it fresh while it stays open.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      SupabaseService.instance.touchLastSeen();
+      SupabaseService.instance.startLastSeenHeartbeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    AppFontController.instance.removeListener(_onFontChanged);
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
+    final fonts = AppFontController.instance;
+    final theme = AppTheme.light.copyWith(textTheme: fonts.applyTo(AppTheme.light.textTheme));
+    final darkTheme = AppTheme.dark.copyWith(textTheme: fonts.applyTo(AppTheme.dark.textTheme));
     return MaterialApp(
       navigatorKey: ShabkadaApp.navigatorKey,
       scaffoldMessengerKey: scaffoldMessengerKey,
       title: AppConstants.appNameEnglish,
       debugShowCheckedModeBanner: false,
-      theme: AppTheme.light,
-      darkTheme: AppTheme.dark,
+      theme: theme,
+      darkTheme: darkTheme,
       themeMode: ThemeMode.system,
       builder: (context, child) {
         return AppBootstrap(

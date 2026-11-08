@@ -17,11 +17,22 @@ import '../widgets/skeleton_loading.dart';
 import '../utils/format_util.dart';
 import '../utils/sound_util.dart';
 import '../widgets/badge_icon.dart';
+import '../widgets/emoji_picker_grid.dart';
 
 class CommentsBottomSheet extends StatefulWidget {
   final String postId;
   final int commentsCount;
-  const CommentsBottomSheet({super.key, required this.postId, this.commentsCount = -1});
+
+  /// Task 58: uid of the post's author — enables pinned comments and
+  /// owner moderation (delete others' comments on your own post).
+  final String? postAuthorUid;
+
+  const CommentsBottomSheet({
+    super.key,
+    required this.postId,
+    this.commentsCount = -1,
+    this.postAuthorUid,
+  });
 
   @override
   State<CommentsBottomSheet> createState() => _CommentsBottomSheetState();
@@ -37,6 +48,7 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
   FocusNode _focusNode = FocusNode();
   Map<String, int> _expandedRepliesCount = {};
   final ScrollController _scrollController = ScrollController();
+  bool _showEmojiPicker = false;
   UserModel? _cachedCurrentUser;
   final Map<String, UserModel> _userCache = {};
   // Cancelled in dispose — a bare .listen() here used to leak one polling
@@ -79,6 +91,27 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
     Future.delayed(const Duration(seconds: 3), () {
       if (mounted && _toastMessage == message) setState(() => _toastMessage = null);
     });
+  }
+
+  // ── Task 58 — pinned comments + owner moderation + emoji ------------------
+
+  bool get _isPostOwner {
+    final uid = AuthService.instance.currentUid;
+    final owner = widget.postAuthorUid;
+    return uid != null && owner != null && owner.isNotEmpty && owner == uid;
+  }
+
+  /// Inserts an emoji at the current cursor position (or appends).
+  void _insertEmoji(String emoji) {
+    final sel = _commentController.selection;
+    final text = _commentController.text;
+    final int insertAt = (sel.isValid && sel.baseOffset >= 0) ? sel.baseOffset : text.length;
+    final int end = (sel.isValid && sel.extentOffset >= insertAt) ? sel.extentOffset : insertAt;
+    final String newText = text.replaceRange(insertAt, end, emoji);
+    _commentController.value = TextEditingValue(
+      text: newText,
+      selection: TextSelection.collapsed(offset: insertAt + emoji.length),
+    );
   }
 
   // ── Comment Moderation ────────────────────────────────────────────────────
@@ -256,6 +289,13 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
     final currentUid = AuthService.instance.currentUid;
     final isAdmin = AuthService.instance.currentProfile?.role == 'admin';
     final isSelf = comment.authorUid == currentUid;
+    final isPostOwner = _isPostOwner;
+
+    // Only real, top-level comments can be pinned (max 3 per post).
+    final canPin = (isSelf || isPostOwner) &&
+        comment.parentId == null &&
+        comment.id.isNotEmpty &&
+        !comment.id.startsWith('temp_');
 
     final col = AppColors.of(context);
     showModalBottomSheet(
@@ -302,6 +342,72 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
                   if (confirm == true) {
                     await SupabaseService.instance.deleteComment(widget.postId, comment.id);
                     if (mounted) _showToast("Your comment was deleted.");
+                  }
+                },
+              ),
+            ],
+
+            // Task 58 — pin / unpin (post owner or comment author, top-level only)
+            if (canPin) ...[
+              ListTile(
+                leading: Icon(
+                  comment.pinnedAt != null ? Icons.push_pin_outlined : Icons.push_pin,
+                  color: AppConstants.goldColor,
+                ),
+                title: Text(
+                  comment.pinnedAt != null ? "Unpin Comment" : "Pin Comment",
+                  style: GoogleFonts.dmSans(fontWeight: FontWeight.bold),
+                ),
+                subtitle: comment.pinnedAt == null
+                    ? Text("Pinned comments show at the top (max 3)",
+                        style: GoogleFonts.dmSans(fontSize: 11, color: Colors.grey))
+                    : null,
+                onTap: () async {
+                  Navigator.pop(sheetCtx);
+                  final wasPinned = comment.pinnedAt != null;
+                  final (ok, pinned, error) =
+                      await SupabaseService.instance.togglePinComment(comment.id);
+                  if (!mounted) return;
+                  if (ok) {
+                    _showToast(pinned ? "Comment pinned." : "Comment unpinned.");
+                  } else {
+                    _showToast(error ?? (wasPinned ? 'Could not unpin.' : 'Could not pin.'));
+                  }
+                },
+              ),
+            ],
+
+            // Task 58 — owner moderation: delete others' comments on your post
+            if (isPostOwner && !isSelf) ...[
+              ListTile(
+                leading: const Icon(Icons.delete_outline, color: AppConstants.roseColor),
+                title: Text("Delete",
+                    style: GoogleFonts.dmSans(
+                        fontWeight: FontWeight.bold, color: AppConstants.roseColor)),
+                subtitle: Text("You own this post — you can remove any comment",
+                    style: GoogleFonts.dmSans(fontSize: 11, color: Colors.grey)),
+                onTap: () async {
+                  Navigator.pop(sheetCtx);
+                  final confirm = await showDialog<bool>(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      title: const Text("Delete Comment?"),
+                      content: const Text(
+                          "This comment will be removed from your post. Replies under it will also be deleted."),
+                      actions: [
+                        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text("CANCEL")),
+                        TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text("DELETE", style: TextStyle(color: Colors.red))),
+                      ],
+                    ),
+                  );
+                  if (confirm != true) return;
+                  final (ok, error) =
+                      await SupabaseService.instance.deleteCommentAsOwner(comment.id);
+                  if (!mounted) return;
+                  if (ok) {
+                    _showToast("Comment deleted.");
+                  } else {
+                    _showToast(error ?? 'Could not delete the comment.');
                   }
                 },
               ),
@@ -417,6 +523,15 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
 
                 // Sort threaded comments to naturally flow under their parent triggers
                 final roots = comments.where((c) => c.parentId == null).toList();
+                // Task 58: pinned comments first (newest pin on top), then chronological
+                roots.sort((a, b) {
+                  final ap = a.pinnedAt;
+                  final bp = b.pinnedAt;
+                  if (ap != null && bp != null) return bp.compareTo(ap);
+                  if (ap != null) return -1;
+                  if (bp != null) return 1;
+                  return a.createdAt.compareTo(b.createdAt);
+                });
                 final replies = comments.where((c) => c.parentId != null).toList();
                 
                 return ListView.builder(
@@ -540,10 +655,19 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
                   Row(
                     children: [
                       Text(currentName, style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 13, color: col.text)),
+                      // Task 58: pinned badge
+                      if (comment.pinnedAt != null) ...[
+                        const SizedBox(width: 6),
+                        Icon(Icons.push_pin, size: 11, color: AppConstants.goldColor),
+                        const SizedBox(width: 2),
+                        Text("Pinned", style: GoogleFonts.dmSans(fontSize: 10, color: AppConstants.goldColor, fontWeight: FontWeight.bold)),
+                      ],
                       const SizedBox(width: 6),
                       Text(TimeUtil.formatNotification(comment.createdAt), style: GoogleFonts.dmSans(fontSize: 11, color: col.muted)),
                       const Spacer(),
-                      if (isSelf || (AuthService.instance.currentProfile?.role == 'admin'))
+                      if (isSelf ||
+                          (AuthService.instance.currentProfile?.role == 'admin') ||
+                          _isPostOwner)
                         GestureDetector(
                           onTap: () => _showCommentOptions(comment),
                           child: Padding(
@@ -638,6 +762,25 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
                 );
               }),
               const SizedBox(width: 12),
+              // Task 58: emoji picker toggle
+              GestureDetector(
+                onTap: () {
+                  if (_showEmojiPicker) {
+                    FocusScope.of(context).requestFocus(_focusNode);
+                  } else {
+                    _focusNode.unfocus();
+                  }
+                  setState(() => _showEmojiPicker = !_showEmojiPicker);
+                },
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Icon(
+                    _showEmojiPicker ? Icons.keyboard_rounded : Icons.emoji_emotions_outlined,
+                    color: AppConstants.goldColor,
+                    size: 24,
+                  ),
+                ),
+              ),
               Expanded(
                 child: TextField(
                   controller: _commentController,
@@ -661,6 +804,8 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
             ],
           ),
         ),
+        if (_showEmojiPicker)
+          EmojiPickerGrid(onEmojiSelected: _insertEmoji),
       ],
     );
   }

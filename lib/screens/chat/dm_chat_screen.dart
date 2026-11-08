@@ -17,6 +17,7 @@ import '../../widgets/chat_bubble.dart';
 import '../../widgets/report_sheet.dart';
 import '../../widgets/shared_post_bubble.dart'; // Task 46: rich shared-post cards
 import '../../widgets/voice_message_bubble.dart';
+import '../../utils/time_util.dart'; // Task 58: last seen formatting
 import '../call/voice_call_screen.dart';
 
 /// ─────────────────────────────────────────────────────────────────────────
@@ -67,6 +68,10 @@ class _DmChatScreenState extends State<DmChatScreen> {
   bool? _peerCallsEnabled;
   StreamSubscription<DmMessage>? _sub;
 
+  // Task 58 — presence ("Active now") + vanish mode
+  Timer? _presenceTimer;
+  DateTime? _peerLastSeen;
+
   String? get _peerName => _conv.otherName ?? widget.peerName;
   bool get _isActive => _conv.isActive;
   bool get _incomingPending => _conv.incomingPending;
@@ -79,13 +84,23 @@ class _DmChatScreenState extends State<DmChatScreen> {
     _conv = widget.conversation;
     _scroll.addListener(_onScroll);
     _bootstrap();
+    // Task 58: live presence — the peer's "Active now" refreshes every 30 s,
+    // and opening a chat pings our own last_seen immediately.
+    _chat.touchLastSeen();
+    _refreshPeerPresence();
+    _presenceTimer = Timer.periodic(const Duration(seconds: 30), (_) => _refreshPeerPresence());
   }
 
   @override
   void dispose() {
     _sub?.cancel();
+    _presenceTimer?.cancel();
     _scroll.dispose();
     _input.dispose();
+    // Task 58 — vanish mode: leaving the chat deletes messages that were seen.
+    if (_messages.any((m) => m.vanish)) {
+      unawaited(_chat.cleanupVanishMessages(_conv.id));
+    }
     // Shabdika 2.0 — voice recording cleanup (fire-and-forget, sync dispose).
     _recTimer?.cancel();
     final rec = _recorder;
@@ -94,6 +109,50 @@ class _DmChatScreenState extends State<DmChatScreen> {
       rec.cancel().whenComplete(() => rec.dispose());
     }
     super.dispose();
+  }
+
+  Future<void> _refreshPeerPresence() async {
+    final seen = await SupabaseService.instance.fetchLastSeen(_conv.otherUid);
+    if (mounted && seen != _peerLastSeen) {
+      setState(() => _peerLastSeen = seen);
+    }
+  }
+
+  bool get _peerActiveNow {
+    final seen = _peerLastSeen ?? _conv.otherLastSeen;
+    if (seen == null) return false;
+    return DateTime.now().toUtc().difference(seen.toUtc()).inMinutes < 2;
+  }
+
+  String _presenceSubtitle() {
+    if (_outgoingPending) return 'Request pending';
+    if (_incomingPending) return 'Wants to chat with you';
+    if (_theyBlockedMe) return 'Unavailable';
+    return TimeUtil.formatLastSeen(_peerLastSeen ?? _conv.otherLastSeen);
+  }
+
+  Future<void> _toggleVanishMode() async {
+    final next = !_conv.vanishMode;
+    final ok = await _chat.setDmVanishMode(_conv.id, next);
+    if (!mounted) return;
+    if (ok) {
+      setState(() => _conv = _conv.copyWith(vanishMode: next));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 2),
+        content: Text(
+          next
+              ? 'Vanish mode on — new messages disappear after being seen.'
+              : 'Vanish mode off.',
+          style: GoogleFonts.dmSans(fontWeight: FontWeight.bold),
+        ),
+      ));
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        behavior: SnackBarBehavior.floating,
+        content: Text('Could not change vanish mode. Please try again.'),
+      ));
+    }
   }
 
   Future<void> _bootstrap() async {
@@ -135,6 +194,7 @@ class _DmChatScreenState extends State<DmChatScreen> {
       _ids.add(msg.id);
     });
     _chat.markDmRead(_conv.id);
+    _refreshPeerPresence(); // Task 58: incoming activity → refresh presence
     _scrollToBottom();
   }
 
@@ -748,15 +808,15 @@ class _DmChatScreenState extends State<DmChatScreen> {
                           fontWeight: FontWeight.w800,
                           color: col.text)),
                   Text(
-                    _outgoingPending
-                        ? 'Request pending'
-                        : _incomingPending
-                            ? 'Wants to chat with you'
-                            : (_theyBlockedMe
-                                ? 'Unavailable'
-                                : 'Active chat'),
+                    _presenceSubtitle(),
                     style: GoogleFonts.dmSans(
-                        fontSize: 11.5, color: col.subtext),
+                        fontSize: 11.5,
+                        fontWeight: (_isActive && !_outgoingPending && !_incomingPending && _peerActiveNow)
+                            ? FontWeight.w700
+                            : FontWeight.normal,
+                        color: (_isActive && !_outgoingPending && !_incomingPending && _peerActiveNow)
+                            ? Colors.green
+                            : col.subtext),
                   ),
                 ],
               ),
@@ -764,6 +824,20 @@ class _DmChatScreenState extends State<DmChatScreen> {
           ],
         ),
         actions: [
+          // Task 58 — vanish mode toggle (Instagram-style disappearing messages)
+          if (_isActive)
+            IconButton(
+              icon: Icon(
+                _conv.vanishMode
+                    ? Icons.auto_delete_rounded
+                    : Icons.auto_delete_outlined,
+                color: _conv.vanishMode
+                    ? Colors.deepOrangeAccent
+                    : col.subtext,
+              ),
+              tooltip: _conv.vanishMode ? 'Vanish mode is on' : 'Vanish mode',
+              onPressed: _toggleVanishMode,
+            ),
           IconButton(
             icon: Icon(
               Icons.call_rounded,
@@ -839,6 +913,29 @@ class _DmChatScreenState extends State<DmChatScreen> {
       ),
       body: Column(
         children: [
+          // Task 58 — vanish-mode banner
+          if (_conv.vanishMode)
+            Container(
+              width: double.infinity,
+              color: Colors.deepOrangeAccent.withValues(alpha: 0.10),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Row(
+                children: [
+                  const Icon(Icons.auto_delete_rounded,
+                      size: 15, color: Colors.deepOrangeAccent),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Vanish mode on — messages disappear after being seen.',
+                      style: GoogleFonts.dmSans(
+                          fontSize: 11.5,
+                          color: Colors.deepOrangeAccent,
+                          fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           Expanded(child: _messageList(col)),
           _buildFooter(col),
         ],
@@ -951,6 +1048,37 @@ class _DmChatScreenState extends State<DmChatScreen> {
         final index = i - ((_loadingOlder || _hasMore) ? 1 : 0);
         final msg = _messages[index];
         final mine = msg.senderUid == _chat.currentUid;
+
+        // Task 58 — system notices ("Vanish mode turned on/off") render as a
+        // centered pill, never as a chat bubble.
+        if (msg.isSystemNotice) {
+          return Align(
+            alignment: Alignment.center,
+            child: Container(
+              margin: const EdgeInsets.symmetric(vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              decoration: BoxDecoration(
+                color: col.card,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: col.border.withValues(alpha: 0.6)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.auto_delete_rounded,
+                      size: 13, color: Colors.deepOrangeAccent),
+                  const SizedBox(width: 6),
+                  Text(msg.content,
+                      style: GoogleFonts.dmSans(
+                          fontSize: 11.5,
+                          color: col.subtext,
+                          fontWeight: FontWeight.w600)),
+                ],
+              ),
+            ),
+          );
+        }
+
         // Task 41 — long-press: Unsend (mine) / Delete for me.
         void onMsgLongPress() => _showMessageOptions(msg);
         // Shabdika 2.0 — voice notes render as a playable bubble.
@@ -985,6 +1113,7 @@ class _DmChatScreenState extends State<DmChatScreen> {
           createdAt: msg.createdAt,
           read: mine && msg.isRead,
           onLongPress: onMsgLongPress,
+          vanish: msg.vanish,
         );
       },
     );

@@ -10,6 +10,8 @@ import '../models/notification_model.dart';
 import '../models/admin_models.dart';
 import '../models/live_room_model.dart';
 import '../data/bgm_catalog.dart';
+import '../models/sound_model.dart';
+import '../utils/time_util.dart';
 import 'auth_service.dart';
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -363,9 +365,13 @@ class SupabaseService {
     throw Exception('Upload failed after $maxAttempts attempts: $lastError');
   }
 
-  Future<void> createPost(PostModel post) async {
+  /// Creates a post. Returns the CREATED post as stored server-side
+  /// (Task 58: the id is generated here when missing — callers that need it
+  /// (reel sound claim, share sheets) must use the returned model, the input
+  /// PostModel keeps its original (possibly empty) id).
+  Future<PostModel> createPost(PostModel post) async {
     final uid = currentUid;
-    if (uid == null) return;
+    if (uid == null) return post;
     final data = post.toSupabase();
     data['author_uid'] = uid;
     data.putIfAbsent('id', () => const Uuid().v4());
@@ -400,6 +406,7 @@ class SupabaseService {
         }
         unawaited(_fanOutNewPostToFollowers(uid, created.id, created.title ?? ''));
       }
+      return created;
     } catch (e) {
       print('SupabaseService.createPost: $e');
       throw Exception('Failed to create post: $e');
@@ -1583,12 +1590,43 @@ class SupabaseService {
       'created_by': currentUid ?? '',
     }).select().single();
     final track = BgmTrack.fromSupabase(Map<String, dynamic>.from(row));
+    // Task 58 — expose the new track in the reel music library as well.
+    unawaited(_syncLibrarySound(track, isActive: true));
     unawaited(refreshBgmTracks());
     return track;
   }
 
+  /// Task 58 — mirrors a bgm_tracks row into the `sounds` table
+  /// (kind = 'library') so the reel music library always matches the catalog.
+  Future<void> _syncLibrarySound(BgmTrack track, {bool isActive = true}) async {
+    try {
+      final existing = await _sb.from('sounds')
+          .select('id')
+          .eq('kind', 'library')
+          .eq('audio_url', track.url)
+          .eq('title', track.title)
+          .limit(1);
+      if ((existing as List).isNotEmpty) {
+        await _sb.from('sounds').update({'is_active': isActive}).eq('id', existing.first['id']);
+      } else if (isActive) {
+        await _sb.from('sounds').insert({
+          'title': track.title,
+          'kind': 'library',
+          'author_uid': currentUid,
+          'author_name': 'Shabdika',
+          'audio_url': track.url,
+          'duration_seconds': track.durationSec,
+        });
+      }
+    } catch (e) {
+      debugPrint('_syncLibrarySound: $e');
+    }
+  }
+
   /// Admin: remove a track — deletes the Storage object (best-effort) and the
   /// catalog row. Both are RLS-permitted for the dashboard's admin session.
+  /// Task 58: the matching library sound is deactivated (not deleted — reels
+  /// that already use it keep their attribution).
   Future<void> deleteBgmTrack(BgmTrack track) async {
     try {
       if (track.storagePath.isNotEmpty) {
@@ -1598,6 +1636,19 @@ class SupabaseService {
       print('deleteBgmTrack: storage remove failed (row is still deleted): $e');
     }
     await _sb.from('bgm_tracks').delete().eq('id', track.id);
+    try {
+      final existing = await _sb.from('sounds')
+          .select('id')
+          .eq('kind', 'library')
+          .eq('audio_url', track.url)
+          .eq('title', track.title)
+          .limit(1);
+      if ((existing as List).isNotEmpty) {
+        await _sb.from('sounds').update({'is_active': false}).eq('id', existing.first['id']);
+      }
+    } catch (e) {
+      debugPrint('deleteBgmTrack sounds sync: $e');
+    }
     await refreshBgmTracks();
   }
 
@@ -5581,6 +5632,218 @@ class SupabaseService {
     } catch (e) {
       debugPrint('SupabaseService.getTopUsers: $e');
       return [];
+    }
+  }
+
+  // =========================================================================
+  // Task 58 — Social features v2
+  // =========================================================================
+
+  // ---- 1. PIN POSTS (max 3, arrangeable) ----------------------------------
+
+  /// Pinned posts of a profile, in the owner-chosen order.
+  /// [onlyPublic] strips private posts when someone else views the profile.
+  Future<List<PostModel>> getUserPinnedPosts(String uid, {bool onlyPublic = false}) async {
+    try {
+      var q = _sb.from('posts').select().eq('author_uid', uid)
+          .not('pinned_at', 'is', null)
+          .eq('is_deleted', false)
+          .order('pin_order', ascending: true)
+          .limit(3);
+      if (onlyPublic) q = q.eq('is_public', true);
+      final data = await q;
+      return data.map((m) => PostModel.fromSupabase(m)).toList();
+    } catch (e) {
+      debugPrint('SupabaseService.getUserPinnedPosts: $e');
+      return [];
+    }
+  }
+
+  /// Pin/unpin toggle. Returns (ok, pinned, error?).
+  Future<(bool ok, bool pinned, String? error)> togglePinPost(String postId) async {
+    try {
+      final res = await _sb.rpc('toggle_pin_post', params: {'p_post_id': postId});
+      final map = Map<String, dynamic>.from(res as Map);
+      return (map['ok'] == true, map['pinned'] == true, map['error'] as String?);
+    } catch (e) {
+      debugPrint('SupabaseService.togglePinPost: $e');
+      return (false, false, 'Could not update pin. Try again.');
+    }
+  }
+
+  /// Arranges the pinned posts (owner-chosen order). Returns error or null.
+  Future<String?> reorderPinnedPosts(List<String> orderedIds) async {
+    try {
+      await _sb.rpc('reorder_pinned_posts', params: {'p_ordered_ids': orderedIds});
+      return null;
+    } catch (e) {
+      debugPrint('SupabaseService.reorderPinnedPosts: $e');
+      return 'Could not save the new order.';
+    }
+  }
+
+  // ---- 6. PIN COMMENTS (max 3, post owner or comment author) --------------
+
+  Future<(bool ok, bool pinned, String? error)> togglePinComment(String commentId) async {
+    try {
+      final res = await _sb.rpc('toggle_pin_comment', params: {'p_comment_id': commentId});
+      final map = Map<String, dynamic>.from(res as Map);
+      return (map['ok'] == true, map['pinned'] == true, map['error'] as String?);
+    } catch (e) {
+      debugPrint('SupabaseService.togglePinComment: $e');
+      return (false, false, 'Could not update the comment pin.');
+    }
+  }
+
+  // ---- 11. COMMENT MANAGEMENT (post owner deletes others' comments) -------
+
+  /// Deletes a comment the current user did not write, but owns the post of.
+  /// Also removes its replies (server-side) and fixes comments_count.
+  Future<(bool ok, String? error)> deleteCommentAsOwner(String commentId) async {
+    try {
+      final res = await _sb.rpc('delete_comment_as_owner',
+          params: {'p_comment_id': commentId});
+      final map = Map<String, dynamic>.from(res as Map);
+      return (map['ok'] == true, map['error'] as String?);
+    } catch (e) {
+      debugPrint('SupabaseService.deleteCommentAsOwner: $e');
+      return (false, 'Could not delete the comment.');
+    }
+  }
+
+  // ---- 4/5. LAST SEEN + ACTIVE NOW ----------------------------------------
+
+  Timer? _lastSeenTimer;
+
+  /// One-shot heartbeat. Cheap indexed UPDATE on the caller's own row.
+  Future<void> touchLastSeen() async {
+    if (currentUid == null) return;
+    try {
+      await _sb.rpc('touch_last_seen');
+    } catch (_) {}
+  }
+
+  /// Starts the 60 s presence heartbeat (idempotent).
+  /// Call once at app start; also fire an immediate touch on app resume.
+  void startLastSeenHeartbeat() {
+    if (_lastSeenTimer != null) return;
+    touchLastSeen();
+    _lastSeenTimer = Timer.periodic(const Duration(seconds: 60), (_) => touchLastSeen());
+  }
+
+  void stopLastSeenHeartbeat() {
+    _lastSeenTimer?.cancel();
+    _lastSeenTimer = null;
+  }
+
+  /// Accurate last-seen for one user (DM headers refresh on this).
+  Future<DateTime?> fetchLastSeen(String uid) async {
+    try {
+      final data = await _sb.from('users').select('last_seen_at').eq('uid', uid).maybeSingle();
+      if (data == null || data['last_seen_at'] == null) return null;
+      return TimeUtil.parseSupabaseTs(data['last_seen_at']);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // ---- 7. FONT STYLE -------------------------------------------------------
+
+  Future<void> updateAppFontStyle(String fontName) async {
+    final uid = currentUid;
+    if (uid == null) return;
+    try {
+      await _sb.from('users').update({'app_font_style': fontName}).eq('uid', uid);
+    } catch (e) {
+      debugPrint('SupabaseService.updateAppFontStyle: $e');
+    }
+  }
+
+  Future<String?> fetchAppFontStyle(String uid) async {
+    try {
+      final data = await _sb.from('users').select('app_font_style').eq('uid', uid).maybeSingle();
+      final v = data?['app_font_style']?.toString();
+      return (v == null || v.isEmpty) ? null : v;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // ---- 12. MUSIC LIBRARY (sounds) ------------------------------------------
+
+  /// TikTok-style sound library feed. [kind] filters 'library' / 'original';
+  /// null returns both. [search] filters by title substring (client-side).
+  Stream<List<SoundModel>> getSoundsStream({String? kind, String? search, int limit = 200}) {
+    return _pollStream<List<SoundModel>>(
+      cacheKey: 'sounds|$kind|$search',
+      defaultValue: const <SoundModel>[],
+      interval: const Duration(seconds: 90),
+      fetch: () async {
+        var q = _sb.from('sounds').select()
+            .eq('is_active', true)
+            .order('uses_count', ascending: false)
+            .order('created_at', ascending: false)
+            .limit(limit);
+        if (kind != null) q = q.eq('kind', kind);
+        final data = await q;
+        var sounds = data.map((m) => SoundModel.fromSupabase(m)).toList();
+        if (search != null && search.trim().isNotEmpty) {
+          final s = search.trim().toLowerCase();
+          sounds = sounds
+              .where((x) =>
+                  x.title.toLowerCase().contains(s) ||
+                  (x.authorName ?? '').toLowerCase().contains(s))
+              .toList();
+        }
+        return sounds;
+      },
+    );
+  }
+
+  Future<SoundModel?> getSoundById(String soundId) async {
+    try {
+      final data = await _sb.from('sounds').select().eq('id', soundId).maybeSingle();
+      if (data == null) return null;
+      return SoundModel.fromSupabase(data);
+    } catch (e) {
+      debugPrint('SupabaseService.getSoundById: $e');
+      return null;
+    }
+  }
+
+  /// Public reels that use a given sound (the sound page feed).
+  Stream<List<PostModel>> getReelsBySoundStream(String soundId, {int limit = 60}) {
+    return _pollStream<List<PostModel>>(
+      cacheKey: 'sound-reels|$soundId',
+      defaultValue: const <PostModel>[],
+      fetch: () async {
+        final data = await _sb.from('posts').select()
+            .eq('sound_id', soundId)
+            .eq('status', 'published')
+            .eq('is_deleted', false)
+            .eq('is_public', true)
+            .order('created_at', ascending: false)
+            .limit(limit);
+        return data.map((m) => PostModel.fromSupabase(m)).toList();
+      },
+    );
+  }
+
+  /// Registers a published reel's sound:
+  ///  - [soundId] != null → attaches that library sound + bumps uses_count
+  ///  - [soundId] == null → creates the reel's "original audio" sound
+  Future<String?> claimReelSound(String postId, {String? soundId}) async {
+    try {
+      final res = await _sb.rpc('claim_reel_sound', params: {
+        'p_post_id': postId,
+        'p_sound_id': soundId,
+      });
+      final map = Map<String, dynamic>.from(res as Map);
+      if (map['ok'] == true) return map['sound_id']?.toString();
+      return null;
+    } catch (e) {
+      debugPrint('SupabaseService.claimReelSound: $e');
+      return null;
     }
   }
 }

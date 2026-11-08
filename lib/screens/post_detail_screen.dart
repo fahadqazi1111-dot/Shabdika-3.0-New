@@ -398,7 +398,9 @@ class _PostDetailBodyState extends State<_PostDetailBody> {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (context) => CommentsBottomSheet(postId: targetId),
+      // Task 58: for reposts the comments live on the original post —
+      // _displayAuthorUid resolves to the original author in both cases.
+      builder: (context) => CommentsBottomSheet(postId: targetId, postAuthorUid: _displayAuthorUid),
     );
   }
 
@@ -994,6 +996,13 @@ Widget _buildActionButtons() {
           RelativeTimeText(
             dateTime: _post.createdAt,
             style: GoogleFonts.dmSans(fontSize: 11, color: AppColors.of(context).muted, letterSpacing: 0.5),
+          ),
+          // Task 58 — exact upload date & time
+          const SizedBox(height: 2),
+          Text(
+            'Posted on ${TimeUtil.formatExact(_post.createdAt)}',
+            style: GoogleFonts.dmSans(
+                fontSize: 10.5, color: AppColors.of(context).muted.withValues(alpha: 0.75)),
           ),
         ],
       ),

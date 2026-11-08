@@ -114,6 +114,42 @@ class PostOptionsSheet {
                     },
                   ),
 
+                // ── Pin to profile (Task 58, max 3) ─────────────────
+                if (isDraft != true)
+                  ListTile(
+                    leading: Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(color: AppConstants.goldColor.withValues(alpha: 0.12), shape: BoxShape.circle),
+                      child: const Icon(Icons.push_pin_outlined, color: AppConstants.goldColor),
+                    ),
+                    title: Text(
+                      "Pin to Profile",
+                      style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 15, color: col.text),
+                    ),
+                    subtitle: Text(
+                      "Show this post at the top of your profile (max 3)",
+                      style: GoogleFonts.dmSans(fontSize: 12, color: AppColors.of(context).muted),
+                    ),
+                    onTap: () async {
+                      Navigator.pop(sheetCtx);
+                      final (ok, pinned, error) = await svc.togglePinPost(post.id);
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                        behavior: SnackBarBehavior.floating,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        content: Text(
+                          ok
+                              ? (pinned
+                                  ? "Pinned to your profile. Manage it from the Pinned section."
+                                  : "Unpinned from your profile.")
+                              : (error ?? "Could not update the pin."),
+                          style: GoogleFonts.dmSans(),
+                        ),
+                        backgroundColor: ok ? AppConstants.inkColor : Colors.red,
+                      ));
+                    },
+                  ),
+
                 // ── Delete ──────────────────────────────────────────
                 ListTile(
                   leading: Container(

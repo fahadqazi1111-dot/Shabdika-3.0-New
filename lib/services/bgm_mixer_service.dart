@@ -191,6 +191,105 @@ class BgmMixerService {
     }
   }
 
+  /// Task 58 — TikTok-style reel audio mix: merges the reel's recorded
+  /// (original) video sound with a selected music track.
+  ///
+  /// - Video stream is stream-copied (no re-encode — fast, quality-lossless).
+  /// - [selection.voiceVolume] scales the ORIGINAL video sound (0.0–2.0).
+  /// - [selection.musicVolume] scales the MUSIC (0.0–2.0).
+  /// - Music fades out 2.5 s before the video ends and is looped when shorter.
+  /// - Limiter keeps the final bus clip-free.
+  ///
+  /// Returns the mixed .mp4 path, or null on failure (caller falls back to
+  /// uploading the untouched video — the reel never blocks on mixing).
+  Future<String?> mixReelAudio({
+    required String videoPath,
+    required BgmSelection selection,
+    required int videoDurationSec,
+    void Function(String status)? onStatus,
+  }) async {
+    if (_isProcessing) {
+      print('BgmMixer: already processing, skipping reel mix.');
+      return null;
+    }
+    _isProcessing = true;
+    try {
+      onStatus?.call('Preparing music…');
+      final musicPath = await resolveMusicFile(selection, onStatus: onStatus);
+      if (musicPath == null) {
+        print('BgmMixer: could not resolve reel music file.');
+        return null;
+      }
+
+      final dir = await getTemporaryDirectory();
+      final outputPath =
+          '${dir.path}/reel_mix_${DateTime.now().millisecondsSinceEpoch}.mp4';
+
+      final videoVol =
+          selection.voiceVolume.clamp(0.0, 2.0).toStringAsFixed(2);
+      final musicVol =
+          selection.musicVolume.clamp(0.0, 2.0).toStringAsFixed(2);
+
+      // Loop the music when it is shorter than the reel.
+      int? musicDur;
+      if (selection.isCustom) {
+        musicDur = await probeDurationSec(musicPath);
+      } else {
+        musicDur = selection.durationSec > 0 ? selection.durationSec : null;
+      }
+      final needsLoop = videoDurationSec > 0 &&
+          (musicDur == null || musicDur < videoDurationSec);
+      final loopArg = needsLoop ? '-stream_loop -1 ' : '';
+
+      // Fade the music out just before the video ends.
+      String musicChain;
+      if (videoDurationSec >= 6) {
+        final fadeStart =
+            (videoDurationSec - 2.5).clamp(0.0, 1e9).toStringAsFixed(1);
+        musicChain =
+            '[1:a]volume=$musicVol,afade=t=in:st=0:d=0.8,afade=t=out:st=$fadeStart:d=2.5[a1]';
+      } else {
+        musicChain = '[1:a]volume=$musicVol[a1]';
+      }
+
+      final filter =
+          '[0:a]volume=$videoVol[a0];$musicChain;[a0][a1]amix=inputs=2:duration=first:dropout_transition=3:normalize=0,alimiter=limit=0.95[aout]';
+
+      final command = '-y -i "$videoPath" ${loopArg}-i "$musicPath" '
+          '-filter_complex "$filter" '
+          '-map 0:v -map "[aout]" '
+          '-c:v copy -c:a aac -b:a 128k -ar 44100 '
+          '-shortest "$outputPath"';
+
+      onStatus?.call('Mixing music with your reel…');
+      print('BgmMixer: executing reel mix (loop=$needsLoop)');
+      final session = await FFmpegKit.execute(command);
+      final returnCode = await session.getReturnCode();
+
+      if (ReturnCode.isSuccess(returnCode)) {
+        final out = File(outputPath);
+        if (out.existsSync() && out.lengthSync() > 1000) {
+          print('BgmMixer: reel mix success: $outputPath');
+          return outputPath;
+        }
+        print('BgmMixer: reel mix output missing/too small.');
+        return null;
+      }
+
+      print('BgmMixer: reel mix failed. Code: $returnCode');
+      final logs = await session.getLogs();
+      for (final log in logs.take(12)) {
+        print('BgmMixer reel log: ${log.getMessage()}');
+      }
+      return null;
+    } catch (e) {
+      print('BgmMixer reel mix error: $e');
+      return null;
+    } finally {
+      _isProcessing = false;
+    }
+  }
+
   /// Best-effort cleanup of old mixed/cached files (call on screen dispose
   /// or app start — keeps temp storage small).
   Future<void> cleanupOldFiles({int maxAgeHours = 24}) async {

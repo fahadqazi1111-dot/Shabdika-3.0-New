@@ -53,4 +53,37 @@ class TimeUtil {
     if (diff.inDays < 7) return "${diff.inDays}d";
     return DateFormat('d MMM').format(dateTime);
   }
+
+  /// Exact upload date & time, e.g. "5 Nov 2026, 1:12 AM".
+  static String formatExact(DateTime dateTime) {
+    final local = dateTime.toLocal();
+    return DateFormat('d MMM yyyy, h:mm a').format(local);
+  }
+
+  /// Compact exact stamp for overlays, e.g. "5 Nov, 1:12 AM".
+  static String formatExactShort(DateTime dateTime) {
+    final local = dateTime.toLocal();
+    return DateFormat('d MMM, h:mm a').format(local);
+  }
+
+  /// Instagram-style last-seen line for DM headers.
+  /// [lastSeen] must already be a UTC-agnostic DateTime (parsed via parseSupabaseTs).
+  static String formatLastSeen(DateTime? lastSeen, {DateTime? nowUtc}) {
+    if (lastSeen == null) return 'Offline';
+    final DateTime last = lastSeen.toUtc();
+    final DateTime now = (nowUtc ?? DateTime.now()).toUtc();
+    final diff = now.difference(last);
+    if (diff.inMinutes < 2) return 'Active now';
+    final local = last.toLocal();
+    final today = DateTime.now();
+    final yesterday = today.subtract(const Duration(days: 1));
+    final clock = DateFormat('h:mm a').format(local);
+    if (local.year == today.year && local.month == today.month && local.day == today.day) {
+      return 'Active today at $clock';
+    }
+    if (local.year == yesterday.year && local.month == yesterday.month && local.day == yesterday.day) {
+      return 'Active yesterday at $clock';
+    }
+    return 'Last seen ${DateFormat('d MMM yyyy').format(local)}';
+  }
 }

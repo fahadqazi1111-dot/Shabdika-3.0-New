@@ -16,6 +16,8 @@ import '../../widgets/age_content_gate.dart'; // Task 54: age gate
 import '../../widgets/reel_download_banner.dart'; // Task 49: global download pill
 import '../../widgets/user_avatar.dart';
 import '../home_screen.dart'; // ProfileScreen
+import '../../utils/time_util.dart'; // Task 58: exact date/time
+import '../create/sound_page_screen.dart'; // Task 58: sound page
 
 /// ─────────────────────────────────────────────────────────────────────────
 /// SHABDIKA 2.0 — Reels viewer (Instagram-style).
@@ -141,7 +143,7 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      builder: (_) => CommentsBottomSheet(postId: post.id),
+      builder: (_) => CommentsBottomSheet(postId: post.id, postAuthorUid: post.authorUid),
     );
   }
 
@@ -311,6 +313,8 @@ class _ReelPageState extends State<_ReelPage> {
   // Task 54 — age gate: age-restricted reels stay blurred until the viewer
   // passes the one-time 18+ verification (video never loads while locked).
   bool _locked = false;
+  // Task 58 — expandable reel description
+  bool _captionExpanded = false;
 
   @override
   void initState() {
@@ -537,12 +541,70 @@ class _ReelPageState extends State<_ReelPage> {
                       ),
                       if ((post.caption ?? post.title ?? '').trim().isNotEmpty) ...[
                         const SizedBox(height: 8),
-                        Text(
-                          (post.caption ?? post.title!).trim(),
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                          style: GoogleFonts.dmSans(
-                              fontSize: 13, height: 1.35, color: Colors.white),
+                        // Task 58 — expandable reel description
+                        GestureDetector(
+                          onTap: () =>
+                              setState(() => _captionExpanded = !_captionExpanded),
+                          child: Text(
+                            (post.caption ?? post.title!).trim(),
+                            maxLines: _captionExpanded ? 24 : 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.dmSans(
+                                fontSize: 13, height: 1.35, color: Colors.white),
+                          ),
+                        ),
+                        if (!_captionExpanded &&
+                            (post.caption ?? post.title ?? '').trim().length > 120)
+                          GestureDetector(
+                            onTap: () => setState(() => _captionExpanded = true),
+                            child: Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Text('more',
+                                  style: GoogleFonts.dmSans(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.white70)),
+                            ),
+                          ),
+                      ],
+                      // Task 58 — exact upload date & time
+                      const SizedBox(height: 6),
+                      Text(
+                        'Posted ${TimeUtil.formatExactShort(post.createdAt)}',
+                        style: GoogleFonts.dmSans(
+                            fontSize: 10.5,
+                            color: Colors.white.withValues(alpha: 0.75)),
+                      ),
+                      // Task 58 — sound ticker → sound page (TikTok-style)
+                      if (post.soundId != null) ...[
+                        const SizedBox(height: 8),
+                        GestureDetector(
+                          onTap: () {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                  builder: (_) =>
+                                      SoundPageScreen(soundId: post.soundId!)),
+                            );
+                          },
+                          child: Row(
+                            children: [
+                              const Icon(Icons.music_note_rounded,
+                                  size: 13, color: Colors.white),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  'Original sound • open sound page',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: GoogleFonts.dmSans(
+                                      fontSize: 11.5, color: Colors.white),
+                                ),
+                              ),
+                              const Icon(Icons.chevron_right_rounded,
+                                  size: 14, color: Colors.white70),
+                            ],
+                          ),
                         ),
                       ],
                     ],
@@ -612,16 +674,26 @@ class _ReelPageState extends State<_ReelPage> {
                 onTap: widget.onOpenOptions,
               ),
               const SizedBox(height: 18),
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(10),
-                  border:
-                      Border.all(color: Colors.white54, width: 1.4),
+              // Task 58 — tappable music box → sound page
+              GestureDetector(
+                onTap: post.soundId == null
+                    ? null
+                    : () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                              builder: (_) =>
+                                  SoundPageScreen(soundId: post.soundId!)),
+                        ),
+                child: Container(
+                  width: 42,
+                  height: 42,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.white54, width: 1.4),
+                  ),
+                  child: const Icon(Icons.music_note_rounded,
+                      size: 20, color: Colors.white),
                 ),
-                child: const Icon(Icons.music_note_rounded,
-                    size: 20, color: Colors.white),
               ),
             ],
           ),

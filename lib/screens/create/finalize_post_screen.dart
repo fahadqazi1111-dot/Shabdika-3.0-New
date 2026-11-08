@@ -168,19 +168,28 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
                         ),
                 ),
                 const SizedBox(height: 24),
-                Text("Caption", style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 16, color: col.text)),
+                Text(
+                  widget.post.type == 'reel' ? "Description" : "Caption",
+                  style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 16, color: col.text)),
                 const SizedBox(height: 4),
-                Text("Use # for hashtags, @ to mention", style: GoogleFonts.dmSans(fontSize: 11, color: col.muted)),
+                Text(
+                  widget.post.type == 'reel'
+                      ? "Describe your reel — use # for hashtags, @ to mention"
+                      : "Use # for hashtags, @ to mention",
+                  style: GoogleFonts.dmSans(fontSize: 11, color: col.muted)),
                 const SizedBox(height: 8),
                 TextField(
                   controller: _captionController,
                   focusNode: _captionFocusNode,
                   maxLines: null,
+                  minLines: widget.post.type == 'reel' ? 3 : 1,
                   keyboardType: TextInputType.multiline,
                   onChanged: (_) => _checkAutocompleteTrigger(),
                   style: GoogleFonts.dmSans(color: col.text),
                   decoration: InputDecoration(
-                    hintText: "Add a title, hashtags (#), and mentions (@)...",
+                    hintText: widget.post.type == 'reel'
+                        ? "Write your reel description… #hashtags #mentions"
+                        : "Add a title, hashtags (#), and mentions (@)...",
                     hintStyle: GoogleFonts.dmSans(color: col.muted, fontSize: 14),
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: col.border)),
                     enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: col.border)),
@@ -498,8 +507,8 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
     final tags = _extractHashtags(caption);
     final mentions = _extractMentions(caption);
 
-    if (tags.length > 5 || mentions.length > 5) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Maximum 5 hashtags and 5 mentions allowed.")));
+    if (tags.length > 10 || mentions.length > 10) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Maximum 10 hashtags and 10 mentions allowed.")));
       return;
     }
 

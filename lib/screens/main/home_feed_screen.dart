@@ -31,6 +31,7 @@ import '../../widgets/badge_icon.dart';
 import '../../widgets/natural_ratio_image.dart'; // Task 46: no-crop media
 import '../../widgets/post_share_sheet.dart'; // Task 46: Instagram-style share
 import '../../widgets/clickable_caption.dart';
+import '../../utils/time_util.dart'; // Task 58: exact date/time
 import '../../widgets/relative_time_text.dart';
 import '../../widgets/post_options_sheet.dart';
 import '../../widgets/story_tray.dart'; // Shabdika 2.0 Phase 3: stories rail
@@ -1366,6 +1367,12 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
                             ),
                           ],
                         ),
+                        // Task 58 — exact upload date & time
+                        Text(
+                          TimeUtil.formatExact(post.createdAt),
+                          style: GoogleFonts.dmSans(
+                              fontSize: 10, color: AppColors.of(context).muted.withValues(alpha: 0.75)),
+                        ),
                     ],
                   ),
                 ),
@@ -1617,7 +1624,13 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
                           context: context,
                           isScrollControlled: true,
                           backgroundColor: Colors.transparent,
-                          builder: (context) => CommentsBottomSheet(postId: post.originalPostId ?? post.id),
+                          builder: (context) => CommentsBottomSheet(
+                            postId: post.originalPostId ?? post.id,
+                            // Task 58: reposts — the original author is unknown
+                            // client-side here, so owner moderation only applies
+                            // to non-repost cards.
+                            postAuthorUid: post.originalPostId == null ? post.authorUid : null,
+                          ),
                         );
                       },
                       child: Text(
@@ -1666,7 +1679,10 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
                     context: context,
                     isScrollControlled: true,
                     backgroundColor: Colors.transparent,
-                    builder: (context) => CommentsBottomSheet(postId: targetId),
+                    builder: (context) => CommentsBottomSheet(
+                      postId: targetId,
+                      postAuthorUid: post.originalPostId == null ? post.authorUid : null,
+                    ),
                   );
                 },
               ),

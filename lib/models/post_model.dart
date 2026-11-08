@@ -45,6 +45,7 @@ class PostModel {
   final String? challengeId;
   final bool ageRestricted; // Task 54: author marked this post 18+
   final String? reviewStatus; // Task 54: null | 'pending' | 'approved' | 'rejected'
+  final String? soundId; // Task 58: TikTok-style sounds — `sounds` row this reel uses
 
   PostModel({
     required this.id,
@@ -91,6 +92,7 @@ class PostModel {
     this.challengeId,
     this.ageRestricted = false,
     this.reviewStatus,
+    this.soundId,
   });
 
   PostModel copyWith({
@@ -138,6 +140,7 @@ class PostModel {
     String? challengeId,
     bool? ageRestricted,
     String? reviewStatus,
+    String? soundId,
   }) {
     return PostModel(
       id: id ?? this.id,
@@ -184,6 +187,7 @@ class PostModel {
       challengeId: challengeId ?? this.challengeId,
       ageRestricted: ageRestricted ?? this.ageRestricted,
       reviewStatus: reviewStatus ?? this.reviewStatus,
+      soundId: soundId ?? this.soundId,
     );
   }
 
@@ -235,6 +239,7 @@ class PostModel {
       challengeId: data['challenge_id']?.toString(),
       ageRestricted: data['age_restricted'] ?? false,
       reviewStatus: data['review_status'],
+      soundId: data['sound_id']?.toString(),
     );
   }
 
@@ -274,6 +279,7 @@ class PostModel {
       'caption': caption,
       'challenge_id': challengeId,
       'age_restricted': ageRestricted,
+      'sound_id': soundId,
       if (ageRestricted) ...{
         'review_status': reviewStatus,
         'review_requested_at': DateTime.now().toUtc().toIso8601String(),
@@ -327,6 +333,7 @@ class PostModel {
       'challenge_id': challengeId,
       'age_restricted': ageRestricted,
       'review_status': reviewStatus,
+      'sound_id': soundId,
     };
   }
 

@@ -11,8 +11,11 @@ import 'package:video_thumbnail/video_thumbnail.dart';
 
 import '../../models/post_model.dart';
 import '../../services/auth_service.dart';
+import '../../services/bgm_mixer_service.dart';
 import '../../services/supabase_service.dart';
 import '../../utils/constants.dart';
+import '../../data/bgm_catalog.dart';
+import 'reel_sound_picker_sheet.dart';
 
 /// ─────────────────────────────────────────────────────────────────────────
 /// SHABDIKA 2.0 — Reel upload studio.
@@ -23,7 +26,11 @@ import '../../utils/constants.dart';
 
 class ReelUploadScreen extends StatefulWidget {
   final String videoPath;
-  const ReelUploadScreen({super.key, required this.videoPath});
+
+  /// Task 58 — preselected music (e.g. from a sound page's "Use This Sound").
+  final BgmSelection? initialSound;
+
+  const ReelUploadScreen({super.key, required this.videoPath, this.initialSound});
 
   @override
   State<ReelUploadScreen> createState() => _ReelUploadScreenState();
@@ -40,9 +47,20 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
   String? _customThumbPath;
   String? _autoThumbPreview; // first-frame preview shown in the thumb bar
 
+  // Task 58 — TikTok-style music: selected sound + volume mixing
+  BgmSelection? _bgm;
+  bool _showMixSliders = false;
+  double _musicVol = 0.35; // 0.0 – 1.0 (music volume)
+  double _videoVol = 1.0;  // 0.0 – 1.0 (original reel sound)
+
   @override
   void initState() {
     super.initState();
+    _bgm = widget.initialSound;
+    if (_bgm != null) {
+      _musicVol = _bgm!.musicVolume.clamp(0.0, 1.0);
+      _videoVol = _bgm!.voiceVolume.clamp(0.0, 1.0);
+    }
     _initPreview();
     _extractFrame(0).then((p) {
       if (p != null && mounted) setState(() => _autoThumbPreview = p);
@@ -293,6 +311,32 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
         durationSec = (srcMs / 1000).round();
       }
 
+      // 1.5) Task 58 — TikTok-style music mix. Music volume 0 → keep the
+      //      original audio untouched. Mixing failure NEVER blocks publishing:
+      //      the reel simply goes out with its original sound.
+      if (_bgm != null && _musicVol > 0) {
+        if (mounted) {
+          setState(() {
+            _phase = 'Mixing music…';
+            _progress = 0;
+          });
+        }
+        final selection = _bgm!.copyWith(
+          musicVolume: _musicVol,
+          voiceVolume: _videoVol,
+        );
+        final mixedPath = await BgmMixerService().mixReelAudio(
+          videoPath: compressed.path,
+          selection: selection,
+          videoDurationSec: durationSec,
+        );
+        if (mixedPath != null && File(mixedPath).existsSync()) {
+          compressed = File(mixedPath);
+        } else {
+          debugPrint('ReelUpload: music mix failed — publishing original audio.');
+        }
+      }
+
       // 2) Thumbnail — custom pick (video frame or gallery image) wins;
       //    otherwise auto-extract the first frame so grids/feeds stay light.
       if (mounted) setState(() => _phase = 'Creating thumbnail…');
@@ -348,6 +392,7 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
         createdAt: DateTime.now(),
         authorIsVerified: profile?.isVerified ?? false,
         authorIsAdmin: profile?.role == 'admin',
+        soundId: _bgm?.soundId,
       );
 
       if (!mounted) return;
@@ -370,6 +415,124 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
         );
       }
     }
+  }
+
+  Future<void> _openMusicPicker() async {
+    final sel = await showModalBottomSheet<BgmSelection>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => ReelSoundPickerSheet(initial: _bgm),
+    );
+    if (sel != null && mounted) {
+      setState(() {
+        _bgm = sel;
+        _musicVol = sel.musicVolume.clamp(0.0, 1.0);
+        _videoVol = sel.voiceVolume.clamp(0.0, 1.0);
+        _showMixSliders = true;
+      });
+    }
+  }
+
+  /// Task 58 — sound selection + volume mixing controls.
+  Widget _buildSoundBar() {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+      ),
+      child: _bgm == null
+          ? TextButton.icon(
+              onPressed: _openMusicPicker,
+              icon: const Icon(Icons.music_note_rounded,
+                  size: 18, color: AppConstants.goldColor),
+              label: Text('Add Music',
+                  style: GoogleFonts.dmSans(
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
+                      color: AppConstants.goldColor)),
+            )
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.music_note_rounded,
+                        size: 16, color: AppConstants.goldColor),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        _bgm!.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.dmSans(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white),
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () =>
+                          setState(() => _showMixSliders = !_showMixSliders),
+                      icon: Icon(
+                          _showMixSliders
+                              ? Icons.expand_less_rounded
+                              : Icons.tune_rounded,
+                          size: 20,
+                          color: Colors.white70),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => setState(() {
+                        _bgm = null;
+                        _showMixSliders = false;
+                      }),
+                      icon: const Icon(Icons.close_rounded,
+                          size: 18, color: Colors.white54),
+                    ),
+                  ],
+                ),
+                if (_showMixSliders) ...[
+                  _mixSlider('Music', _musicVol, Colors.deepPurpleAccent,
+                      (v) => setState(() => _musicVol = v)),
+                  _mixSlider('Original sound', _videoVol, Colors.deepOrangeAccent,
+                      (v) => setState(() => _videoVol = v)),
+                ],
+              ],
+            ),
+    );
+  }
+
+  Widget _mixSlider(String label, double value, Color color,
+      ValueChanged<double> onChanged) {
+    return Row(
+      children: [
+        SizedBox(
+          width: 92,
+          child: Text(label,
+              style: GoogleFonts.dmSans(
+                  fontSize: 10.5, color: Colors.white70)),
+        ),
+        Expanded(
+          child: SliderTheme(
+            data: SliderTheme.of(context).copyWith(trackHeight: 2),
+            child: Slider(
+              value: value,
+              min: 0,
+              max: 1,
+              activeColor: color,
+              inactiveColor: Colors.white24,
+              onChanged: onChanged,
+            ),
+          ),
+        ),
+        Text('${(value * 100).round()}%',
+            style: GoogleFonts.dmSans(fontSize: 10.5, color: Colors.white70)),
+      ],
+    );
   }
 
   @override
@@ -458,11 +621,11 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
               ),
             ),
 
-          // Duration hint
+          // Duration hint (moved to top — music bar lives at the bottom now)
           if (!_busy)
             Positioned(
               left: 16,
-              bottom: 92,
+              top: 8,
               child: Container(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -474,6 +637,16 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
                     style: GoogleFonts.dmSans(
                         fontSize: 11, color: Colors.white70)),
               ),
+            ),
+
+          // Task 58 — TikTok-style music bar (Add Music / selected sound +
+          // music + original-sound volume mixing)
+          if (!_busy)
+            Positioned(
+              left: 16,
+              right: 16,
+              bottom: 92,
+              child: _buildSoundBar(),
             ),
 
           // Task 54 — thumbnail picker bar (frame from video / gallery)

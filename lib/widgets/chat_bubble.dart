@@ -21,6 +21,7 @@ class ChatBubble extends StatelessWidget {
   final bool showSender;
   final bool read; // DM read receipt (own messages)
   final VoidCallback? onLongPress;
+  final bool vanish; // Task 58: vanishing message — hourglass chip next to time
 
   const ChatBubble({
     super.key,
@@ -33,6 +34,7 @@ class ChatBubble extends StatelessWidget {
     this.showSender = false,
     this.read = false,
     this.onLongPress,
+    this.vanish = false,
   });
 
   String _stamp(DateTime t) {
@@ -119,6 +121,17 @@ class ChatBubble extends StatelessWidget {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  // Task 58: vanish marker — this message disappears after being seen
+                  if (vanish && !deleted) ...[
+                    Icon(
+                      Icons.hourglass_bottom_rounded,
+                      size: 11,
+                      color: mine
+                          ? Colors.white.withValues(alpha: 0.75)
+                          : Colors.deepOrangeAccent,
+                    ),
+                    const SizedBox(width: 3),
+                  ],
                   Text(_stamp(createdAt),
                       style: GoogleFonts.dmSans(
                           fontSize: 10,

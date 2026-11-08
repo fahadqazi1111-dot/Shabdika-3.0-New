@@ -14,6 +14,7 @@ import '../main/home_feed_screen.dart';
 import 'finalize_post_screen.dart';
 import 'reel_upload_screen.dart';
 import '../../widgets/age_content_gate.dart'; // Task 54: pending-review popup
+import '../../data/bgm_catalog.dart'; // Task 58: sound preselection
 
 /// ─────────────────────────────────────────────────────────────────────────
 /// SHABDIKA 2.0 — "Upload Photo" + "Add Reel" create-sheet entry points.
@@ -64,20 +65,31 @@ Future<void> startPhotoPost(BuildContext navContext) async {
   await _finalizeAndPublish(navContext, base);
 }
 
-/// Gallery video (≤60 s) → ReelUploadScreen (compress + thumbnail + upload)
-/// → finalize → publish.
-Future<void> startReelPost(BuildContext navContext) async {
+/// Gallery video (≤60 s) → ReelUploadScreen (compress + music + thumbnail +
+/// upload) → finalize → publish.
+/// [initialSound] preselects a music track (Task 58 — "Use This Sound").
+Future<void> startReelPost(BuildContext navContext, {BgmSelection? initialSound}) async {
+  final videoPath = await pickReelVideoFromGallery(navContext);
+  if (videoPath == null || !navContext.mounted) return;
+
+  final result = await Navigator.of(navContext).push<PostModel>(
+    MaterialPageRoute(
+      builder: (_) => ReelUploadScreen(videoPath: videoPath, initialSound: initialSound),
+    ),
+  );
+  if (result == null || !navContext.mounted) return;
+  await _finalizeAndPublish(navContext, result);
+}
+
+/// Task 58 — just the gallery video pick (≤60 s), shared by the "Add Reel"
+/// button and the sound page's "Use This Sound" flow.
+Future<String?> pickReelVideoFromGallery(BuildContext navContext) async {
   final XFile? picked = await ImagePicker().pickVideo(
     source: ImageSource.gallery,
     maxDuration: const Duration(seconds: 60),
   );
-  if (picked == null || !navContext.mounted) return;
-
-  final result = await Navigator.of(navContext).push<PostModel>(
-    MaterialPageRoute(builder: (_) => ReelUploadScreen(videoPath: picked.path)),
-  );
-  if (result == null || !navContext.mounted) return;
-  await _finalizeAndPublish(navContext, result);
+  if (picked == null) return null;
+  return picked.path;
 }
 
 // ── shared helpers ─────────────────────────────────────────────────────────
@@ -149,7 +161,19 @@ Future<void> _finalizeAndPublish(BuildContext navContext, PostModel base) async 
 
   HomeFeedScreen.pendingUpload.value = result; // shows "uploading" state in feed
   try {
-    await SupabaseService.instance.createPost(result);
+    // Task 58 — createPost returns the CREATED model (the server-generated id
+    // lives there, the input model keeps id '').
+    final created = await SupabaseService.instance.createPost(result);
+    // Task 58 — register the reel's sound so it appears in the music library:
+    //   library sound → posts.sound_id + uses_count+1;
+    //   no sound      → a fresh "original audio" sound attributed to the creator.
+    if (created.type == 'reel' && created.status == 'published') {
+      final claimed = await SupabaseService.instance
+          .claimReelSound(created.id, soundId: created.soundId);
+      if (claimed != null) {
+        debugPrint('reel sound claimed: $claimed');
+      }
+    }
     // Task 54 — age-restricted posts enter the review queue: swap the plain
     // published toast for the cute "your post is in review" popup.
     if (result.ageRestricted) {

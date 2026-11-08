@@ -420,6 +420,39 @@ class ChatService {
   Future<void> markDmRead(String conversationId) =>
       _rpc('mark_dm_read', {'p_conversation_id': conversationId});
 
+  // ── Task 58 — vanish mode + presence ─────────────────────────────────────
+
+  /// Toggles vanish mode for the conversation (both sides see it).
+  Future<bool> setDmVanishMode(String conversationId, bool enabled) async {
+    try {
+      final res = await _rpc('set_dm_vanish_mode', {
+        'p_conversation_id': conversationId,
+        'p_enabled': enabled,
+      });
+      return res == true;
+    } catch (e) {
+      debugPrint('ChatService.setDmVanishMode: $e');
+      return false;
+    }
+  }
+
+  /// Called when leaving a chat: deletes vanish messages that were seen.
+  Future<void> cleanupVanishMessages(String conversationId) async {
+    try {
+      await _rpc('cleanup_vanish_messages', {'p_conversation_id': conversationId});
+    } catch (e) {
+      debugPrint('ChatService.cleanupVanishMessages: $e');
+    }
+  }
+
+  /// Immediate presence ping (in addition to the app-level heartbeat) so the
+  /// peer's "Active now" turns on the moment a conversation is opened.
+  Future<void> touchLastSeen() async {
+    try {
+      await _sb.rpc('touch_last_seen');
+    } catch (_) {}
+  }
+
   // ── Task 41 — delete / unsend ──────────────────────────────────────────────
 
   /// Sender-only: take back a message for BOTH sides (bubble becomes
@@ -741,6 +774,10 @@ class DmConversation {
   final String? otherPhoto;
   final int unreadCount;
 
+  // Task 58 — vanish mode + peer presence (from get_dm_conversations).
+  final bool vanishMode;
+  final DateTime? otherLastSeen;
+
   const DmConversation({
     required this.id,
     required this.status,
@@ -754,11 +791,40 @@ class DmConversation {
     this.otherUsername,
     this.otherPhoto,
     this.unreadCount = 0,
+    this.vanishMode = false,
+    this.otherLastSeen,
   });
 
   bool get isPending => status == 'pending';
   bool get isActive => status == 'active';
   bool get incomingPending => isPending && requestedBy != otherUid;
+
+  /// Peer seen in the last 2 minutes → "Active now".
+  bool get isOtherActiveNow {
+    final ls = otherLastSeen;
+    if (ls == null) return false;
+    final last = ls.isUtc ? ls : ls.toUtc();
+    return DateTime.now().toUtc().difference(last).inMinutes < 2;
+  }
+
+  DmConversation copyWith({bool? vanishMode, DateTime? otherLastSeen, int? unreadCount}) {
+    return DmConversation(
+      id: id,
+      status: status,
+      requestedBy: requestedBy,
+      createdAt: createdAt,
+      lastMessageAt: lastMessageAt,
+      lastMessagePreview: lastMessagePreview,
+      lastSenderUid: lastSenderUid,
+      otherUid: otherUid,
+      otherName: otherName,
+      otherUsername: otherUsername,
+      otherPhoto: otherPhoto,
+      unreadCount: unreadCount ?? this.unreadCount,
+      vanishMode: vanishMode ?? this.vanishMode,
+      otherLastSeen: otherLastSeen ?? this.otherLastSeen,
+    );
+  }
 
   factory DmConversation.fromMap(Map<String, dynamic> map) {
     return DmConversation(
@@ -775,6 +841,10 @@ class DmConversation {
       otherUsername: map['other_username']?.toString(),
       otherPhoto: map['other_photo']?.toString(),
       unreadCount: (map['unread_count'] as num?)?.toInt() ?? 0,
+      vanishMode: map['vanish_mode'] == true,
+      otherLastSeen: map['other_last_seen'] == null
+          ? null
+          : DateTime.tryParse(map['other_last_seen'].toString())?.toUtc(),
     );
   }
 }
@@ -793,6 +863,10 @@ class DmMessage {
   final String? mediaUrl;
   final int? mediaDurationSeconds;
 
+  // Task 58 — vanish mode: this message disappears once seen.
+  final bool vanish;
+  final bool isSystemNotice;
+
   const DmMessage({
     required this.id,
     required this.conversationId,
@@ -804,6 +878,8 @@ class DmMessage {
     this.messageType = 'text',
     this.mediaUrl,
     this.mediaDurationSeconds,
+    this.vanish = false,
+    this.isSystemNotice = false,
   });
 
   bool get isVoice => messageType == 'voice' && (mediaUrl ?? '').isNotEmpty;
@@ -823,6 +899,8 @@ class DmMessage {
       mediaUrl: (mediaUrl == null || mediaUrl.isEmpty) ? null : mediaUrl,
       mediaDurationSeconds:
           (map['media_duration_seconds'] as num?)?.toInt(),
+      vanish: map['vanish'] == true,
+      isSystemNotice: map['message_type']?.toString() == 'system',
     );
   }
 }

@@ -11,6 +11,7 @@ class CommentModel {
   final String? parentId; // For replies
   final String status; // 'posted', 'posting'
   final String postAuthorUid;
+  final DateTime? pinnedAt; // Task 58: pinned comments (max 3 per post)
 
   CommentModel({
     required this.id,
@@ -23,6 +24,7 @@ class CommentModel {
     this.parentId,
     this.status = 'posted',
     this.postAuthorUid = '',
+    this.pinnedAt,
   });
 
   CommentModel copyWith({
@@ -36,6 +38,7 @@ class CommentModel {
     String? parentId,
     String? status,
     String? postAuthorUid,
+    DateTime? pinnedAt,
   }) {
     return CommentModel(
       id: id ?? this.id,
@@ -48,6 +51,7 @@ class CommentModel {
       parentId: parentId ?? this.parentId,
       status: status ?? this.status,
       postAuthorUid: postAuthorUid ?? this.postAuthorUid,
+      pinnedAt: pinnedAt ?? this.pinnedAt,
     );
   }
 
@@ -63,6 +67,9 @@ class CommentModel {
       parentId: data['parent_id'],
       status: 'posted',
       postAuthorUid: '', // Usually filled from post context if needed
+      pinnedAt: data['pinned_at'] != null
+          ? TimeUtil.parseSupabaseTs(data['pinned_at'])
+          : null,
     );
   }
 

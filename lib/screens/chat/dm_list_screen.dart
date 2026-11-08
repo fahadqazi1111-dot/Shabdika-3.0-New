@@ -347,10 +347,30 @@ class _DmListScreenState extends State<DmListScreen>
         onLongPress: () => _showChatOptions(c),
         contentPadding:
             const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-        leading: UserAvatar(
-          name: c.otherName ?? 'Writer',
-          imageUrl: c.otherPhoto,
-          radius: 22,
+        leading: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            UserAvatar(
+              name: c.otherName ?? 'Writer',
+              imageUrl: c.otherPhoto,
+              radius: 22,
+            ),
+            // Task 58 — "Active now" presence dot
+            if (c.isActive && c.isOtherActiveNow)
+              Positioned(
+                right: -1,
+                bottom: -1,
+                child: Container(
+                  width: 14,
+                  height: 14,
+                  decoration: BoxDecoration(
+                    color: Colors.green,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: col.card, width: 2),
+                  ),
+                ),
+              ),
+          ],
         ),
         title: Row(
           children: [

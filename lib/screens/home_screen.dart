@@ -27,6 +27,8 @@ import '../screens/reels/reels_viewer_screen.dart'; // Shabdika 2.0: reels
 import '../services/stories_service.dart';
 import '../screens/stories/story_viewer_screen.dart';
 import 'profile/profile_photo_viewer.dart';
+import 'create/pinned_posts_manager_sheet.dart'; // Task 58: pinned posts
+import 'create/font_style_picker_sheet.dart'; // Task 58: font styles
 
 class ProfileScreen extends StatefulWidget {
   final String? uid;
@@ -74,6 +76,10 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
 
   // ── Shabdika 2.0: profile grid infinite scroll state (per grid key) ─────
   final Map<String, List<PostModel>> _gridExtraPosts = {};
+
+  // Task 58 — pinned posts strip (Instagram-style, max 3)
+  List<PostModel> _pinnedPosts = [];
+  String? _pinnedLoadedFor;
   final Map<String, bool> _gridLoadingMore = {};
   final Map<String, bool> _gridHasMore = {};
   final Map<String, int> _gridNextOffset = {};
@@ -1346,6 +1352,20 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                     onTap: _openRewards,
                   ),
                 ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _buildActionPill(
+                    icon: Icons.font_download_rounded,
+                    label: 'Font',
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFF14532D), Color(0xFF16A34A)],
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
+                    ),
+                    shadow: const Color(0xFF14532D),
+                    onTap: () => showFontStylePicker(context),
+                  ),
+                ),
               ],
             )
           else
@@ -1458,8 +1478,184 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     );
   }
 
+  // ── Task 58: pinned posts (Instagram-style, max 3) ─────────────────
+  Future<void> _ensurePinnedLoaded(String uid) async {
+    if (_pinnedLoadedFor == uid) return;
+    _pinnedLoadedFor = uid;
+    final posts = await SupabaseService.instance
+        .getUserPinnedPosts(uid, onlyPublic: !_isOwner);
+    if (mounted) setState(() => _pinnedPosts = posts);
+  }
+
+  Future<void> _reloadPinned() async {
+    final uid = _targetUid;
+    if (uid == null) return;
+    final posts = await SupabaseService.instance
+        .getUserPinnedPosts(uid, onlyPublic: !_isOwner);
+    if (mounted) setState(() => _pinnedPosts = posts);
+  }
+
+  void _openPinnedPost(PostModel post) {
+    if (post.type == 'reel') {
+      Navigator.push(context, MaterialPageRoute(builder: (_) => ReelsViewerScreen(initialPostId: post.id)));
+      return;
+    }
+    Navigator.push(context, MaterialPageRoute(builder: (_) => PostDetailScreen(post: post)));
+  }
+
+  Widget _buildPinnedStrip(String uid) {
+    final col = AppColors.of(context);
+    return Container(
+      margin: const EdgeInsets.fromLTRB(2, 4, 2, 4),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: BoxDecoration(
+        color: col.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: col.border.withValues(alpha: 0.6)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.push_pin, size: 14, color: AppConstants.goldColor),
+              const SizedBox(width: 6),
+              Text(
+                "Pinned",
+                style: GoogleFonts.dmSans(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.bold,
+                    color: col.text,
+                    letterSpacing: 0.3),
+              ),
+              const Spacer(),
+              if (_isOwner)
+                GestureDetector(
+                  onTap: () async {
+                    await showModalBottomSheet(
+                      context: context,
+                      isScrollControlled: true,
+                      backgroundColor: Colors.transparent,
+                      builder: (_) => PinnedPostsManagerSheet(
+                        posts: List<PostModel>.from(_pinnedPosts),
+                        onChanged: _reloadPinned,
+                      ),
+                    );
+                    _reloadPinned();
+                  },
+                  child: Row(
+                    children: [
+                      Text(
+                        "Manage",
+                        style: GoogleFonts.dmSans(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: AppConstants.goldColor),
+                      ),
+                      const SizedBox(width: 2),
+                      const Icon(Icons.chevron_right_rounded,
+                          size: 16, color: AppConstants.goldColor),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 112,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: _pinnedPosts.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (context, i) {
+                final post = _pinnedPosts[i];
+                final hasCover =
+                    post.coverImageUrl != null && post.coverImageUrl!.isNotEmpty;
+                return GestureDetector(
+                  onTap: () => _openPinnedPost(post),
+                  child: SizedBox(
+                    width: 112,
+                    child: Stack(
+                      children: [
+                        Positioned.fill(
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(12),
+                            child: hasCover
+                                ? Image.network(
+                                    post.coverImageUrl!,
+                                    fit: BoxFit.cover,
+                                    errorBuilder: (_, __, ___) => Container(
+                                      color: AppConstants.goldColor.withValues(alpha: 0.10),
+                                      child: const Icon(Icons.article_rounded,
+                                          color: AppConstants.goldColor),
+                                    ),
+                                  )
+                                : Container(
+                                    color: AppConstants.goldColor.withValues(alpha: 0.10),
+                                    padding: const EdgeInsets.all(8),
+                                    alignment: Alignment.center,
+                                    child: Text(
+                                      (post.caption ?? post.title ?? post.content ?? '✍️')
+                                          .trim(),
+                                      maxLines: 4,
+                                      overflow: TextOverflow.ellipsis,
+                                      textAlign: TextAlign.center,
+                                      style: GoogleFonts.dmSans(
+                                          fontSize: 10.5,
+                                          color: col.text,
+                                          fontWeight: FontWeight.w600),
+                                    ),
+                                  ),
+                          ),
+                        ),
+                        // Type badge
+                        if (post.type == 'reel' || post.type == 'audio')
+                          Positioned(
+                            top: 6,
+                            right: 6,
+                            child: Icon(
+                              post.type == 'reel'
+                                  ? Icons.play_circle_fill_rounded
+                                  : Icons.graphic_eq_rounded,
+                              size: 18,
+                              color: Colors.white,
+                              shadows: const [
+                                Shadow(color: Colors.black54, blurRadius: 4)
+                              ],
+                            ),
+                          ),
+                        // Pin badge
+                        Positioned(
+                          left: 6,
+                          bottom: 6,
+                          child: Container(
+                            padding: const EdgeInsets.all(3),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.45),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: const Icon(Icons.push_pin,
+                                size: 12, color: Colors.white),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildInstagramGrid(String uid, {String? privacy, String? status}) {
     final gridKey = '${privacy ?? ''}|${status ?? ''}';
+    // Task 58: pinned strip lives on the public grid only.
+    if (privacy == 'public' || privacy == null) {
+      _ensurePinnedLoaded(uid);
+    }
     return StreamBuilder<List<PostModel>>(
       stream: SupabaseService.instance.getUserPostsStream(uid, privacy: privacy, status: status, limit: _gridPageSize),
       builder: (context, snapshot) {
@@ -1501,29 +1697,37 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
             }
             return false;
           },
-          child: GridView.builder(
-            padding: EdgeInsets.fromLTRB(2, 2, 2, _isSelectionMode ? 80 : 2),
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 3,
-              mainAxisSpacing: 2,
-              crossAxisSpacing: 2,
-            ),
-            itemCount: allPosts.length + (isLoadingMore ? 3 : 0),
-            itemBuilder: (context, index) {
-              if (index >= allPosts.length) {
-                return _buildGridSkeletonCell();
-              }
-              return _buildGridCell(
-                allPosts[index],
-                selectable: _isOwner,
-                pagerPosts: allPosts,
-                pagerIndex: index,
-                // Task 48: let the pager load this author's older posts.
-                pagerAuthorUid: uid,
-                pagerPrivacy: privacy,
-                pagerStatus: status,
-              );
-            },
+          child: Column(
+            children: [
+              if ((privacy == 'public' || privacy == null) && _pinnedPosts.isNotEmpty)
+                _buildPinnedStrip(uid),
+              Expanded(
+                child: GridView.builder(
+                  padding: EdgeInsets.fromLTRB(2, 2, 2, _isSelectionMode ? 80 : 2),
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 3,
+                    mainAxisSpacing: 2,
+                    crossAxisSpacing: 2,
+                  ),
+                  itemCount: allPosts.length + (isLoadingMore ? 3 : 0),
+                  itemBuilder: (context, index) {
+                    if (index >= allPosts.length) {
+                      return _buildGridSkeletonCell();
+                    }
+                    return _buildGridCell(
+                      allPosts[index],
+                      selectable: _isOwner,
+                      pagerPosts: allPosts,
+                      pagerIndex: index,
+                      // Task 48: let the pager load this author's older posts.
+                      pagerAuthorUid: uid,
+                      pagerPrivacy: privacy,
+                      pagerStatus: status,
+                    );
+                  },
+                ),
+              ),
+            ],
           ),
         );
       },

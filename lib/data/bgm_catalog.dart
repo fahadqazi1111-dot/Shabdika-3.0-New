@@ -116,6 +116,10 @@ class BgmSelection {
 
   final bool isCustom;
 
+  /// Sounds-table row this selection maps to (library sounds only).
+  /// Original reel sounds get created server-side on publish.
+  final String? soundId;
+
   const BgmSelection({
     required this.title,
     this.url,
@@ -124,9 +128,10 @@ class BgmSelection {
     this.voiceVolume = 1.0,
     this.musicVolume = 0.35,
     this.isCustom = false,
+    this.soundId,
   });
 
-  BgmSelection copyWith({double? voiceVolume, double? musicVolume}) {
+  BgmSelection copyWith({double? voiceVolume, double? musicVolume, String? soundId}) {
     return BgmSelection(
       title: title,
       url: url,
@@ -135,6 +140,7 @@ class BgmSelection {
       voiceVolume: voiceVolume ?? this.voiceVolume,
       musicVolume: musicVolume ?? this.musicVolume,
       isCustom: isCustom,
+      soundId: soundId ?? this.soundId,
     );
   }
 }

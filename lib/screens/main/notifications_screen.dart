@@ -438,7 +438,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           if (notification.type == 'like' || notification.type == 'repost') {
             Navigator.push(context, MaterialPageRoute(builder: (_) => PostDetailScreen(post: post)));
           } else if (notification.type == 'comment' || notification.type == 'reply' || notification.type == 'comment_like') {
-            showModalBottomSheet(context: context, isScrollControlled: true, builder: (_) => CommentsBottomSheet(postId: post.id));
+            showModalBottomSheet(context: context, isScrollControlled: true, builder: (_) => CommentsBottomSheet(postId: post.id, postAuthorUid: post.authorUid));
           }
         }
 
