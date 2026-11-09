@@ -28,7 +28,6 @@ import '../services/stories_service.dart';
 import '../screens/stories/story_viewer_screen.dart';
 import 'profile/profile_photo_viewer.dart';
 import 'create/pinned_posts_manager_sheet.dart'; // Task 58: pinned posts
-import 'create/font_style_picker_sheet.dart'; // Task 58: font styles
 
 class ProfileScreen extends StatefulWidget {
   final String? uid;
@@ -1348,22 +1347,8 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                       begin: Alignment.centerLeft,
                       end: Alignment.centerRight,
                     ),
-                    shadow: const Color(0xFFD4AF37),
+                    shadow: const Color(0xFF8A6D1B),
                     onTap: _openRewards,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _buildActionPill(
-                    icon: Icons.font_download_rounded,
-                    label: 'Font',
-                    gradient: const LinearGradient(
-                      colors: [Color(0xFF14532D), Color(0xFF16A34A)],
-                      begin: Alignment.centerLeft,
-                      end: Alignment.centerRight,
-                    ),
-                    shadow: const Color(0xFF14532D),
-                    onTap: () => showFontStylePicker(context),
                   ),
                 ),
               ],
@@ -1906,6 +1891,16 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                 ),
                 child: const Icon(Icons.play_arrow_rounded, size: 14, color: Colors.white),
               ),
+            ),
+          // Task 60 — Instagram-style pin badge on pinned posts (grid)
+          if (post.pinnedAt != null)
+            const Positioned(
+              top: 5,
+              left: 5,
+              child: Icon(Icons.push_pin_rounded, size: 14,
+                  color: Colors.white, shadows: [
+                    Shadow(color: Colors.black54, blurRadius: 4),
+                  ]),
             ),
           // Selection overlay
           if (selectable && _isSelectionMode) ...[

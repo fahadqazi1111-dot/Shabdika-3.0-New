@@ -227,6 +227,7 @@ class StoryModel {
   final String? sharedPostCover;
   final String? sharedPostVideo;
   final String? sharedPostAudio;
+  final String? sharedPostAuthorUid; // Task 60 — profile tap on the embed
   final String? sharedPostAuthorName;
   final String? sharedPostAuthorImage;
   final String? sharedPostAuthorUsername;
@@ -251,6 +252,7 @@ class StoryModel {
     this.sharedPostCover,
     this.sharedPostVideo,
     this.sharedPostAudio,
+    this.sharedPostAuthorUid,
     this.sharedPostAuthorName,
     this.sharedPostAuthorImage,
     this.sharedPostAuthorUsername,
@@ -291,6 +293,7 @@ class StoryModel {
       sharedPostCover: map['sp_cover']?.toString(),
       sharedPostVideo: map['sp_video']?.toString(),
       sharedPostAudio: map['sp_audio']?.toString(),
+      sharedPostAuthorUid: map['sp_author_uid']?.toString(),
       sharedPostAuthorName: map['sp_author_name']?.toString(),
       sharedPostAuthorImage: map['sp_author_image']?.toString(),
       sharedPostAuthorUsername: map['sp_author_username']?.toString(),

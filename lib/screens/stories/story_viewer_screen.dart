@@ -796,6 +796,11 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
   Widget _buildSharedPostCard(StoryModel story) {
     final type = story.sharedPostType ?? 'poetry';
     final double cardWidth = type == 'reel' ? 280 : 320;
+    // Task 60 — bound the whole card to the space between the top bars and
+    // the bottom actions. Before this cap, tall reels / long posts overflowed
+    // the screen and the author strip (profile name) got clipped away.
+    final double maxCardHeight =
+        MediaQuery.of(context).size.height - 84 - 132;
 
     return Center(
       child: Padding(
@@ -818,12 +823,17 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
                 ),
               ],
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _buildSharedMedia(story, type),
-                _buildSharedAuthorStrip(story),
-              ],
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: maxCardHeight),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // Media shrinks to fit; the author strip below is measured
+                  // first (inflexible) so it can never be pushed off-screen.
+                  Flexible(child: _buildSharedMedia(story, type)),
+                  _buildSharedAuthorStrip(story),
+                ],
+              ),
             ),
           ),
         ),
@@ -843,46 +853,52 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
         // Audio posts: themed stage with a big play/pause control.
         return GestureDetector(
           onTap: _toggleEmbeddedPlay,
-          child: Container(
-            height: 210,
-            width: double.infinity,
-            decoration: BoxDecoration(
-              gradient: StoryBackgrounds.gradient(story.backgroundKey),
-            ),
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                Icon(Icons.graphic_eq_rounded,
-                    size: 64,
-                    color: Colors.white.withValues(alpha: 0.30)),
-                Container(
-                  width: 62,
-                  height: 62,
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.22),
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
-                    ready && (ctrl?.value.isPlaying ?? false)
-                        ? Icons.pause_rounded
-                        : Icons.play_arrow_rounded,
-                    size: 34,
-                    color: Colors.white,
-                  ),
-                ),
-                if (!ready)
-                  const Positioned(
-                    bottom: 10,
-                    child: SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                          strokeWidth: 2, color: Colors.white70),
+          // Task 60 — clamp the stage to the space the bounded card allows.
+          child: LayoutBuilder(builder: (context, bc) {
+            final double h = bc.maxHeight.isFinite && bc.maxHeight < 210
+                ? bc.maxHeight
+                : 210.0;
+            return Container(
+              height: h,
+              width: double.infinity,
+              decoration: BoxDecoration(
+                gradient: StoryBackgrounds.gradient(story.backgroundKey),
+              ),
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Icon(Icons.graphic_eq_rounded,
+                      size: 64,
+                      color: Colors.white.withValues(alpha: 0.30)),
+                  Container(
+                    width: 62,
+                    height: 62,
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.22),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      ready && (ctrl?.value.isPlaying ?? false)
+                          ? Icons.pause_rounded
+                          : Icons.play_arrow_rounded,
+                      size: 34,
+                      color: Colors.white,
                     ),
                   ),
-              ],
-            ),
-          ),
+                  if (!ready)
+                    const Positioned(
+                      bottom: 10,
+                      child: SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: Colors.white70),
+                      ),
+                    ),
+                ],
+              ),
+            );
+          }),
         );
       }
 
@@ -936,7 +952,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
           if (title.isNotEmpty) ...[
             Text(
               title,
-              maxLines: 3,
+              maxLines: 2,
               overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.center,
               style: GoogleFonts.playfairDisplay(
@@ -951,7 +967,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
           if (content.isNotEmpty)
             Text(
               content,
-              maxLines: 8,
+              maxLines: 7,
               overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.center,
               style: GoogleFonts.dmSans(
@@ -1022,48 +1038,57 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
       child: Row(
         children: [
-          UserAvatar(
-            name: name,
-            imageUrl: story.sharedPostAuthorImage,
-            radius: 15,
+          // Task 60 — tapping the uploader's avatar opens their profile.
+          GestureDetector(
+            onTap: () => _openSharedAuthorProfile(story),
+            child: UserAvatar(
+              name: name,
+              imageUrl: story.sharedPostAuthorImage,
+              radius: 15,
+            ),
           ),
           const SizedBox(width: 10),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: GoogleFonts.dmSans(
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.black87,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              // Task 60 — tapping the uploader's name opens their profile.
+              onTap: () => _openSharedAuthorProfile(story),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.dmSans(
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.black87,
+                          ),
                         ),
                       ),
-                    ),
-                    if (story.sharedPostAuthorVerified) ...[
-                      const SizedBox(width: 4),
-                      const Icon(Icons.verified_rounded,
-                          size: 15, color: Color(0xFF1D9BF0)),
+                      if (story.sharedPostAuthorVerified) ...[
+                        const SizedBox(width: 4),
+                        const Icon(Icons.verified_rounded,
+                            size: 15, color: Color(0xFF1D9BF0)),
+                      ],
                     ],
-                  ],
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '$typeLabel · tap to view',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.dmSans(
-                    fontSize: 10.5,
-                    color: Colors.black45,
                   ),
-                ),
-              ],
+                  const SizedBox(height: 2),
+                  Text(
+                    '$typeLabel · tap to view',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.dmSans(
+                      fontSize: 10.5,
+                      color: Colors.black45,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
           Container(
@@ -1078,6 +1103,27 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
         ],
       ),
     );
+  }
+
+  /// Task 60 — open the shared post's uploader profile from the story embed.
+  Future<void> _openSharedAuthorProfile(StoryModel story) async {
+    final uid = story.sharedPostAuthorUid;
+    if (uid == null || uid.isEmpty) return;
+    _sheetOpen = true;
+    _progress.stop();
+    _syncVideoPlayback();
+    try {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => ProfileScreen(uid: uid)),
+      );
+    } catch (_) {
+      // navigation hiccup — never break the viewer
+    }
+    if (!mounted) return;
+    _sheetOpen = false;
+    _resumeProgress();
+    _syncVideoPlayback();
   }
 
   // ── Linked post chip ────────────────────────────────────────────────────

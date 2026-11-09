@@ -9,6 +9,7 @@ import '../../services/auth_service.dart';
 import '../../services/supabase_service.dart';
 import '../../utils/image_util.dart';
 import '../../utils/constants.dart';
+import '../../utils/app_font_controller.dart'; // Task 60: per-post caption font
 import '../../widgets/comments_bottom_sheet.dart';
 import '../../widgets/post_options_sheet.dart';
 import '../../widgets/post_share_sheet.dart'; // Task 46: Instagram-style share
@@ -549,8 +550,12 @@ class _ReelPageState extends State<_ReelPage> {
                             (post.caption ?? post.title!).trim(),
                             maxLines: _captionExpanded ? 24 : 3,
                             overflow: TextOverflow.ellipsis,
-                            style: GoogleFonts.dmSans(
-                                fontSize: 13, height: 1.35, color: Colors.white),
+                            // Task 60 — reel description uses the author's
+                            // per-post font picked on the finalize screen.
+                            style: AppFontController.resolveFont(
+                                post.fontStyle ?? 'DM Sans',
+                                fontSize: 13,
+                                color: Colors.white).copyWith(height: 1.35),
                           ),
                         ),
                         if (!_captionExpanded &&

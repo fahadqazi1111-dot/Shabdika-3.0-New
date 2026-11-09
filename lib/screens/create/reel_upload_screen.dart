@@ -314,6 +314,9 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
       // 1.5) Task 58 — TikTok-style music mix. Music volume 0 → keep the
       //      original audio untouched. Mixing failure NEVER blocks publishing:
       //      the reel simply goes out with its original sound.
+      //      Task 60: remember the PRE-MIX file so the finalize screen can
+      //      still swap the audio (mix again from a clean base + re-upload).
+      final String preMixPath = compressed.path;
       if (_bgm != null && _musicVol > 0) {
         if (mounted) {
           setState(() {
@@ -393,6 +396,9 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
         authorIsVerified: profile?.isVerified ?? false,
         authorIsAdmin: profile?.role == 'admin',
         soundId: _bgm?.soundId,
+        // Task 60 — transient: lets the finalize screen re-mix + re-upload
+        // when the user picks a different audio there.
+        localVideoPath: preMixPath,
       );
 
       if (!mounted) return;

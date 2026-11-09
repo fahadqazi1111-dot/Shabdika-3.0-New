@@ -47,6 +47,15 @@ class PostModel {
   final String? reviewStatus; // Task 54: null | 'pending' | 'approved' | 'rejected'
   final String? soundId; // Task 58: TikTok-style sounds — `sounds` row this reel uses
 
+  /// Task 60 — Instagram-style pin: set server-side by the pin/unpin RPCs;
+  /// read-only here (never sent in toSupabase/toMap so edits can't clobber it).
+  final DateTime? pinnedAt;
+
+  /// Task 60 — transient ONLY: the compressed (pre-mix) local video file kept
+  /// by ReelUploadScreen so the finalize step can mix a different audio and
+  /// re-upload. Never serialized — lives for this session only.
+  final String? localVideoPath;
+
   PostModel({
     required this.id,
     required this.authorUid,
@@ -93,6 +102,8 @@ class PostModel {
     this.ageRestricted = false,
     this.reviewStatus,
     this.soundId,
+    this.pinnedAt,
+    this.localVideoPath,
   });
 
   PostModel copyWith({
@@ -141,6 +152,8 @@ class PostModel {
     bool? ageRestricted,
     String? reviewStatus,
     String? soundId,
+    DateTime? pinnedAt,
+    String? localVideoPath,
   }) {
     return PostModel(
       id: id ?? this.id,
@@ -188,6 +201,8 @@ class PostModel {
       ageRestricted: ageRestricted ?? this.ageRestricted,
       reviewStatus: reviewStatus ?? this.reviewStatus,
       soundId: soundId ?? this.soundId,
+      pinnedAt: pinnedAt ?? this.pinnedAt,
+      localVideoPath: localVideoPath ?? this.localVideoPath,
     );
   }
 
@@ -240,6 +255,7 @@ class PostModel {
       ageRestricted: data['age_restricted'] ?? false,
       reviewStatus: data['review_status'],
       soundId: data['sound_id']?.toString(),
+      pinnedAt: data['pinned_at'] != null ? _parseUtc(data['pinned_at']) : null,
     );
   }
 

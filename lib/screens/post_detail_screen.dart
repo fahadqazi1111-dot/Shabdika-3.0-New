@@ -14,6 +14,7 @@ import '../utils/constants.dart';
 import '../utils/app_theme.dart';
 import '../utils/time_util.dart';
 import '../utils/format_util.dart';
+import '../utils/app_font_controller.dart'; // Task 60: per-post caption font
 import '../models/post_model.dart';
 import '../widgets/soulful_audio_player_widget.dart';
 import '../widgets/comments_bottom_sheet.dart';
@@ -983,7 +984,13 @@ Widget _buildActionButtons() {
                       authorName: name,
                       authorUid: _post.authorUid,
                       text: _post.caption!,
-                      style: GoogleFonts.dmSans(fontSize: 14, color: AppColors.of(context).text),
+                      // Task 60 — caption renders in the font the author picked
+                      // on the finalize screen (per-post font style).
+                      style: AppFontController.resolveFont(
+                        _post.fontStyle ?? 'DM Sans',
+                        fontSize: 14,
+                        color: AppColors.of(context).text,
+                      ),
                     ),
                   ] else ...[
                     Text(name, style: GoogleFonts.dmSans(fontSize: 14, fontWeight: FontWeight.bold, color: AppColors.of(context).text)),

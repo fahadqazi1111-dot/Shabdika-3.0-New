@@ -134,7 +134,35 @@ class _AppLoaderState extends State<_AppLoader> {
       }
 
       // ── Step 4: Auth cache (both platforms) ───────────────────────────────
-      final session = Supabase.instance.client.auth.currentSession;
+      // Task 60 — after an APP UPDATE the stored session often hydrates a
+      // tick AFTER initialize() returns, and the restored access token is
+      // frequently already expired. Both made every auth.uid() RPC return
+      // silently-empty lists (no chats, no profile data) until the user
+      // logged out and back in. Three fixes:
+      //   a) briefly wait for the stored session to hydrate;
+      //   b) force a token refresh so every query runs with a valid JWT;
+      //   c) if the refresh token is dead, sign out CLEANLY so the user
+      //      lands on the login screen instead of an empty app.
+      dynamic session = Supabase.instance.client.auth.currentSession;
+      if (session == null) {
+        for (var i = 0; i < 20 && session == null; i++) {
+          await Future.delayed(const Duration(milliseconds: 100));
+          session = Supabase.instance.client.auth.currentSession;
+        }
+      }
+      if (session != null) {
+        try {
+          await Supabase.instance.client.auth.refreshSession();
+        } catch (e) {
+          debugPrint('Session refresh failed — signing out cleanly: $e');
+          try { await Supabase.instance.client.auth.signOut(); } catch (_) {}
+          session = null;
+          try {
+            final sp = await SharedPreferences.getInstance();
+            await sp.setBool('isLoggedIn', false);
+          } catch (_) {}
+        }
+      }
       if (session != null) {
         try {
           await AuthService.instance.loadProfile();
@@ -220,25 +248,39 @@ class _AppBootstrapState extends State<AppBootstrap> {
       _initIOS();
     }
 
+    // Task 60 — cold-start session restore: the initialSession event can fire
+    // BEFORE this widget mounts, so the listener below never sees it and the
+    // one-time init (notifications, heartbeat, profile, font) silently never
+    // runs — chats/data look "missing" until re-login. Re-run it manually.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _ensureSessionInit());
+
     AuthService.instance.onAuthStateChange.listen((authState) {
       final uid = AuthService.instance.currentUid;
-      if (authState.session != null && uid != null) {
-        NotificationService().startRealtimeListener(uid);
-        // Task 58: presence heartbeat ("Active now" / last seen in DMs).
-        SupabaseService.instance.startLastSeenHeartbeat();
-        if (uid != _lastSessionUid) {
-          _lastSessionUid = uid;
-          AuthService.instance.loadProfile();
-          unawaited(SupabaseService.instance.loadBlockCache());
-          unawaited(SupabaseService.instance.runWeeklyBadgePipeline());
-          unawaited(_loadFontPref(uid));
-        }
-      } else {
-        NotificationService().stopRealtimeListener();
-        SupabaseService.instance.stopLastSeenHeartbeat();
-      }
+      _runSessionInit(uid);
     });
     _initDeepLinks();
+  }
+
+  void _runSessionInit(String? uid) {
+    if (uid != null) {
+      NotificationService().startRealtimeListener(uid);
+      // Task 58: presence heartbeat ("Active now" / last seen in DMs).
+      SupabaseService.instance.startLastSeenHeartbeat();
+      if (uid != _lastSessionUid) {
+        _lastSessionUid = uid;
+        AuthService.instance.loadProfile();
+        unawaited(SupabaseService.instance.loadBlockCache());
+        unawaited(SupabaseService.instance.runWeeklyBadgePipeline());
+        unawaited(_loadFontPref(uid));
+      }
+    } else {
+      NotificationService().stopRealtimeListener();
+      SupabaseService.instance.stopLastSeenHeartbeat();
+    }
+  }
+
+  void _ensureSessionInit() {
+    _runSessionInit(AuthService.instance.currentUid);
   }
 
   // Task 58: adopt the account's font style when no local choice exists yet.
