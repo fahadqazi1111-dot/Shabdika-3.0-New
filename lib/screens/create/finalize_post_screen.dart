@@ -189,9 +189,12 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
         _previewController = c;
         _previewReady = true;
       });
+      // Capture a NON-NULL local: Dart cannot promote the mutable nullable
+      // `c` inside a closure, so `c.value` below would be a compile error.
+      final player = c;
       _previewUiTimer?.cancel();
       _previewUiTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
-        if (!mounted || !c.value.isInitialized) return;
+        if (!mounted || !player.value.isInitialized) return;
         setState(() {}); // refresh progress bar + play/pause icon
       });
     } catch (e) {
