@@ -1,6 +1,7 @@
 // ignore_for_file: deprecated_member_use, use_build_context_synchronously
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -8,6 +9,7 @@ import 'package:audioplayers/audioplayers.dart' as ap;
 
 import '../../data/bgm_catalog.dart';
 import '../../models/sound_model.dart';
+import '../../services/bgm_mixer_service.dart';
 import '../../services/supabase_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/constants.dart';
@@ -33,6 +35,7 @@ class _ReelSoundPickerSheetState extends State<ReelSoundPickerSheet> {
   final TextEditingController _searchCtrl = TextEditingController();
 
   String? _previewingId;
+  String? _loadingId; // Task 62 — sound currently downloading for preview
   StreamSubscription<Duration?>? _posSub;
   StreamSubscription<void>? _doneSub;
 
@@ -70,14 +73,39 @@ class _ReelSoundPickerSheetState extends State<ReelSoundPickerSheet> {
         if (mounted) setState(() => _previewingId = null);
         return;
       }
+      if (_loadingId != null) return; // one download at a time
       await _preview.stop();
-      if (sound.audioUrl.isEmpty) return;
-      await _preview.play(ap.UrlSource(sound.audioUrl));
-      if (mounted) setState(() => _previewingId = sound.id);
+      if (sound.audioUrl.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            behavior: SnackBarBehavior.floating,
+            content: Text('This sound has no audio file to preview.'),
+          ));
+        }
+        return;
+      }
+      if (mounted) setState(() => _loadingId = sound.id);
+      // Task 62 — download+cache → LOCAL playback (the same proven path the
+      // studio mixer uses). Streaming the URL directly failed on device —
+      // this fixes "can't play sounds before using them".
+      final path = await BgmMixerService().resolveMusicFile(
+        BgmSelection(title: sound.title, url: sound.audioUrl),
+      );
+      if (!mounted) return;
+      if (path == null || !File(path).existsSync()) {
+        throw Exception('Could not download the sound.');
+      }
+      await _preview.play(ap.DeviceFileSource(path));
+      if (mounted) {
+        setState(() {
+          _previewingId = sound.id;
+          _loadingId = null;
+        });
+      }
     } catch (e) {
       debugPrint('ReelSoundPicker preview: $e');
       if (mounted) {
-        setState(() => _previewingId = null);
+        setState(() => _loadingId = null);
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           behavior: SnackBarBehavior.floating,
           content: Text('Could not play this sound. Try another one.'),
@@ -250,11 +278,19 @@ class _ReelSoundPickerSheetState extends State<ReelSoundPickerSheet> {
                               color: AppConstants.goldColor.withValues(alpha: 0.12),
                               borderRadius: BorderRadius.circular(12),
                             ),
-                            child: isPlaying
-                                ? const Icon(Icons.stop_rounded,
-                                    color: AppConstants.goldColor, size: 22)
-                                : const Icon(Icons.play_arrow_rounded,
-                                    color: AppConstants.goldColor, size: 26),
+                            child: _loadingId == sound.id
+                                ? const SizedBox(
+                                    width: 22,
+                                    height: 22,
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: AppConstants.goldColor),
+                                  )
+                                : isPlaying
+                                    ? const Icon(Icons.stop_rounded,
+                                        color: AppConstants.goldColor, size: 22)
+                                    : const Icon(Icons.play_arrow_rounded,
+                                        color: AppConstants.goldColor, size: 26),
                           ),
                         ),
                         title: Row(

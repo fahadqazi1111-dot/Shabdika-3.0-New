@@ -120,14 +120,22 @@ class PostOptionsSheet {
                     leading: Container(
                       padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(color: AppConstants.goldColor.withValues(alpha: 0.12), shape: BoxShape.circle),
-                      child: const Icon(Icons.push_pin_outlined, color: AppConstants.goldColor),
+                      // Task 62 — filled pin + "Unpin" wording when the post
+                      // is ALREADY pinned (the tap toggles either way, but the
+                      // label must say what will actually happen).
+                      child: Icon(
+                        (post.pinnedAt != null) ? Icons.push_pin : Icons.push_pin_outlined,
+                        color: AppConstants.goldColor,
+                      ),
                     ),
                     title: Text(
-                      "Pin to Profile",
+                      (post.pinnedAt != null) ? "Unpin from Profile" : "Pin to Profile",
                       style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 15, color: col.text),
                     ),
                     subtitle: Text(
-                      "Show this post at the top of your profile (max 3)",
+                      (post.pinnedAt != null)
+                          ? "Remove this post from the top of your profile"
+                          : "Show this post at the top of your profile (max 3)",
                       style: GoogleFonts.dmSans(fontSize: 12, color: AppColors.of(context).muted),
                     ),
                     onTap: () async {

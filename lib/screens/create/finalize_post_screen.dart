@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:audioplayers/audioplayers.dart' as ap; // Task 62: live added-audio preview
 import 'package:google_fonts/google_fonts.dart';
 import 'package:video_player/video_player.dart'; // Task 61: playable reel preview
 import '../../models/post_model.dart';
@@ -67,6 +68,12 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
   // Drives the progress bar / play-pause icon. A periodic timer avoids any
   // dependency on the controller's notifier hierarchy.
   Timer? _previewUiTimer;
+
+  // Task 62 — live added-audio preview: the SELECTED sound plays together
+  // with the reel preview, and both mixer sliders drive the volumes LIVE
+  // (full 0-200% values still apply at publish time via ffmpeg).
+  ap.AudioPlayer? _previewMusic;
+  bool _musicReady = false;
   
   List<Map<String, dynamic>> _matchingChallenges = [];
   String? _selectedChallengeId;
@@ -130,6 +137,7 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
     _searchDebounceTimer?.cancel();
     _previewUiTimer?.cancel();
     _previewController?.dispose(); // Task 61 — release the preview player
+    try { _previewMusic?.dispose(); } catch (_) {} // Task 62 — release music preview
     _captionController.dispose();
     _scrollController.dispose();
     _captionFocusNode.dispose();
@@ -156,6 +164,9 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
           soundId: sound.id,
         );
       });
+      // Task 62 — if the reel preview is already running, start the added
+      // audio too (this call and _initPreviewPlayer race each other).
+      if (_previewReady) _restartPreviewMusic();
     } catch (_) {
       // sound row vanished — the row still shows the default subtitle
     }
@@ -196,7 +207,10 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
       _previewUiTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
         if (!mounted || !player.value.isInitialized) return;
         setState(() {}); // refresh progress bar + play/pause icon
+        _syncMusicWithVideo(player); // Task 62 — keep the music glued to the video
       });
+      // Task 62 — play the SELECTED sound together with the video (live mix).
+      _restartPreviewMusic();
     } catch (e) {
       debugPrint('FinalizePost preview player: $e');
       try { await c.dispose(); } catch (_) {}
@@ -209,8 +223,12 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
     if (c == null || !c.value.isInitialized) return;
     if (c.value.isPlaying) {
       c.pause();
+      try { _previewMusic?.pause(); } catch (_) {} // Task 62 — pause together
     } else {
       c.play();
+      if (_musicReady) {
+        try { _previewMusic?.resume(); } catch (_) {} // Task 62 — resume together
+      }
     }
   }
 
@@ -218,7 +236,89 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
     final c = _previewController;
     if (c == null || !c.value.isInitialized) return;
     setState(() => _previewMuted = !_previewMuted);
-    c.setVolume(_previewMuted ? 0.0 : 1.0);
+    _applyPreviewVolumes(); // Task 62 — mute/unmute BOTH players
+  }
+
+  // ── Task 62 — live added-audio preview ────────────────────────────
+
+  /// (Re)starts the selected sound alongside the reel preview. Plays from a
+  /// downloaded+cached LOCAL file (the same proven path the publish mixer
+  /// uses) and loops on its own while the reel loops. Volume follows the
+  /// mixer sliders live.
+  Future<void> _restartPreviewMusic() async {
+    final a = _audio;
+    if (a == null) return;
+    try { await _previewMusic?.stop(); } catch (_) {}
+    try { await _previewMusic?.dispose(); } catch (_) {}
+    _previewMusic = null;
+    _musicReady = false;
+    final p = ap.AudioPlayer();
+    try {
+      String? path;
+      try {
+        path = await BgmMixerService().resolveMusicFile(a);
+      } catch (_) {}
+      if (!mounted) {
+        try { await p.dispose(); } catch (_) {}
+        return;
+      }
+      if (path == null || !File(path).existsSync()) {
+        // Sound could not be fetched — the publish-time mixer will retry;
+        // the video preview keeps playing its own audio meanwhile.
+        try { await p.dispose(); } catch (_) {}
+        return;
+      }
+      await p.setReleaseMode(ap.ReleaseMode.loop);
+      await p.setVolume(_previewMuted ? 0.0 : a.musicVolume.clamp(0.0, 1.0).toDouble());
+      await p.play(ap.DeviceFileSource(path));
+      if (!mounted) {
+        try { await p.dispose(); } catch (_) {}
+        return;
+      }
+      setState(() {
+        _previewMusic = p;
+        _musicReady = true;
+      });
+      // Stay in step with the video: if the reel is paused right now, the
+      // music waits too (resumes together via the sync timer).
+      final video = _previewController;
+      if (video != null && video.value.isInitialized && !video.value.isPlaying) {
+        await p.pause();
+      }
+    } catch (e) {
+      debugPrint('FinalizePost music preview: $e');
+      try { await p.dispose(); } catch (_) {}
+    }
+  }
+
+  /// Keeps the added audio glued to the video: pause/resume together. The
+  /// music loops independently (ReleaseMode.loop), so no restart is needed
+  /// when the reel wraps around.
+  void _syncMusicWithVideo(VideoPlayerController video) {
+    final music = _previewMusic;
+    if (music == null || !_musicReady) return;
+    try {
+      if (video.value.isPlaying) {
+        if (music.state != ap.PlayerState.playing) music.resume();
+      } else {
+        if (music.state == ap.PlayerState.playing) music.pause();
+      }
+    } catch (_) {}
+  }
+
+  /// Pushes the current mixer values into BOTH preview players. Flutter
+  /// volume caps at 1.0 — slider values above 100% fully apply only in the
+  /// publish-time ffmpeg re-mix.
+  void _applyPreviewVolumes() {
+    final a = _audio;
+    final video = _previewController;
+    final music = _previewMusic;
+    final double vVol = _previewMuted ? 0.0 : (a?.voiceVolume ?? 1.0).clamp(0.0, 1.0).toDouble();
+    final double mVol = _previewMuted ? 0.0 : (a?.musicVolume ?? 0.35).clamp(0.0, 1.0).toDouble();
+    try {
+      if (video != null && video.value.isInitialized) video.setVolume(vVol);
+      if (music != null && _musicReady) music.setVolume(mVol);
+    } catch (_) {}
   }
 
   /// Task 61 — TikTok-style tall 9:16 preview box for reels. Shows the
@@ -340,7 +440,7 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
             const SizedBox(width: 6),
             Text(
               _previewReady
-                  ? 'Reel preview — tap to pause, plays in a loop'
+                  ? 'Reel preview — your current mix plays live on a loop'
                   : 'Reel preview loading…',
               style: GoogleFonts.dmSans(fontSize: 11, color: col.muted),
             ),
@@ -393,20 +493,26 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
             icon: Icons.videocam_rounded,
             label: 'Video sound',
             value: a.voiceVolume,
-            onChanged: (v) => setState(() {
-              _audio = _audio!.copyWith(voiceVolume: v);
-              _audioTouched = true;
-            }),
+            onChanged: (v) {
+              setState(() {
+                _audio = _audio!.copyWith(voiceVolume: v);
+                _audioTouched = true;
+              });
+              _applyPreviewVolumes(); // Task 62 — preview follows the slider live
+            },
           ),
           _mixerSlider(
             col: col,
             icon: Icons.music_note_rounded,
             label: 'Added audio',
             value: a.musicVolume,
-            onChanged: (v) => setState(() {
-              _audio = _audio!.copyWith(musicVolume: v);
-              _audioTouched = true;
-            }),
+            onChanged: (v) {
+              setState(() {
+                _audio = _audio!.copyWith(musicVolume: v);
+                _audioTouched = true;
+              });
+              _applyPreviewVolumes(); // Task 62 — preview follows the slider live
+            },
           ),
         ],
       ),
@@ -460,13 +566,26 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
   }
 
   Future<void> _openAudioPicker() async {
+    // Task 62 — free the audio path while the picker is open: pause the reel
+    // preview (video + music) so the sound previews are clearly audible.
+    final video = _previewController;
+    final wasPlaying = video?.value.isPlaying ?? false;
+    try { video?.pause(); } catch (_) {}
+    try { _previewMusic?.pause(); } catch (_) {}
     final sel = await showModalBottomSheet<BgmSelection>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => ReelSoundPickerSheet(initial: _audio),
     );
-    if (sel != null && mounted) setState(() => _audio = sel);
+    if (!mounted) return;
+    if (sel != null) {
+      setState(() => _audio = sel);
+      _restartPreviewMusic(); // Task 62 — swap the added audio live
+    }
+    if (wasPlaying && video != null && video.value.isInitialized) {
+      video.play(); // resume where we left off; the music follows via the timer
+    }
   }
 
   Future<void> _openCaptionFontPicker() async {
