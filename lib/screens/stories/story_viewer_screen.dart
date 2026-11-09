@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:video_player/video_player.dart';
 
 import '../../models/post_model.dart';
 import '../../services/stories_service.dart';
@@ -57,6 +58,10 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
     duration: _storyDuration,
   );
 
+  // Task 59 — inline player for embedded shared reels / audio posts.
+  VideoPlayerController? _videoCtrl;
+  bool _videoReady = false;
+
   final Set<String> _markedStoryIds = <String>{};
   String? _sentReaction;
   bool _advancing = false;
@@ -81,6 +86,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
   void dispose() {
     _progress.removeListener(_onProgressChanged);
     _progress.dispose();
+    _disposeVideo();
     super.dispose();
   }
 
@@ -116,8 +122,12 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
       _goNext(); // defensive — the feed already filters expired stories
       return;
     }
+    // Task 59 — shared-post stories get a longer window (reels/audio play
+    // inline and loop until the timer runs out).
+    _progress.duration = _durationFor(story);
     _startProgress();
     _markViewedSilently(story);
+    _initMediaFor(story);
   }
 
   void _startProgress() {
@@ -150,6 +160,105 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
     } catch (_) {
       // silent — viewing must never interrupt the experience
     }
+  }
+
+  // ── Embedded shared-post media (Task 59) ────────────────────────────
+
+  Duration _durationFor(StoryModel s) {
+    if (s.sharedPostType == 'reel' || s.sharedPostType == 'audio') {
+      return const Duration(seconds: 15);
+    }
+    if (s.hasSharedPost) return const Duration(seconds: 8);
+    return _storyDuration;
+  }
+
+  /// The playable URL of a shared post — reels play their video, audio
+  /// posts play their track. Photos/poetry render without a player.
+  String? _playableUrlFor(StoryModel s) {
+    if (s.sharedPostType == 'reel') {
+      final v = s.sharedPostVideo;
+      return (v != null && v.isNotEmpty) ? v : null;
+    }
+    if (s.sharedPostType == 'audio') {
+      final a = s.sharedPostAudio;
+      return (a != null && a.isNotEmpty) ? a : null;
+    }
+    return null;
+  }
+
+  bool _isCurrentStory(StoryModel s) =>
+      widget.groups.isNotEmpty &&
+      _groupIndex < widget.groups.length &&
+      _currentGroup.stories.isNotEmpty &&
+      _currentStory.id == s.id;
+
+  /// Teardown of the previous story's player + init of the current one.
+  Future<void> _initMediaFor(StoryModel story) async {
+    _videoReady = false;
+    final old = _videoCtrl;
+    _videoCtrl = null;
+    if (old != null) {
+      try {
+        await old.dispose();
+      } catch (_) {}
+    }
+    final url = _playableUrlFor(story);
+    if (url == null || !_isCurrentStory(story) || !mounted) {
+      if (mounted) setState(() {});
+      return;
+    }
+    final ctrl = VideoPlayerController.networkUrl(Uri.parse(url));
+    _videoCtrl = ctrl;
+    try {
+      await ctrl.initialize();
+      if (mounted && _videoCtrl == ctrl && _isCurrentStory(story)) {
+        ctrl.setLooping(true);
+        await ctrl.play();
+        if (mounted) setState(() => _videoReady = true);
+      }
+    } catch (e) {
+      debugPrint('Story embedded media init: $e');
+      if (mounted && _videoCtrl == ctrl) {
+        setState(() => _videoReady = false);
+      }
+    }
+  }
+
+  void _disposeVideo() {
+    final ctrl = _videoCtrl;
+    _videoCtrl = null;
+    _videoReady = false;
+    try {
+      ctrl?.dispose();
+    } catch (_) {}
+  }
+
+  /// Keeps the embedded player in sync with the story pause states
+  /// (long-press hold, open sheet, post navigation).
+  void _syncVideoPlayback() {
+    final ctrl = _videoCtrl;
+    if (ctrl == null || !ctrl.value.isInitialized) return;
+    final shouldPlay = !_holding && !_sheetOpen;
+    if (shouldPlay && !ctrl.value.isPlaying) {
+      ctrl.play();
+    } else if (!shouldPlay && ctrl.value.isPlaying) {
+      ctrl.pause();
+    }
+  }
+
+  Future<void> _toggleEmbeddedPlay() async {
+    final ctrl = _videoCtrl;
+    if (ctrl == null || !ctrl.value.isInitialized) return;
+    try {
+      if (ctrl.value.isPlaying) {
+        _progress.stop();
+        await ctrl.pause();
+      } else {
+        _progress.forward();
+        await ctrl.play();
+      }
+      if (mounted) setState(() {});
+    } catch (_) {}
   }
 
   // ── Navigation between stories / groups ─────────────────────────────────
@@ -268,6 +377,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
     if (!mounted) return;
     _sheetOpen = false;
     _resumeProgress();
+    _syncVideoPlayback();
   }
 
   Future<void> _deleteStory() async {
@@ -346,10 +456,15 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
   // ── Linked post ─────────────────────────────────────────────────────────
 
   Future<void> _openLinkedPost() async {
-    final postId = _currentStory.linkPostId;
+    // Shared-post stories (Task 59) always carry the id in linkPostId, but
+    // fall back to sharedPostId for safety.
+    final String? postId = (_currentStory.linkPostId?.isNotEmpty ?? false)
+        ? _currentStory.linkPostId!
+        : _currentStory.sharedPostId;
     if (postId == null || postId.isEmpty) return;
     _sheetOpen = true;
     _progress.stop();
+    _syncVideoPlayback();
     PostModel? post;
     try {
       post = await SupabaseService.instance.getPost(postId);
@@ -380,6 +495,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
     if (!mounted) return;
     _sheetOpen = false;
     _resumeProgress();
+    _syncVideoPlayback();
   }
 
   // ── Build ───────────────────────────────────────────────────────────────
@@ -402,10 +518,12 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
           onLongPressStart: (_) {
             _holding = true;
             _progress.stop();
+            _syncVideoPlayback();
           },
           onLongPressEnd: (_) {
             _holding = false;
             _resumeProgress();
+            _syncVideoPlayback();
           },
           child: Container(
             decoration:
@@ -413,22 +531,24 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
             child: SafeArea(
               child: Stack(
                 children: [
-                  // Story text
-                  Center(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 36),
-                      child: Text(
-                        story.content,
-                        textAlign: TextAlign.center,
-                        style: GoogleFonts.playfairDisplay(
-                          fontSize: _textFontSize(story.content),
-                          fontWeight: FontWeight.w600,
-                          height: 1.7,
-                          color: Colors.white,
+                  // Story text (hidden for shared-post stories — the
+                  // embedded card carries the content)
+                  if (!story.hasSharedPost)
+                    Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 36),
+                        child: Text(
+                          story.content,
+                          textAlign: TextAlign.center,
+                          style: GoogleFonts.playfairDisplay(
+                            fontSize: _textFontSize(story.content),
+                            fontWeight: FontWeight.w600,
+                            height: 1.7,
+                            color: Colors.white,
+                          ),
                         ),
                       ),
                     ),
-                  ),
 
                   // Tap zones: left third = previous, middle + right = next.
                   Positioned.fill(
@@ -456,6 +576,11 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
                     ),
                   ),
 
+                  // Task 59 — embedded shared post/reel (playable card).
+                  // Rendered ABOVE the tap zones so the card itself is
+                  // tappable (opens the original post).
+                  if (story.hasSharedPost) _buildSharedPostCard(story),
+
                   // Header: progress bars + author row.
                   Positioned(
                     top: 0,
@@ -477,7 +602,8 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
                     bottom: 0,
                     child: Column(
                       children: [
-                        if (story.linkPostId != null &&
+                        if (!story.hasSharedPost &&
+                            story.linkPostId != null &&
                             story.linkPostId!.isNotEmpty)
                           Padding(
                             padding: const EdgeInsets.only(bottom: 16),
@@ -663,6 +789,295 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
   String _formatRemaining(Duration d) {
     if (d.inHours >= 1) return '${d.inHours}h ${d.inMinutes % 60}m';
     return '${d.inMinutes}m';
+  }
+
+  // ── Embedded shared post card (Task 59) ────────────────────────────────
+
+  Widget _buildSharedPostCard(StoryModel story) {
+    final type = story.sharedPostType ?? 'poetry';
+    final double cardWidth = type == 'reel' ? 280 : 320;
+
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 84, 20, 132),
+        child: GestureDetector(
+          onTap: _openLinkedPost,
+          child: Container(
+            width: cardWidth,
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.35), width: 1),
+              boxShadow: const [
+                BoxShadow(
+                  color: Colors.black38,
+                  blurRadius: 24,
+                  offset: Offset(0, 10),
+                ),
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _buildSharedMedia(story, type),
+                _buildSharedAuthorStrip(story),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSharedMedia(StoryModel story, String type) {
+    // Reel / audio posts — inline playback through one player pipeline.
+    final playable = _playableUrlFor(story);
+    if (playable != null) {
+      final ctrl = _videoCtrl;
+      final bool ready =
+          ctrl != null && _videoReady && ctrl.value.isInitialized;
+
+      if (type == 'audio') {
+        // Audio posts: themed stage with a big play/pause control.
+        return GestureDetector(
+          onTap: _toggleEmbeddedPlay,
+          child: Container(
+            height: 210,
+            width: double.infinity,
+            decoration: BoxDecoration(
+              gradient: StoryBackgrounds.gradient(story.backgroundKey),
+            ),
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Icon(Icons.graphic_eq_rounded,
+                    size: 64,
+                    color: Colors.white.withValues(alpha: 0.30)),
+                Container(
+                  width: 62,
+                  height: 62,
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.22),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    ready && (ctrl?.value.isPlaying ?? false)
+                        ? Icons.pause_rounded
+                        : Icons.play_arrow_rounded,
+                    size: 34,
+                    color: Colors.white,
+                  ),
+                ),
+                if (!ready)
+                  const Positioned(
+                    bottom: 10,
+                    child: SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: Colors.white70),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      }
+
+      if (ready && ctrl != null) {
+        return GestureDetector(
+          onTap: _toggleEmbeddedPlay,
+          child: AspectRatio(
+            aspectRatio: ctrl.value.aspectRatio,
+            child: VideoPlayer(ctrl),
+          ),
+        );
+      }
+
+      // Buffering — cover image behind a spinner.
+      return AspectRatio(
+        aspectRatio: 9 / 16,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            _sharedCoverImage(story),
+            const Center(
+              child: CircularProgressIndicator(
+                  strokeWidth: 2, color: Colors.white70),
+            ),
+          ],
+        ),
+      );
+    }
+
+    // Photo post — cover/image at a portrait ratio.
+    if (type == 'photo') {
+      return AspectRatio(
+        aspectRatio: 4 / 5,
+        child: _sharedCoverImage(story),
+      );
+    }
+
+    // Poetry / text — themed panel carrying the piece itself.
+    final title = story.sharedPostTitle?.trim() ?? '';
+    final content = story.sharedPostContent?.trim() ?? '';
+    return Container(
+      width: double.infinity,
+      constraints: const BoxConstraints(minHeight: 170),
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        gradient: StoryBackgrounds.gradient(story.backgroundKey),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (title.isNotEmpty) ...[
+            Text(
+              title,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: GoogleFonts.playfairDisplay(
+                fontSize: 17,
+                fontWeight: FontWeight.bold,
+                height: 1.4,
+                color: Colors.white,
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
+          if (content.isNotEmpty)
+            Text(
+              content,
+              maxLines: 8,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: GoogleFonts.dmSans(
+                fontSize: 13.5,
+                height: 1.6,
+                color: Colors.white.withValues(alpha: 0.92),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _sharedCoverImage(StoryModel story) {
+    final url = _firstNonEmpty([story.sharedPostCover, story.sharedPostImage]);
+    if (url == null) {
+      return Container(
+        color: Colors.black12,
+        alignment: Alignment.center,
+        child: const Icon(Icons.image_outlined,
+            size: 42, color: Colors.white38),
+      );
+    }
+    return Image.network(
+      url,
+      fit: BoxFit.cover,
+      errorBuilder: (_, __, ___) => Container(
+        color: Colors.black12,
+        alignment: Alignment.center,
+        child: const Icon(Icons.image_outlined,
+            size: 42, color: Colors.white38),
+      ),
+    );
+  }
+
+  String? _firstNonEmpty(List<String?> urls) {
+    for (final u in urls) {
+      if (u != null && u.isNotEmpty) return u;
+    }
+    return null;
+  }
+
+  Widget _buildSharedAuthorStrip(StoryModel story) {
+    final username = story.sharedPostAuthorUsername?.trim() ?? '';
+    final String name =
+        (story.sharedPostAuthorName?.trim().isNotEmpty ?? false)
+            ? story.sharedPostAuthorName!.trim()
+            : (username.isNotEmpty ? username : 'Writer');
+
+    String typeLabel;
+    switch (story.sharedPostType) {
+      case 'reel':
+        typeLabel = 'Reel';
+        break;
+      case 'audio':
+        typeLabel = 'Audio post';
+        break;
+      case 'photo':
+        typeLabel = 'Photo post';
+        break;
+      default:
+        typeLabel = 'Post';
+    }
+
+    return Container(
+      width: double.infinity,
+      color: Colors.white,
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+      child: Row(
+        children: [
+          UserAvatar(
+            name: name,
+            imageUrl: story.sharedPostAuthorImage,
+            radius: 15,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.dmSans(
+                          fontSize: 13,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.black87,
+                        ),
+                      ),
+                    ),
+                    if (story.sharedPostAuthorVerified) ...[
+                      const SizedBox(width: 4),
+                      const Icon(Icons.verified_rounded,
+                          size: 15, color: Color(0xFF1D9BF0)),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '$typeLabel · tap to view',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.dmSans(
+                    fontSize: 10.5,
+                    color: Colors.black45,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.all(7),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.85),
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(Icons.arrow_outward_rounded,
+                size: 14, color: Colors.white),
+          ),
+        ],
+      ),
+    );
   }
 
   // ── Linked post chip ────────────────────────────────────────────────────

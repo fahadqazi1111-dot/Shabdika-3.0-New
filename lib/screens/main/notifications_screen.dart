@@ -157,6 +157,11 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         icon = Icons.favorite;
         iconColor = AppConstants.roseColor;
         break;
+      case 'story_share':
+        actionText = 'shared your post to their story';
+        icon = Icons.auto_awesome;
+        iconColor = AppConstants.goldColor;
+        break;
       case 'comment':
         actionText = 'commented: "${notification.content ?? ''}"';
         icon = Icons.chat_bubble;

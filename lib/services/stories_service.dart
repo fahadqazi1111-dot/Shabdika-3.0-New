@@ -165,6 +165,17 @@ class StoriesService {
     return res?.toString() ?? '';
   }
 
+  /// Task 59 — Instagram-style "Share to Story": embeds a live post/reel as
+  /// a playable card inside a fresh 24-hour story. The server validates the
+  /// post is shareable (public, or yours), bumps `shares_count`, records the
+  /// rewards share and notifies the original author. Returns the story id.
+  Future<String> sharePostToStory(String postId) async {
+    final res =
+        await _rpc('create_post_share_story', {'p_post_id': postId});
+    _invalidateFeed();
+    return res?.toString() ?? '';
+  }
+
   /// Soft-delete one of the caller's own stories.
   Future<void> deleteStory(String storyId) async {
     await _rpc('delete_story', {'p_story_id': storyId});
@@ -205,6 +216,22 @@ class StoryModel {
   final bool hasViewed;
   final String? myReaction;
 
+  // Task 59 — snapshot of the post embedded via "Share to Story" (null on
+  // normal text stories; also null when the shared post was deleted,
+  // unpublished or made private after the share).
+  final String? sharedPostId;
+  final String? sharedPostType;
+  final String? sharedPostTitle;
+  final String? sharedPostContent;
+  final String? sharedPostImage;
+  final String? sharedPostCover;
+  final String? sharedPostVideo;
+  final String? sharedPostAudio;
+  final String? sharedPostAuthorName;
+  final String? sharedPostAuthorImage;
+  final String? sharedPostAuthorUsername;
+  final bool sharedPostAuthorVerified;
+
   const StoryModel({
     required this.id,
     required this.content,
@@ -216,7 +243,23 @@ class StoryModel {
     this.reactionsCount = 0,
     this.hasViewed = false,
     this.myReaction,
+    this.sharedPostId,
+    this.sharedPostType,
+    this.sharedPostTitle,
+    this.sharedPostContent,
+    this.sharedPostImage,
+    this.sharedPostCover,
+    this.sharedPostVideo,
+    this.sharedPostAudio,
+    this.sharedPostAuthorName,
+    this.sharedPostAuthorImage,
+    this.sharedPostAuthorUsername,
+    this.sharedPostAuthorVerified = false,
   });
+
+  /// True when this story embeds a shared post/reel with a live snapshot.
+  bool get hasSharedPost =>
+      sharedPostId != null && sharedPostId!.isNotEmpty;
 
   /// Time left before the story expires, clamped at zero once expired.
   Duration get remaining {
@@ -240,6 +283,18 @@ class StoryModel {
           DateTime.now().add(const Duration(hours: 24)),
       hasViewed: map['has_viewed'] == true,
       myReaction: map['my_reaction']?.toString(),
+      sharedPostId: map['shared_post_id']?.toString(),
+      sharedPostType: map['sp_type']?.toString(),
+      sharedPostTitle: map['sp_title']?.toString(),
+      sharedPostContent: map['sp_content']?.toString(),
+      sharedPostImage: map['sp_image']?.toString(),
+      sharedPostCover: map['sp_cover']?.toString(),
+      sharedPostVideo: map['sp_video']?.toString(),
+      sharedPostAudio: map['sp_audio']?.toString(),
+      sharedPostAuthorName: map['sp_author_name']?.toString(),
+      sharedPostAuthorImage: map['sp_author_image']?.toString(),
+      sharedPostAuthorUsername: map['sp_author_username']?.toString(),
+      sharedPostAuthorVerified: map['sp_author_verified'] == true,
     );
   }
 }

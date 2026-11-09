@@ -6,6 +6,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../models/post_model.dart';
+import '../services/stories_service.dart';
 import '../services/supabase_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/constants.dart';
@@ -75,6 +76,45 @@ class PostShareSheet {
                 style: GoogleFonts.dmSans(fontSize: 12, color: col.muted),
               ),
               const SizedBox(height: 16),
+
+              // ── Share to Story (Task 59) ────────────────────────────
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Container(
+                  padding: const EdgeInsets.all(9),
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      colors: [
+                        Color(0xFF833AB4),
+                        Color(0xFFFD1D1D),
+                        Color(0xFFFCB045),
+                      ],
+                    ),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.auto_awesome,
+                    color: Colors.white,
+                    size: 20,
+                  ),
+                ),
+                title: Text(
+                  'Share to Story',
+                  style: GoogleFonts.dmSans(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 15,
+                    color: col.text,
+                  ),
+                ),
+                subtitle: Text(
+                  'Plays inside a story on your profile for 24 hours',
+                  style: GoogleFonts.dmSans(fontSize: 11.5, color: col.muted),
+                ),
+                trailing: Icon(Icons.chevron_right_rounded, color: col.muted),
+                onTap: () => _shareToStory(context, sheetCtx, targetId),
+              ),
+
+              const Divider(height: 20),
 
               // ── Send in Message ────────────────────────────────────────
               ListTile(
@@ -246,6 +286,61 @@ class PostShareSheet {
     if (content.length > 60) return '"${content.substring(0, 60)}…" — Shabdika';
     if (content.isNotEmpty) return '"$content" — Shabdika';
     return 'Check out this piece on Shabdika';
+  }
+
+  /// Task 59 — embeds the post/reel into the caller's story as a playable
+  /// card (server-side `create_post_share_story`). The RPC already bumps the
+  /// share counter + records the rewards share, so nothing extra is needed.
+  static Future<void> _shareToStory(
+    BuildContext context,
+    BuildContext sheetCtx,
+    String targetId,
+  ) async {
+    try {
+      await StoriesService.instance.sharePostToStory(targetId);
+      if (!sheetCtx.mounted) return;
+      Navigator.pop(sheetCtx);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Added to your story ✨',
+            style: GoogleFonts.dmSans(),
+          ),
+          backgroundColor: AppConstants.inkColor,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+        ),
+      );
+    } on StoriesException catch (e) {
+      if (!sheetCtx.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.message, style: GoogleFonts.dmSans()),
+          backgroundColor: Colors.redAccent,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+        ),
+      );
+    } catch (_) {
+      if (!sheetCtx.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Could not share to your story. Please try again.',
+            style: GoogleFonts.dmSans(),
+          ),
+          backgroundColor: Colors.redAccent,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+        ),
+      );
+    }
   }
 
   static Future<void> _launch(
