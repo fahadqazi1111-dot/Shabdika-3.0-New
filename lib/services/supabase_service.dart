@@ -5715,6 +5715,44 @@ class SupabaseService {
 
   Timer? _lastSeenTimer;
 
+  // ── Task 61 — JWT auto-heal ──────────────────────────────────────────────
+  // After an app UPDATE (or a long background stretch) the restored access
+  // token is frequently expired. Queries then fail with JWT errors and the
+  // UI shows "Please sign in to continue" even though the refresh token is
+  // perfectly valid. This helper force-refreshes a stale token; every
+  // auth-sensitive surface calls it before (and once after) failing.
+  Future<bool> _healingRefresh = Future.value(true);
+
+  /// Returns true when a usable session exists afterwards. Cheap no-op while
+  /// the token still has >60 s of life left. Concurrent callers share ONE
+  /// refresh round-trip.
+  Future<bool> ensureFreshSession() async {
+    try {
+      final s = _sb.auth.currentSession;
+      if (s == null) return false;
+      final exp = s.expiresAt; // seconds since epoch (nullable)
+      final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      if (exp != null && exp - nowSec > 60) return true; // still fresh
+      // Serialize concurrent heal attempts — one network refresh.
+      final prev = _healingRefresh;
+      late final Future<bool> mine;
+      _healingRefresh = prev.then<bool>((_) async {
+        try {
+          await _sb.auth.refreshSession();
+          return _sb.auth.currentSession != null;
+        } catch (e) {
+          debugPrint('ensureFreshSession refresh: $e');
+          return false;
+        }
+      });
+      mine = _healingRefresh;
+      return await mine;
+    } catch (e) {
+      debugPrint('ensureFreshSession: $e');
+      return false;
+    }
+  }
+
   /// One-shot heartbeat. Cheap indexed UPDATE on the caller's own row.
   Future<void> touchLastSeen() async {
     if (currentUid == null) return;

@@ -235,13 +235,26 @@ class AppBootstrap extends StatefulWidget {
   State<AppBootstrap> createState() => _AppBootstrapState();
 }
 
-class _AppBootstrapState extends State<AppBootstrap> {
+class _AppBootstrapState extends State<AppBootstrap> with WidgetsBindingObserver {
   String? _lastSessionUid;
   StreamSubscription? _linkSub;
 
   @override
   void initState() {
     super.initState();
+    // Task 61 — heal the JWT every time the app comes back to the
+    // foreground. Long background stretches (or an app UPDATE while the
+    // token aged out) leave an expired access token; supabase_flutter's
+    // background timer does not always recover it in time, which produced
+    // "Please sign in to continue" on the first taps after reopening.
+    WidgetsBinding.instance.addObserver(this);
+    // Also force one heal right after mount — covers an app UPDATE cold
+    // start where the stored access token is already expired: the boot
+    // refresh and this one together make every early query run on a
+    // fresh token.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      SupabaseService.instance.ensureFreshSession();
+    });
 
     // iOS deferred init — fire-and-forget so a hang doesn't freeze the UI.
     if (Platform.isIOS) {
@@ -281,6 +294,23 @@ class _AppBootstrapState extends State<AppBootstrap> {
 
   void _ensureSessionInit() {
     _runSessionInit(AuthService.instance.currentUid);
+  }
+
+  // Task 61 — foreground resume: heal an aged-out token + ping presence so
+  // "Active now" is correct immediately after reopening the app.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      SupabaseService.instance.ensureFreshSession();
+      SupabaseService.instance.touchLastSeen();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _linkSub?.cancel();
+    super.dispose();
   }
 
   // Task 58: adopt the account's font style when no local choice exists yet.
@@ -366,12 +396,6 @@ class _AppBootstrapState extends State<AppBootstrap> {
         ),
       ));
     }
-  }
-
-  @override
-  void dispose() {
-    _linkSub?.cancel();
-    super.dispose();
   }
 
   @override

@@ -11,6 +11,7 @@ import 'package:record/record.dart'; // Shabdika 2.0: voice messages
 import '../../services/chat_service.dart';
 import '../../services/supabase_service.dart';
 import '../../services/voice_call_service.dart';
+import '../../models/user_model.dart'; // Task 61: peer profile for contact info
 import '../../utils/app_theme.dart';
 import '../../utils/constants.dart';
 import '../../widgets/chat_bubble.dart';
@@ -19,6 +20,7 @@ import '../../widgets/shared_post_bubble.dart'; // Task 46: rich shared-post car
 import '../../widgets/voice_message_bubble.dart';
 import '../../utils/time_util.dart'; // Task 58: last seen formatting
 import '../call/voice_call_screen.dart';
+import 'contact_info_screen.dart'; // Task 61: WhatsApp-style contact info
 
 /// ─────────────────────────────────────────────────────────────────────────
 /// SHABDIKA 2.0 — 1:1 direct message chat (Phase 2).
@@ -66,6 +68,9 @@ class _DmChatScreenState extends State<DmChatScreen> {
   // Task 38 — peer's calls privacy (null = not yet fetched). Drives the
   // dimmed call icon; the authoritative check is server-side.
   bool? _peerCallsEnabled;
+  // Task 61 — the peer's profile fetched during bootstrap; reused by the
+  // WhatsApp-style contact info page so it renders instantly.
+  UserModel? _peerProfile;
   StreamSubscription<DmMessage>? _sub;
 
   // Task 58 — presence ("Active now") + vanish mode
@@ -128,7 +133,23 @@ class _DmChatScreenState extends State<DmChatScreen> {
     if (_outgoingPending) return 'Request pending';
     if (_incomingPending) return 'Wants to chat with you';
     if (_theyBlockedMe) return 'Unavailable';
-    return TimeUtil.formatLastSeen(_peerLastSeen ?? _conv.otherLastSeen);
+    // Task 61 — SHORT line for the header; the full "Active today at …"
+    // sentence lives on the WhatsApp-style contact info page.
+    return TimeUtil.formatLastSeenShort(_peerLastSeen ?? _conv.otherLastSeen);
+  }
+
+  // Task 61 — open the WhatsApp-style contact info page (full last seen,
+  // bio, quick actions). Tapping the avatar OR the name opens it.
+  void _openContactInfo() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ContactInfoScreen(
+          conversation: _conv,
+          preloadedProfile: _peerProfile,
+        ),
+      ),
+    );
   }
 
   Future<void> _toggleVanishMode() async {
@@ -161,7 +182,10 @@ class _DmChatScreenState extends State<DmChatScreen> {
     try {
       final peer = await SupabaseService.instance.getUserProfile(_conv.otherUid);
       if (mounted && peer != null) {
-        setState(() => _peerCallsEnabled = peer.callsEnabled);
+        setState(() {
+          _peerCallsEnabled = peer.callsEnabled;
+          _peerProfile = peer; // Task 61 — reused by contact info page
+        });
       }
     } catch (_) {}
 
@@ -794,31 +818,47 @@ class _DmChatScreenState extends State<DmChatScreen> {
         titleSpacing: 0,
         title: Row(
           children: [
-            _avatarCircle(),
+            // Task 61 — WhatsApp-style: tapping the avatar opens contact info.
+            GestureDetector(
+              onTap: _openContactInfo,
+              child: _avatarCircle(),
+            ),
             const SizedBox(width: 10),
+            // Expanded + InkWell keeps long names ellipsized; the whole
+            // two-line block (name + short presence) opens the contact
+            // info page where the FULL last seen is shown.
             Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(_peerName!,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.dmSans(
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w800,
-                          color: col.text)),
-                  Text(
-                    _presenceSubtitle(),
-                    style: GoogleFonts.dmSans(
-                        fontSize: 11.5,
-                        fontWeight: (_isActive && !_outgoingPending && !_incomingPending && _peerActiveNow)
-                            ? FontWeight.w700
-                            : FontWeight.normal,
-                        color: (_isActive && !_outgoingPending && !_incomingPending && _peerActiveNow)
-                            ? Colors.green
-                            : col.subtext),
+              child: InkWell(
+                onTap: _openContactInfo,
+                borderRadius: BorderRadius.circular(10),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(_peerName!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.dmSans(
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w800,
+                              color: col.text)),
+                      Text(
+                        _presenceSubtitle(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.dmSans(
+                            fontSize: 11.5,
+                            fontWeight: (_isActive && !_outgoingPending && !_incomingPending && _peerActiveNow)
+                                ? FontWeight.w700
+                                : FontWeight.normal,
+                            color: (_isActive && !_outgoingPending && !_incomingPending && _peerActiveNow)
+                                ? Colors.green
+                                : col.subtext),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           ],

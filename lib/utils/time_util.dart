@@ -86,4 +86,28 @@ class TimeUtil {
     }
     return 'Last seen ${DateFormat('d MMM yyyy').format(local)}';
   }
+
+  /// Task 61 — SHORT presence line for the DM AppBar. The full wording
+  /// ("Active today at 3:45 PM") is too long for the header row and used to
+  /// overflow; the complete sentence lives on the WhatsApp-style contact
+  /// info page (ContactInfoScreen) instead.
+  static String formatLastSeenShort(DateTime? lastSeen, {DateTime? nowUtc}) {
+    if (lastSeen == null) return 'Offline';
+    final DateTime last = lastSeen.toUtc();
+    final DateTime now = (nowUtc ?? DateTime.now()).toUtc();
+    final diff = now.difference(last);
+    if (diff.inMinutes < 2) return 'Active now';
+    if (diff.inMinutes < 60) return 'Active ${diff.inMinutes}m ago';
+    final local = last.toLocal();
+    final today = DateTime.now();
+    final yesterday = today.subtract(const Duration(days: 1));
+    final clock = DateFormat('h:mm a').format(local);
+    if (local.year == today.year && local.month == today.month && local.day == today.day) {
+      return 'Active $clock';
+    }
+    if (local.year == yesterday.year && local.month == yesterday.month && local.day == yesterday.day) {
+      return 'Active yesterday $clock';
+    }
+    return 'Seen ${DateFormat('d MMM').format(local)}';
+  }
 }

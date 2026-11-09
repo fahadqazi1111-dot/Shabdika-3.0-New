@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'supabase_service.dart';
 
 /// ─────────────────────────────────────────────────────────────────────────
 /// SHABDIKA 2.0 — Stories service (Phase 3).
@@ -73,11 +74,29 @@ class StoriesService {
   /// Returns dynamic (void RPCs come back null; json RPCs come back
   /// List/Map), so callers never need risky casts.
   Future<dynamic> _rpc(String fn, Map<String, dynamic> params) async {
+    // Task 61 — after an app update the restored access token can be expired;
+    // heal it BEFORE the call instead of showing "Please sign in to continue".
+    await SupabaseService.instance.ensureFreshSession();
     try {
       return params.isEmpty
           ? await _sb.rpc(fn)
           : await _sb.rpc(fn, params: params);
     } on PostgrestException catch (e) {
+      // Task 61 — one self-healing retry: a JWT error after a token refresh
+      // was just forced usually means the first call raced the refresh.
+      final lower = (e.message).toLowerCase();
+      if (lower.contains('jwt') || lower.contains('not authenticated')) {
+        final healed = await SupabaseService.instance.ensureFreshSession();
+        if (healed) {
+          try {
+            return params.isEmpty
+                ? await _sb.rpc(fn)
+                : await _sb.rpc(fn, params: params);
+          } on PostgrestException catch (e2) {
+            throw StoriesException(_friendly(e2.message));
+          }
+        }
+      }
       throw StoriesException(_friendly(e.message));
     } catch (e) {
       debugPrint('StoriesService.$fn: $e');

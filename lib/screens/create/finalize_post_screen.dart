@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:video_player/video_player.dart'; // Task 61: playable reel preview
 import '../../models/post_model.dart';
 import '../../models/user_model.dart';
 import '../../services/bgm_mixer_service.dart';
@@ -51,6 +52,21 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
   String? _appliedSoundId; // sound already baked into the uploaded video
   bool _processingAudio = false;
   String _audioPhase = '';
+
+  // Task 61 — audio mixer: true once the user moves either volume slider,
+  // so publish re-mixes even when the SOUND ITSELF didn't change (adjusting
+  // the mix of the same sound still needs a re-mix from the pre-mix file).
+  bool _audioTouched = false;
+
+  // Task 61 — TikTok-style preview: the reel actually plays inside the
+  // finalize screen (looping, tap to pause, mute button).
+  VideoPlayerController? _previewController;
+  bool _previewReady = false;
+  bool _previewFailed = false;
+  bool _previewMuted = false;
+  // Drives the progress bar / play-pause icon. A periodic timer avoids any
+  // dependency on the controller's notifier hierarchy.
+  Timer? _previewUiTimer;
   
   List<Map<String, dynamic>> _matchingChallenges = [];
   String? _selectedChallengeId;
@@ -70,6 +86,8 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
     _prefetchSuggestions();
     _loadMatchingChallenges();
     _initAudioSelection();
+    // Task 61 — autoplay the uploaded reel in the finalize preview.
+    if (widget.post.type == 'reel') _initPreviewPlayer();
     // When the caption field gets focus, scroll to top so the suggestion
     // overlay (above the keyboard) is clearly visible.
     _captionFocusNode.addListener(() {
@@ -110,6 +128,8 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
   @override
   void dispose() {
     _searchDebounceTimer?.cancel();
+    _previewUiTimer?.cancel();
+    _previewController?.dispose(); // Task 61 — release the preview player
     _captionController.dispose();
     _scrollController.dispose();
     _captionFocusNode.dispose();
@@ -139,6 +159,301 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
     } catch (_) {
       // sound row vanished — the row still shows the default subtitle
     }
+  }
+
+  // ── Task 61 — playable TikTok-style preview ──────────────────────────────
+
+  /// Boots the looping preview player from the uploaded reel (falls back to
+  /// the pre-mix file when the remote URL is missing). Autoplays with sound;
+  /// the user can pause via tap and mute via the button.
+  Future<void> _initPreviewPlayer() async {
+    final remote = widget.post.videoUrl;
+    final local = widget.post.localVideoPath;
+    VideoPlayerController? c;
+    if (remote != null && remote.isNotEmpty) {
+      c = VideoPlayerController.networkUrl(Uri.parse(remote));
+    } else if (local != null && local.isNotEmpty && File(local).existsSync()) {
+      c = VideoPlayerController.file(File(local));
+    } else {
+      return; // nothing playable — the static cover stays visible
+    }
+    try {
+      await c.initialize();
+      if (!mounted) {
+        await c.dispose();
+        return;
+      }
+      await c.setLooping(true);
+      await c.play();
+      setState(() {
+        _previewController = c;
+        _previewReady = true;
+      });
+      _previewUiTimer?.cancel();
+      _previewUiTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
+        if (!mounted || !c.value.isInitialized) return;
+        setState(() {}); // refresh progress bar + play/pause icon
+      });
+    } catch (e) {
+      debugPrint('FinalizePost preview player: $e');
+      try { await c.dispose(); } catch (_) {}
+      if (mounted) setState(() => _previewFailed = true);
+    }
+  }
+
+  void _togglePreviewPlay() {
+    final c = _previewController;
+    if (c == null || !c.value.isInitialized) return;
+    if (c.value.isPlaying) {
+      c.pause();
+    } else {
+      c.play();
+    }
+  }
+
+  void _togglePreviewMute() {
+    final c = _previewController;
+    if (c == null || !c.value.isInitialized) return;
+    setState(() => _previewMuted = !_previewMuted);
+    c.setVolume(_previewMuted ? 0.0 : 1.0);
+  }
+
+  /// Task 61 — TikTok-style tall 9:16 preview box for reels. Shows the
+  /// ACTUAL uploaded video playing (looped), not a static cover image.
+  Widget _buildReelPreview(AppColors col) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          height: 340,
+          width: double.infinity,
+          alignment: Alignment.center,
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(
+            color: Colors.black,
+            borderRadius: BorderRadius.circular(16),
+          ),
+          padding: const EdgeInsets.all(10),
+          child: _previewReady && _previewController != null
+              ? Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    // Tap target + video, constrained to 9:16-ish like TikTok.
+                    GestureDetector(
+                      onTap: _togglePreviewPlay,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: AspectRatio(
+                          aspectRatio: _previewController!.value.aspectRatio > 0
+                              ? _previewController!.value.aspectRatio
+                              : 9 / 16,
+                          child: VideoPlayer(_previewController!),
+                        ),
+                      ),
+                    ),
+                    // Pause indicator (tap anywhere resumes).
+                    if (!_previewController!.value.isPlaying)
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withOpacity(0.45),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(Icons.play_arrow_rounded,
+                            color: Colors.white, size: 40),
+                      ),
+                    // Mute toggle.
+                    Positioned(
+                      right: 14,
+                      bottom: 14,
+                      child: GestureDetector(
+                        onTap: _togglePreviewMute,
+                        child: Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withOpacity(0.55),
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(
+                            _previewMuted
+                                ? Icons.volume_off_rounded
+                                : Icons.volume_up_rounded,
+                            color: Colors.white,
+                            size: 20,
+                          ),
+                        ),
+                      ),
+                    ),
+                    // Progress bar.
+                    Positioned(
+                      left: 14,
+                      right: 14,
+                      bottom: 6,
+                      child: Builder(builder: (context) {
+                        final value = _previewController!.value;
+                        final dur = value.duration.inMilliseconds;
+                        final pos = value.position.inMilliseconds;
+                        final double progress =
+                            dur > 0 ? (pos / dur).clamp(0.0, 1.0).toDouble() : 0.0;
+                        return ClipRRect(
+                          borderRadius: BorderRadius.circular(2),
+                          child: LinearProgressIndicator(
+                            value: progress,
+                            minHeight: 3,
+                            backgroundColor: Colors.white24,
+                            valueColor: const AlwaysStoppedAnimation(AppConstants.goldColor),
+                          ),
+                        );
+                      }),
+                    ),
+                  ],
+                )
+              : Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (widget.post.coverImageUrl?.isNotEmpty ?? false)
+                      Image(
+                        image: ImageUtil.getImageProvider(widget.post.coverImageUrl!),
+                        fit: BoxFit.cover,
+                      ),
+                    Center(
+                      child: _previewFailed
+                          ? const Icon(Icons.play_circle_fill_rounded,
+                              color: Colors.white70, size: 42)
+                          : const SizedBox(
+                              width: 30,
+                              height: 30,
+                              child: CircularProgressIndicator(
+                                  strokeWidth: 2.2, color: Colors.white70),
+                            ),
+                    ),
+                  ],
+                ),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            Icon(Icons.movie_creation_rounded, size: 14, color: col.muted),
+            const SizedBox(width: 6),
+            Text(
+              _previewReady
+                  ? 'Reel preview — tap to pause, plays in a loop'
+                  : 'Reel preview loading…',
+              style: GoogleFonts.dmSans(fontSize: 11, color: col.muted),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  // ── Task 61 — audio mixer ─────────────────────────────────────────────────
+
+  /// Volume mixer shown under the "Select audio" row: the user balances the
+  /// ORIGINAL video sound against the ADDED audio, exactly like the mixer in
+  /// the reel studio. Values ride along with the publish-time re-mix.
+  Widget _buildAudioMixer(AppColors col) {
+    final a = _audio!;
+    return Container(
+      margin: const EdgeInsets.only(top: 12),
+      padding: const EdgeInsets.fromLTRB(16, 12, 12, 8),
+      decoration: BoxDecoration(
+        color: col.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+            color: AppConstants.goldColor.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.tune_rounded,
+                  size: 16, color: AppConstants.goldColor),
+              const SizedBox(width: 6),
+              Text('Audio mixer',
+                  style: GoogleFonts.dmSans(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w800,
+                      color: AppConstants.goldColor,
+                      letterSpacing: 0.4)),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Text(
+            'Balance your original video sound against the added audio.',
+            style: GoogleFonts.dmSans(fontSize: 11, color: col.muted),
+          ),
+          const SizedBox(height: 4),
+          _mixerSlider(
+            col: col,
+            icon: Icons.videocam_rounded,
+            label: 'Video sound',
+            value: a.voiceVolume,
+            onChanged: (v) => setState(() {
+              _audio = _audio!.copyWith(voiceVolume: v);
+              _audioTouched = true;
+            }),
+          ),
+          _mixerSlider(
+            col: col,
+            icon: Icons.music_note_rounded,
+            label: 'Added audio',
+            value: a.musicVolume,
+            onChanged: (v) => setState(() {
+              _audio = _audio!.copyWith(musicVolume: v);
+              _audioTouched = true;
+            }),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _mixerSlider({
+    required AppColors col,
+    required IconData icon,
+    required String label,
+    required double value,
+    required ValueChanged<double> onChanged,
+  }) {
+    String pct(double v) => '${(v * 100).round()}%';
+    return Row(
+      children: [
+        Icon(icon, size: 18, color: col.muted),
+        const SizedBox(width: 8),
+        SizedBox(
+          width: 96,
+          child: Text(label,
+              style: GoogleFonts.dmSans(fontSize: 12.5, color: col.text)),
+        ),
+        Expanded(
+          child: SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: 3,
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
+              overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+            ),
+            child: Slider(
+              value: value.clamp(0.0, 2.0).toDouble(),
+              min: 0,
+              max: 2,
+              divisions: 20,
+              label: pct(value),
+              activeColor: AppConstants.goldColor,
+              inactiveColor: col.border,
+              onChanged: _processingAudio ? null : onChanged,
+            ),
+          ),
+        ),
+        SizedBox(
+          width: 42,
+          child: Text(pct(value),
+              textAlign: TextAlign.right,
+              style: GoogleFonts.dmSans(fontSize: 11.5, color: col.muted)),
+        ),
+      ],
+    );
   }
 
   Future<void> _openAudioPicker() async {
@@ -190,45 +505,44 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Preview card — photo/reel posts preview their media;
-                // text posts preview the poem body.
-                Container(
-                  height: 140,
-                  width: double.infinity,
-                  decoration: BoxDecoration(
-                    color: _parseBgColor(widget.post.backgroundColor),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  padding: const EdgeInsets.all(8),
-                  child: (widget.post.type == 'photo' || widget.post.type == 'reel') &&
-                          (widget.post.coverImageUrl?.isNotEmpty ?? false)
-                      ? ClipRRect(
-                          borderRadius: BorderRadius.circular(8),
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              Image(
-                                image: ImageUtil.getImageProvider(widget.post.coverImageUrl!),
-                                fit: BoxFit.cover,
-                              ),
-                              if (widget.post.type == 'reel')
-                                const Center(
-                                  child: Icon(Icons.play_circle_fill_rounded,
-                                      color: Colors.white70, size: 42),
+                // Preview card — reels get a TikTok-style tall 9:16 box that
+                // actually PLAYS the uploaded video (Task 61); photos and
+                // text posts keep the compact strip.
+                if (widget.post.type == 'reel')
+                  _buildReelPreview(col)
+                else
+                  Container(
+                    height: 140,
+                    width: double.infinity,
+                    decoration: BoxDecoration(
+                      color: _parseBgColor(widget.post.backgroundColor),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    padding: const EdgeInsets.all(8),
+                    child: widget.post.type == 'photo' &&
+                            (widget.post.coverImageUrl?.isNotEmpty ?? false)
+                        ? ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                Image(
+                                  image: ImageUtil.getImageProvider(widget.post.coverImageUrl!),
+                                  fit: BoxFit.cover,
                                 ),
-                            ],
+                              ],
+                            ),
+                          )
+                        : Center(
+                            child: Text(
+                              widget.post.content ?? "",
+                              maxLines: 4,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                              style: GoogleFonts.getFont(widget.post.fontStyle ?? 'DM Sans', color: Colors.white, fontSize: 12),
+                            ),
                           ),
-                        )
-                      : Center(
-                          child: Text(
-                            widget.post.content ?? "",
-                            maxLines: 4,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.center,
-                            style: GoogleFonts.getFont(widget.post.fontStyle ?? 'DM Sans', color: Colors.white, fontSize: 12),
-                          ),
-                        ),
-                ),
+                  ),
                 const SizedBox(height: 24),
                 Text(
                   widget.post.type == 'reel' ? "Description" : "Caption",
@@ -266,6 +580,8 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
                 if (widget.post.type == 'reel') ...[
                   const SizedBox(height: 12),
                   _buildAudioRow(col),
+                  // Task 61 — volume mixer (video sound vs added audio).
+                  if (_audio != null) _buildAudioMixer(col),
                 ],
                 const SizedBox(height: 20),
                 Text("Visibility", style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 16, color: col.text)),
@@ -510,11 +826,14 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
     );
   }
 
-  /// Task 60 — when the finalize audio differs from the sound baked into the
-  /// uploaded reel, mix the chosen audio over the pre-mix file and re-upload.
+  /// Task 60/61 — when the finalize audio differs from the sound baked into
+  /// the uploaded reel (or the user moved the MIXER SLIDERS on the same
+  /// sound), mix the chosen audio over the pre-mix file and re-upload.
   Future<PostModel> _applyAudioSelection(PostModel post) async {
     final newSoundId = _audio?.soundId;
-    if (newSoundId == _appliedSoundId) return post; // nothing changed
+    // Volume-only adjustments on the SAME sound still need a re-mix.
+    final volumesChanged = _audioTouched && _audio != null;
+    if (newSoundId == _appliedSoundId && !volumesChanged) return post;
 
     final preMix = post.localVideoPath;
     final canRemix = _audio != null &&

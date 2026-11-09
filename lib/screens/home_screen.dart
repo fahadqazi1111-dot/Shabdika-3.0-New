@@ -51,6 +51,14 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
   bool _userNotFound = false;
   String? _pendingImagePath; // Optimistic local preview while uploading
 
+  // Task 61 — session-expired state. Previously the "wait for auth session"
+  // branch of _initTarget retried FOREVER every 800 ms when the stored
+  // session never restored after an app update → profile page stuck on a
+  // spinner. Now the retry is bounded and the user gets a clean
+  // "Session expired" card with Log in / Try again actions.
+  bool _sessionExpired = false;
+  int _uidRetries = 0;
+
   // Incremented to force the user StreamBuilder to re-subscribe (instant poll on focus).
   int _streamRefreshCount = 0;
 
@@ -175,18 +183,32 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     } else {
       // My own profile
       if (currentUid == null) {
-        // Auth session still initializing — retry after next frame.
-        if (mounted) setState(() => _isLoadingUid = true);
-        Future.delayed(const Duration(milliseconds: 800), () {
-          if (mounted && (_targetUid == null || _targetUid!.isEmpty)) _initTarget();
-        });
+        // Auth session still initializing — retry a BOUNDED number of times.
+        // (Task 61: previously this looped forever → infinite spinner after
+        // an app update restored no session. Now: ~10 s of grace, then a
+        // clean "Session expired" card instead of a stuck loader.)
+        if (_uidRetries < 12) {
+          _uidRetries++;
+          if (mounted) setState(() => _isLoadingUid = true);
+          Future.delayed(const Duration(milliseconds: 800), () {
+            if (mounted && (_targetUid == null || _targetUid!.isEmpty)) _initTarget();
+          });
+        } else {
+          if (mounted) {
+            setState(() {
+              _sessionExpired = true;
+              _isLoadingUid = false;
+            });
+          }
+        }
         return;
       }
-      
+
       setState(() {
         _targetUid = currentUid;
         _isLoadingUid = false;
         _userNotFound = false;
+        _sessionExpired = false;
       });
       
       _setupTabs(currentUid);
@@ -986,6 +1008,72 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
           leading: IconButton(icon: Icon(Icons.arrow_back_ios_new_rounded, color: AppColors.of(context).ink), onPressed: () => Navigator.pop(context)),
         ),
         body: const Center(child: CircularProgressIndicator(color: AppConstants.goldColor)),
+      );
+    }
+
+    // Task 61 — clean end-state when the stored session never restored
+    // (typical after an app update). Actions: re-heal + retry, or log in.
+    if (_sessionExpired) {
+      return Scaffold(
+        backgroundColor: AppColors.of(context).bg,
+        appBar: AppBar(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          leading: IconButton(icon: Icon(Icons.arrow_back_ios_new_rounded, color: AppColors.of(context).ink), onPressed: () => Navigator.pop(context)),
+        ),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(32),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.lock_clock_rounded, size: 64, color: AppConstants.goldColor),
+                const SizedBox(height: 18),
+                Text("Your session has expired",
+                    textAlign: TextAlign.center,
+                    style: GoogleFonts.dmSans(fontSize: 18, fontWeight: FontWeight.bold, color: AppColors.of(context).ink)),
+                const SizedBox(height: 8),
+                Text("Log in again to continue where you left off.",
+                    textAlign: TextAlign.center,
+                    style: GoogleFonts.dmSans(fontSize: 13.5, color: AppColors.of(context).muted)),
+                const SizedBox(height: 26),
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: ElevatedButton.icon(
+                    onPressed: () async {
+                      // Force one token heal before giving up — covers the
+                      // "refresh raced the retry loop" edge case.
+                      final ok = await SupabaseService.instance.ensureFreshSession();
+                      if (ok && mounted) {
+                        setState(() { _uidRetries = 0; _sessionExpired = false; _isLoadingUid = true; });
+                        _initTarget();
+                        return;
+                      }
+                      await AuthService.instance.signOut();
+                      if (mounted) Navigator.pushReplacementNamed(context, '/auth');
+                    },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppConstants.inkColor,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    ),
+                    icon: const Icon(Icons.login_rounded, color: Colors.white, size: 20),
+                    label: Text("Log in again",
+                        style: GoogleFonts.dmSans(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14.5)),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextButton(
+                  onPressed: () {
+                    setState(() { _uidRetries = 0; _sessionExpired = false; _isLoadingUid = true; });
+                    _initTarget();
+                  },
+                  child: Text("Try again", style: GoogleFonts.dmSans(color: AppConstants.goldColor, fontWeight: FontWeight.w700)),
+                ),
+              ],
+            ),
+          ),
+        ),
       );
     }
 
