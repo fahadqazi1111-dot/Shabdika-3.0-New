@@ -2,6 +2,17 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// Tear-off type of the generated google_fonts static font methods. Every
+/// generated method accepts (at least) these optional named parameters, so
+/// each tear-off is assignable to this typedef.
+typedef FontBuilder = TextStyle Function({
+  TextStyle? textStyle,
+  Color? color,
+  double? fontSize,
+  FontWeight? fontWeight,
+  double? letterSpacing,
+});
+
 /// Task 58 — app-wide font style preference.
 ///
 /// The user picks one of the curated Google Fonts in the profile settings
@@ -15,7 +26,7 @@ class AppFontController extends ChangeNotifier {
   static const String prefsKey = 'app_font_style';
 
   /// Curated font choices shown in the picker. Values are Google Fonts names
-  /// (GoogleFonts.getTextFont resolves them at runtime).
+  /// (resolved at runtime via [resolveFont] / [_fontBuilders]).
   static const List<String> availableFonts = [
     'DM Sans',
     'Poppins',
@@ -26,6 +37,37 @@ class AppFontController extends ChangeNotifier {
     'Oswald',
     'Roboto',
   ];
+
+  /// Font name → google_fonts builder. Verified tear-offs of the generated
+  /// static methods in google_fonts 8.x.
+  static final Map<String, FontBuilder> _fontBuilders = {
+    'DM Sans': GoogleFonts.dmSans,
+    'Poppins': GoogleFonts.poppins,
+    'Nunito': GoogleFonts.nunito,
+    'Playfair Display': GoogleFonts.playfairDisplay,
+    'Lora': GoogleFonts.lora,
+    'Merriweather': GoogleFonts.merriweather,
+    'Oswald': GoogleFonts.oswald,
+    'Roboto': GoogleFonts.roboto,
+  };
+
+  /// Resolves a Google Fonts name into a TextStyle. Falls back to DM Sans
+  /// when the name is unknown (e.g. an old pref value).
+  static TextStyle resolveFont(
+    String fontName, {
+    Color? color,
+    double? fontSize,
+    FontWeight? fontWeight,
+    double? letterSpacing,
+  }) {
+    final build = _fontBuilders[fontName] ?? GoogleFonts.dmSans;
+    return build(
+      color: color,
+      fontSize: fontSize,
+      fontWeight: fontWeight,
+      letterSpacing: letterSpacing,
+    );
+  }
 
   String _font = 'DM Sans';
   bool _loaded = false;
@@ -67,7 +109,7 @@ class AppFontController extends ChangeNotifier {
   bool _isValid(String f) => availableFonts.contains(f);
 
   /// The Google Fonts TextStyle for the current choice.
-  TextStyle get textStyle => GoogleFonts.getTextFont(_font);
+  TextStyle get textStyle => resolveFont(_font);
 
   /// Applies the chosen font to a base text theme (used by MaterialApp).
   TextTheme applyTo(TextTheme base) {

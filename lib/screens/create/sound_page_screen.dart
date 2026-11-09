@@ -1,5 +1,7 @@
 // ignore_for_file: deprecated_member_use, use_build_context_synchronously
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:audioplayers/audioplayers.dart' as ap;
@@ -246,7 +248,7 @@ class _SoundPageScreenState extends State<SoundPageScreen> {
                     Icon(
                       sound.isOriginal
                           ? Icons.copyright_rounded
-                          : Icons.verified_music_note_rounded,
+                          : Icons.library_music_rounded,
                       size: 14,
                       color: col.subtext,
                     ),

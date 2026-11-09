@@ -97,9 +97,10 @@ class FontStylePickerSheet extends StatelessWidget {
                             children: [
                               Text(
                                 'Where words become feelings',
-                                style: GoogleFonts.getTextFont(fontName,
-                                        fontSize: 15)
-                                    .copyWith(color: col.text),
+                                style: AppFontController.resolveFont(
+                                        fontName,
+                                        fontSize: 15,
+                                        color: col.text),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),

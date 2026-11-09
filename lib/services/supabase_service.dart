@@ -5645,13 +5645,13 @@ class SupabaseService {
   /// [onlyPublic] strips private posts when someone else views the profile.
   Future<List<PostModel>> getUserPinnedPosts(String uid, {bool onlyPublic = false}) async {
     try {
+      // NOTE (postgrest 2.7.0): filters must come BEFORE .order()/.limit() —
+      // after those the builder is a PostgrestTransformBuilder without .eq.
       var q = _sb.from('posts').select().eq('author_uid', uid)
           .not('pinned_at', 'is', null)
-          .eq('is_deleted', false)
-          .order('pin_order', ascending: true)
-          .limit(3);
+          .eq('is_deleted', false);
       if (onlyPublic) q = q.eq('is_public', true);
-      final data = await q;
+      final data = await q.order('pin_order', ascending: true).limit(3);
       return data.map((m) => PostModel.fromSupabase(m)).toList();
     } catch (e) {
       debugPrint('SupabaseService.getUserPinnedPosts: $e');
@@ -5779,13 +5779,13 @@ class SupabaseService {
       defaultValue: const <SoundModel>[],
       interval: const Duration(seconds: 90),
       fetch: () async {
-        var q = _sb.from('sounds').select()
-            .eq('is_active', true)
+        // NOTE (postgrest 2.7.0): filters must come BEFORE .order()/.limit().
+        var q = _sb.from('sounds').select().eq('is_active', true);
+        if (kind != null) q = q.eq('kind', kind);
+        final data = await q
             .order('uses_count', ascending: false)
             .order('created_at', ascending: false)
             .limit(limit);
-        if (kind != null) q = q.eq('kind', kind);
-        final data = await q;
         var sounds = data.map((m) => SoundModel.fromSupabase(m)).toList();
         if (search != null && search.trim().isNotEmpty) {
           final s = search.trim().toLowerCase();
