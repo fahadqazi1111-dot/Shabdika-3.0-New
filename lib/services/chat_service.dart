@@ -362,6 +362,17 @@ class ChatService {
     return id.toString();
   }
 
+  /// Task 66 — send a story reply to [ownerUid]. ALWAYS delivers:
+  ///   • mutual follows → lands straight in the active chat ('sent')
+  ///   • otherwise      → lands in the owner's DM Requests folder ('request')
+  /// Returns the delivery kind so the sender gets accurate feedback.
+  Future<String> requestStoryReply(String ownerUid, String text) async {
+    final res = await _rpc(
+        'request_story_reply', {'p_owner_uid': ownerUid, 'p_text': text});
+    final map = _mapOf(res);
+    return (map?['kind'] as String?) ?? 'sent';
+  }
+
   Future<void> acceptDm(String conversationId) =>
       _rpc('accept_dm', {'p_conversation_id': conversationId});
 

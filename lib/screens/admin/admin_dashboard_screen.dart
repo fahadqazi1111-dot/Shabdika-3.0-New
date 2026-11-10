@@ -6,6 +6,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'wallpapers_admin_page.dart';
 import '../../models/user_model.dart';
 import '../../services/auth_service.dart';
 import '../../models/post_model.dart';
@@ -43,7 +44,7 @@ class AdminDashboardScreen extends StatefulWidget {
   State<AdminDashboardScreen> createState() => _AdminDashboardScreenState();
 }
 
-enum AdminPage { overview, reports, users, challenges, adminManagement, evergreen, content, announcements, sendNotification, topUsers, competitions, monthlyAwards, ageReview, bgm }
+enum AdminPage { overview, reports, users, challenges, adminManagement, evergreen, content, announcements, sendNotification, topUsers, competitions, monthlyAwards, ageReview, bgm, wallpapers }
 
 /// Task 64 — human-readable labels for the staff access grid. Whatever is
 /// ticked is exactly what that admin/moderator can open in the dashboard.
@@ -226,6 +227,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       case AdminPage.monthlyAwards: return "Monthly Awards";
       case AdminPage.ageReview: return "Age-Restricted Review";
       case AdminPage.bgm: return "Background Music";
+      case AdminPage.wallpapers: return "Mood Wallpapers";
     }
   }
 
@@ -297,6 +299,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                     _buildDrawerItem(AdminPage.ageReview, Icons.no_adult_content_outlined, "Age-Restricted Review"),
                     // Task 55 — admin-managed background music library
                     _buildDrawerItem(AdminPage.bgm, Icons.library_music_rounded, "Background Music"),
+                    // Task 66 — admin-managed mood wallpapers (poetry editor)
+                    _buildDrawerItem(AdminPage.wallpapers, Icons.wallpaper_rounded, "Mood Wallpapers"),
                 ],
               ),
             ),
@@ -395,6 +399,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         return const AgeReviewAdminPage();
       case AdminPage.bgm:
         return const BgmAdminPage();
+      case AdminPage.wallpapers:
+        return const WallpapersAdminPage();
     }
   }
 

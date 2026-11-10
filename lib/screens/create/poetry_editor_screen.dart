@@ -63,6 +63,17 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
   double _fontSize = 18.0;
   File? _customBgImageFile;
 
+  // Task 66 — mood wallpapers (admin-managed, DB-driven). A selected
+  // wallpaper rides the exact same coverImageUrl path custom gallery
+  // images already use, so feed / detail / reels render it untouched.
+  String? _bgWallpaperUrl;
+  List<Map<String, dynamic>> _wallpapers = const [];
+  String? _wallpaperMood; // null = solid-colors mode
+  static const Map<String, String> _moodEmoji = {
+    'Love': '❤️', 'Sad': '😢', 'Motivation': '🔥', 'Night': '🌙',
+    'Nature': '🌿', 'Festive': '✨', 'Devotional': '🪔', 'Royal': '👑',
+  };
+
   // Text is always white — no per-user color selection
 
   static const List<Color> _bgColors = [
@@ -102,9 +113,15 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
       _selectedCategory = widget.draft!.category;
       _selectedFont = widget.draft!.fontStyle ?? 'DM Sans';
       _isPublic = widget.draft!.isPublic;
+      // Task 66 — a draft saved with a background image (wallpaper or custom
+      // upload) restores it as the hosted-URL background.
+      if (widget.draft!.coverImageUrl != null && widget.draft!.coverImageUrl!.isNotEmpty) {
+        _bgWallpaperUrl = widget.draft!.coverImageUrl;
+      }
     }
     _initSpeech();
     _loadAuthorInfo();
+    _loadWallpapers();
     // Task 64 — title field gets a lightweight listener (no rebuild per key —
     // only when the mention picker actually opens/closes).
     _titleController.addListener(() => _checkMention(_titleController));
@@ -274,8 +291,75 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
       imageQuality: 90,
     );
     if (picked != null && mounted) {
-      setState(() => _customBgImageFile = File(picked.path));
+      setState(() {
+        _customBgImageFile = File(picked.path);
+        _bgWallpaperUrl = null; // gallery pick replaces any wallpaper
+      });
     }
+  }
+
+  // ── Task 66 — mood wallpapers ────────────────────────────────────────────
+  Future<void> _loadWallpapers() async {
+    final rows = await SupabaseService.instance.getWallpapers();
+    if (mounted) setState(() => _wallpapers = rows);
+  }
+
+  /// Moods that actually contain wallpapers (known moods first, then any
+  /// custom mood the admin added).
+  List<String> get _moodChips {
+    final moods = <String>[];
+    for (final m in SupabaseService.kWallpaperMoods) {
+      if (_wallpapers.any((w) => (w['mood'] ?? '') == m)) moods.add(m);
+    }
+    for (final w in _wallpapers) {
+      final m = (w['mood'] ?? '') as String;
+      if (m.isNotEmpty && !moods.contains(m)) moods.add(m);
+    }
+    return moods;
+  }
+
+  List<Map<String, dynamic>> get _moodWallpapers =>
+      _wallpapers.where((w) => (w['mood'] ?? '') == _wallpaperMood).toList();
+
+  Widget _bgChip(BuildContext context, {
+    IconData? icon,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    final col = AppColors.of(context);
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        margin: const EdgeInsets.only(right: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: selected ? AppConstants.goldColor.withOpacity(0.16) : col.card,
+          borderRadius: BorderRadius.circular(99),
+          border: Border.all(
+            color: selected ? AppConstants.goldColor : col.border,
+            width: selected ? 1.4 : 1,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[
+              Icon(icon, size: 14, color: selected ? AppConstants.goldColor : col.muted),
+              const SizedBox(width: 6),
+            ],
+            Text(
+              label,
+              style: GoogleFonts.dmSans(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: selected ? AppConstants.goldColor : col.muted,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   void _initSpeech() async {
@@ -385,6 +469,10 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
         return;
       }
       if (mounted) setState(() => _isSaving = false);
+    } else if (_bgWallpaperUrl != null) {
+      // Task 66 — mood wallpapers are already hosted on Supabase Storage:
+      // attach the URL directly, no upload needed.
+      bgImageUrl = _bgWallpaperUrl;
     }
 
     final post = PostModel(
@@ -772,71 +860,174 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
                 ),
               ),
               Container(
-                height: 44,
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
                 decoration: BoxDecoration(
                   border: Border(bottom: BorderSide(color: col.border)),
                 ),
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: _bgColors.length + 1,
-                  separatorBuilder: (_, __) => const SizedBox(width: 8),
-                  itemBuilder: (context, index) {
-                    // index 0 = gallery photo picker
-                    if (index == 0) {
-                      final hasImage = _customBgImageFile != null;
-                      return GestureDetector(
-                        onTap: _pickBackgroundImage,
-                        child: hasImage
-                            ? Container(
-                                width: 28,
-                                height: 28,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  border: Border.all(color: AppConstants.goldColor, width: 2.5),
-                                  image: DecorationImage(
-                                    image: FileImage(_customBgImageFile!),
-                                    fit: BoxFit.cover,
-                                  ),
-                                  boxShadow: [BoxShadow(color: AppConstants.goldColor.withValues(alpha: 0.4), blurRadius: 6)],
-                                ),
-                              )
-                            : Container(
-                                width: 28,
-                                height: 28,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  border: Border.all(color: col.border, width: 1.5),
-                                  color: col.card,
-                                ),
-                                child: Icon(Icons.add_photo_alternate_outlined, size: 16, color: col.muted),
-                              ),
-                      );
-                    }
-                    final color = _bgColors[index - 1];
-                    final hexStr = '#${color.value.toRadixString(16).substring(2).toUpperCase()}';
-                    final isSelected = _customBgImageFile == null && _backgroundColor == hexStr;
-                    return GestureDetector(
-                      onTap: () => setState(() {
-                        _backgroundColor = hexStr;
-                        _customBgImageFile = null;
-                      }),
-                      child: Container(
-                        width: 28,
-                        height: 28,
-                        decoration: BoxDecoration(
-                          color: color,
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: isSelected ? AppConstants.goldColor : col.border,
-                            width: isSelected ? 2.5 : 1,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // ── Row 1: Colors chip + mood chips + gallery pick ──
+                    SizedBox(
+                      height: 44,
+                      child: ListView(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                        children: [
+                          _bgChip(
+                            context,
+                            icon: Icons.palette_outlined,
+                            label: 'Colors',
+                            selected: _wallpaperMood == null,
+                            onTap: () => setState(() => _wallpaperMood = null),
                           ),
-                          boxShadow: isSelected ? [BoxShadow(color: AppConstants.goldColor.withValues(alpha: 0.4), blurRadius: 6)] : null,
-                        ),
-                        child: isSelected ? const Icon(Icons.check, size: 14, color: Colors.white) : null,
+                          for (final mood in _moodChips)
+                            _bgChip(
+                              context,
+                              label: '${_moodEmoji[mood] ?? '🎨'} $mood',
+                              selected: _wallpaperMood == mood,
+                              onTap: () => setState(() => _wallpaperMood = mood),
+                            ),
+                          const SizedBox(width: 4),
+                          GestureDetector(
+                            onTap: _pickBackgroundImage,
+                            child: Container(
+                              margin: const EdgeInsets.only(right: 8),
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                              decoration: BoxDecoration(
+                                color: _customBgImageFile != null
+                                    ? AppConstants.goldColor.withOpacity(0.16)
+                                    : col.card,
+                                borderRadius: BorderRadius.circular(99),
+                                border: Border.all(
+                                  color: _customBgImageFile != null
+                                      ? AppConstants.goldColor
+                                      : col.border,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.add_photo_alternate_outlined,
+                                      size: 14,
+                                      color: _customBgImageFile != null
+                                          ? AppConstants.goldColor
+                                          : col.muted),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    'Gallery',
+                                    style: GoogleFonts.dmSans(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: _customBgImageFile != null
+                                          ? AppConstants.goldColor
+                                          : col.muted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                    );
-                  },
+                    ),
+                    // ── Row 2: color swatches (Colors mode) or wallpaper
+                    // thumbnails (mood mode) ──
+                    SizedBox(
+                      height: 58,
+                      child: _wallpaperMood == null
+                          ? ListView.separated(
+                              scrollDirection: Axis.horizontal,
+                              padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+                              itemCount: _bgColors.length,
+                              separatorBuilder: (_, __) => const SizedBox(width: 8),
+                              itemBuilder: (context, index) {
+                                final color = _bgColors[index];
+                                final hexStr =
+                                    '#${color.value.toRadixString(16).substring(2).toUpperCase()}';
+                                final isSelected = _customBgImageFile == null &&
+                                    _bgWallpaperUrl == null &&
+                                    _backgroundColor == hexStr;
+                                return GestureDetector(
+                                  onTap: () => setState(() {
+                                    _backgroundColor = hexStr;
+                                    _customBgImageFile = null;
+                                    _bgWallpaperUrl = null;
+                                  }),
+                                  child: Container(
+                                    width: 28,
+                                    height: 28,
+                                    decoration: BoxDecoration(
+                                      color: color,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: isSelected
+                                            ? AppConstants.goldColor
+                                            : col.border,
+                                        width: isSelected ? 2.5 : 1,
+                                      ),
+                                      boxShadow: isSelected
+                                          ? [BoxShadow(color: AppConstants.goldColor.withValues(alpha: 0.4), blurRadius: 6)]
+                                          : null,
+                                    ),
+                                    child: isSelected
+                                        ? const Icon(Icons.check, size: 14, color: Colors.white)
+                                        : null,
+                                  ),
+                                );
+                              },
+                            )
+                          : _moodWallpapers.isEmpty
+                              ? Center(
+                                  child: Text(
+                                    'No $_wallpaperMood wallpapers yet',
+                                    style: GoogleFonts.dmSans(
+                                        fontSize: 12, color: col.muted),
+                                  ),
+                                )
+                              : ListView.separated(
+                                  scrollDirection: Axis.horizontal,
+                                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+                                  itemCount: _moodWallpapers.length,
+                                  separatorBuilder: (_, __) => const SizedBox(width: 8),
+                                  itemBuilder: (context, i) {
+                                    final wp = _moodWallpapers[i];
+                                    final url = (wp['image_url'] ?? '') as String;
+                                    if (url.isEmpty) return const SizedBox.shrink();
+                                    final selected = _bgWallpaperUrl == url &&
+                                        _customBgImageFile == null;
+                                    return GestureDetector(
+                                      onTap: () => setState(() {
+                                        _bgWallpaperUrl = url;
+                                        _customBgImageFile = null;
+                                      }),
+                                      child: Container(
+                                        width: 42,
+                                        height: 42,
+                                        decoration: BoxDecoration(
+                                          borderRadius: BorderRadius.circular(10),
+                                          border: Border.all(
+                                            color: selected
+                                                ? AppConstants.goldColor
+                                                : col.border,
+                                            width: selected ? 2.5 : 1,
+                                          ),
+                                          image: DecorationImage(
+                                            image: NetworkImage(url),
+                                            fit: BoxFit.cover,
+                                          ),
+                                          boxShadow: selected
+                                              ? [BoxShadow(color: AppConstants.goldColor.withValues(alpha: 0.4), blurRadius: 6)]
+                                              : null,
+                                        ),
+                                        child: selected
+                                            ? const Icon(Icons.check, size: 14, color: Colors.white)
+                                            : null,
+                                      ),
+                                    );
+                                  },
+                                ),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -850,9 +1041,22 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
                         fit: BoxFit.cover,
                       ),
                     )
-                  : BoxDecoration(
-                      color: Color(int.parse(_backgroundColor.replaceAll('#', '0xFF'))),
-                    ),
+                  : _bgWallpaperUrl != null
+                      ? BoxDecoration(
+                          image: DecorationImage(
+                            image: NetworkImage(_bgWallpaperUrl!),
+                            fit: BoxFit.cover,
+                          ),
+                        )
+                      : BoxDecoration(
+                          color: Color(int.parse(_backgroundColor.replaceAll('#', '0xFF'))),
+                        ),
+              // Task 66 — soft scrim behind the text when a wallpaper is on,
+              // so white poetry text stays readable on bright backgrounds.
+              foregroundDecoration:
+                  _customBgImageFile == null && _bgWallpaperUrl != null
+                      ? BoxDecoration(color: Colors.black.withOpacity(0.28))
+                      : null,
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 24),
                 child: ListView(

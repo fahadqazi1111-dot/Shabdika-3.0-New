@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../services/auth_service.dart';
 import '../utils/constants.dart';
 import '../utils/app_theme.dart';
@@ -103,6 +104,9 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     SupabaseService.newPostNotifier.addListener(_onNewPost);
     ProfileScreen.profileRefreshNotifier.addListener(_onProfileRefresh);
     SupabaseService.postMadePrivateNotifier.addListener(_onPostMadePrivate);
+    // Task 66 — pin/unpin from ANY screen reloads the pinned list immediately,
+    // so the freshly pinned post jumps to the top of the grid right away.
+    SupabaseService.pinnedChangedNotifier.addListener(_onPinnedChanged);
     // Immediate check: handles case where profileNotifier fired before this
     // widget was mounted (e.g. profile was loaded in main() before runApp).
     WidgetsBinding.instance.addPostFrameCallback((_) => _onAuthProfileChanged());
@@ -126,6 +130,13 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     final postId = SupabaseService.postMadePrivateNotifier.value;
     if (postId == null || !mounted) return;
     setState(() => _localPrivatizedIds.add(postId));
+  }
+
+  void _onPinnedChanged() {
+    if (!mounted) return;
+    _reloadPinned();
+    // Also nudge the tab so pinned-first order recomputes in the same frame.
+    setState(() {});
   }
 
   void _onPostDeleted() {
@@ -364,220 +375,312 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     SupabaseService.newPostNotifier.removeListener(_onNewPost);
     ProfileScreen.profileRefreshNotifier.removeListener(_onProfileRefresh);
     SupabaseService.postMadePrivateNotifier.removeListener(_onPostMadePrivate);
+    SupabaseService.pinnedChangedNotifier.removeListener(_onPinnedChanged);
     _tabController?.dispose();
     super.dispose();
   }
 
+  // ── Task 66 — premium, fully-scrollable settings sheet ────────────────────
+  // The old sheet was a fixed-height Column: on most phones the bottom tiles
+  // (Delete Account / Logout) rendered BELOW the visible area and couldn't be
+  // reached — which also made "Logout" look broken. Now: scrollable body,
+  // grouped sections, guaranteed-navigation logout.
   void _showSettings() {
     final outerCtx = context;
-    showModalBottomSheet(
+    final profile = AuthService.instance.currentProfile;
+    showModalBottomSheet<void>(
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (sheetCtx) => StatefulBuilder(
-        builder: (sheetCtx, setSheetState) {
-          bool isPrivate = AuthService.instance.currentProfile?.isPrivate ?? false;
+      builder: (sheetCtx) {
+        final col = AppColors.of(sheetCtx);
+        return StatefulBuilder(
+          builder: (sheetCtx, setSheetState) {
+            bool isPrivate = AuthService.instance.currentProfile?.isPrivate ?? false;
 
-          Future<void> handlePrivacyToggle() async {
-            final newValue = !isPrivate;
-            final confirmed = await showDialog<bool>(
-              context: outerCtx,
-              builder: (dlgCtx) => AlertDialog(
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-                title: Row(
-                  children: [
-                    Icon(
-                      newValue ? Icons.lock_rounded : Icons.public_rounded,
-                      color: newValue ? AppConstants.inkColor : AppConstants.goldColor,
-                      size: 22,
+            Future<void> handlePrivacyToggle() async {
+              final newValue = !isPrivate;
+              final confirmed = await showDialog<bool>(
+                context: outerCtx,
+                builder: (dlgCtx) => AlertDialog(
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                  title: Row(
+                    children: [
+                      Icon(
+                        newValue ? Icons.lock_rounded : Icons.public_rounded,
+                        color: newValue ? AppConstants.inkColor : AppConstants.goldColor,
+                        size: 22,
+                      ),
+                      const SizedBox(width: 10),
+                      Text(
+                        newValue ? "Make Profile Private?" : "Make Profile Public?",
+                        style: GoogleFonts.playfairDisplay(fontWeight: FontWeight.bold, fontSize: 17),
+                      ),
+                    ],
+                  ),
+                  content: Text(
+                    newValue
+                        ? "Only your approved followers will be able to see your posts. New follow requests will need your approval."
+                        : "Anyone on शब्दिका will be able to see your posts in the feed and on your profile.",
+                    style: GoogleFonts.dmSans(fontSize: 14, height: 1.5),
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(dlgCtx, false),
+                      child: Text("Cancel", style: GoogleFonts.dmSans(color: AppConstants.mutedColor, fontWeight: FontWeight.w600)),
                     ),
-                    const SizedBox(width: 10),
-                    Text(
-                      newValue ? "Make Profile Private?" : "Make Profile Public?",
-                      style: GoogleFonts.playfairDisplay(fontWeight: FontWeight.bold, fontSize: 17),
+                    ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: newValue ? AppConstants.inkColor : AppConstants.goldColor,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                      ),
+                      onPressed: () => Navigator.pop(dlgCtx, true),
+                      child: Text(
+                        newValue ? "Make Private" : "Make Public",
+                        style: GoogleFonts.dmSans(color: Colors.white, fontWeight: FontWeight.bold),
+                      ),
                     ),
                   ],
                 ),
-                content: Text(
-                  newValue
-                      ? "Only your approved followers will be able to see your posts. New follow requests will need your approval."
-                      : "Anyone on शब्दिका will be able to see your posts in the feed and on your profile.",
-                  style: GoogleFonts.dmSans(fontSize: 14, height: 1.5),
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(dlgCtx, false),
-                    child: Text("Cancel", style: GoogleFonts.dmSans(color: AppConstants.mutedColor, fontWeight: FontWeight.w600)),
-                  ),
-                  ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: newValue ? AppConstants.inkColor : AppConstants.goldColor,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
-                    onPressed: () => Navigator.pop(dlgCtx, true),
-                    child: Text(
-                      newValue ? "Make Private" : "Make Public",
-                      style: GoogleFonts.dmSans(color: Colors.white, fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                ],
-              ),
-            );
+              );
 
-            if (confirmed == true) {
-              await SupabaseService.instance.updateProfilePrivacy(newValue);
-              await AuthService.instance.loadProfile();
-              setSheetState(() {});
+              if (confirmed == true) {
+                await SupabaseService.instance.updateProfilePrivacy(newValue);
+                await AuthService.instance.loadProfile();
+                setSheetState(() {});
+              }
             }
-          }
 
-          return Container(
-            decoration: BoxDecoration(
-              color: AppColors.of(sheetCtx).surface,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-            ),
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 40),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Center(child: Container(width: 40, height: 4, decoration: BoxDecoration(color: AppColors.of(sheetCtx).border, borderRadius: BorderRadius.circular(2)))),
-                const SizedBox(height: 20),
-                Text("Settings", style: GoogleFonts.playfairDisplay(fontSize: 22, fontWeight: FontWeight.bold, color: AppColors.of(sheetCtx).text)),
-                const SizedBox(height: 20),
-                _buildSettingsOption(
-                  icon: Icons.person_outline_rounded,
-                  label: "Edit Profile",
-                  onTap: () {
-                    Navigator.pop(sheetCtx);
-                    Navigator.push(outerCtx, MaterialPageRoute(builder: (_) => const EditProfileScreen()));
-                  },
-                ),
-                const SizedBox(height: 12),
-                // ── Task 63 — manage pinned posts (the pinned tiles now live
-                // inside the grid, so management moved into Settings) ──
-                _buildSettingsOption(
-                  icon: Icons.push_pin_rounded,
-                  label: "Manage Pinned Posts",
-                  onTap: () {
-                    Navigator.pop(sheetCtx);
-                    showModalBottomSheet(
-                      context: outerCtx,
-                      isScrollControlled: true,
-                      backgroundColor: Colors.transparent,
-                      builder: (_) => PinnedPostsManagerSheet(
-                        posts: List<PostModel>.from(_pinnedPosts),
-                        onChanged: _reloadPinned,
-                      ),
-                    ).then((_) => _reloadPinned());
-                  },
-                ),
-                const SizedBox(height: 12),
-                // ── Privacy toggle ────────────────────────────────────────
-                GestureDetector(
-                  onTap: handlePrivacyToggle,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                    decoration: BoxDecoration(
-                      color: AppConstants.inkColor.withOpacity(0.05),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: AppConstants.inkColor.withOpacity(0.12)),
+            Widget sectionLabel(String text) => Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 18, 4, 8),
+                  child: Text(
+                    text,
+                    style: GoogleFonts.dmSans(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 1.6,
+                      color: col.muted,
                     ),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 40, height: 40,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: AppConstants.inkColor.withOpacity(0.1),
-                          ),
-                          child: Icon(
-                            isPrivate ? Icons.lock_rounded : Icons.public_rounded,
-                            color: AppConstants.inkColor,
-                            size: 20,
-                          ),
+                  ),
+                );
+
+            return Container(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(sheetCtx).size.height * 0.88,
+              ),
+              decoration: BoxDecoration(
+                color: col.surface,
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+              ),
+              child: SafeArea(
+                top: false,
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 18),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 40,
+                          height: 4,
+                          decoration: BoxDecoration(color: col.border, borderRadius: BorderRadius.circular(2)),
                         ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                      ),
+                      const SizedBox(height: 16),
+                      // ── Identity header ───────────────────────────────────
+                      Row(
+                        children: [
+                          UserAvatar(
+                            name: profile?.name ?? 'Writer',
+                            imageUrl: profile?.profileImageUrl,
+                            radius: 22,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  profile?.name ?? 'Writer',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: GoogleFonts.playfairDisplay(fontSize: 18, fontWeight: FontWeight.bold, color: col.text),
+                                ),
+                                if ((profile?.username ?? '').isNotEmpty)
+                                  Text(
+                                    '@${profile!.username}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: GoogleFonts.dmSans(fontSize: 12.5, color: AppConstants.goldColor, fontWeight: FontWeight.w600),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      sectionLabel("ACCOUNT"),
+                      _buildSettingsOption(
+                        icon: Icons.person_outline_rounded,
+                        label: "Edit Profile",
+                        subtitle: "Name, bio, photo and links",
+                        onTap: () {
+                          Navigator.pop(sheetCtx);
+                          Navigator.push(outerCtx, MaterialPageRoute(builder: (_) => const EditProfileScreen()));
+                        },
+                      ),
+                      const SizedBox(height: 10),
+                      // ── Task 63 — manage pinned posts (the pinned tiles now
+                      // live inside the grid, so management moved into Settings) ──
+                      _buildSettingsOption(
+                        icon: Icons.push_pin_rounded,
+                        label: "Manage Pinned Posts",
+                        subtitle: "Arrange or unpin your top 3",
+                        onTap: () {
+                          Navigator.pop(sheetCtx);
+                          showModalBottomSheet(
+                            context: outerCtx,
+                            isScrollControlled: true,
+                            backgroundColor: Colors.transparent,
+                            builder: (_) => PinnedPostsManagerSheet(
+                              posts: List<PostModel>.from(_pinnedPosts),
+                              onChanged: _reloadPinned,
+                            ),
+                          ).then((_) => _reloadPinned());
+                        },
+                      ),
+                      const SizedBox(height: 10),
+                      _buildSettingsOption(
+                        icon: Icons.lock_outline_rounded,
+                        label: "Change Password",
+                        subtitle: "Update your login password",
+                        onTap: () {
+                          Navigator.pop(sheetCtx);
+                          _changePassword();
+                        },
+                      ),
+                      sectionLabel("PRIVACY"),
+                      // ── Privacy toggle ────────────────────────────────────
+                      GestureDetector(
+                        onTap: handlePrivacyToggle,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                          decoration: BoxDecoration(
+                            color: AppConstants.inkColor.withOpacity(0.05),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: AppConstants.inkColor.withOpacity(0.12)),
+                          ),
+                          child: Row(
                             children: [
-                              Text(
-                                isPrivate ? "Private Account" : "Public Account",
-                                style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 15, color: AppColors.of(sheetCtx).text),
+                              Container(
+                                width: 40, height: 40,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: AppConstants.inkColor.withOpacity(0.1),
+                                ),
+                                child: Icon(
+                                  isPrivate ? Icons.lock_rounded : Icons.public_rounded,
+                                  color: AppConstants.inkColor,
+                                  size: 20,
+                                ),
                               ),
-                              Text(
-                                isPrivate
-                                    ? "Only followers can see your posts"
-                                    : "Anyone can see your posts",
-                                style: GoogleFonts.dmSans(fontSize: 12, color: AppColors.of(sheetCtx).muted),
+                              const SizedBox(width: 14),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      isPrivate ? "Private Account" : "Public Account",
+                                      style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 15, color: col.text),
+                                    ),
+                                    Text(
+                                      isPrivate
+                                          ? "Only followers can see your posts"
+                                          : "Anyone can see your posts",
+                                      style: GoogleFonts.dmSans(fontSize: 12, color: col.muted),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Switch(
+                                value: isPrivate,
+                                onChanged: (_) => handlePrivacyToggle(),
+                                activeColor: AppConstants.inkColor,
+                                activeTrackColor: AppConstants.inkColor.withOpacity(0.4),
+                                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                               ),
                             ],
                           ),
                         ),
-                        Switch(
-                          value: isPrivate,
-                          onChanged: (_) => handlePrivacyToggle(),
-                          activeColor: AppConstants.inkColor,
-                          activeTrackColor: AppConstants.inkColor.withOpacity(0.4),
-                          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      const SizedBox(height: 10),
+                      _buildSettingsOption(
+                        icon: Icons.shield_outlined,
+                        label: "Privacy & Security",
+                        subtitle: "Calls, blocked accounts and more",
+                        onTap: () {
+                          Navigator.pop(sheetCtx);
+                          _showPrivacySecuritySheet();
+                        },
+                      ),
+                      sectionLabel("SESSION"),
+                      // ── Task 66 — Logout now ALWAYS works: robust sign-out
+                      // (survives a network hiccup), clears the isLoggedIn
+                      // flag, and navigates via the ROOT navigator.
+                      SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppConstants.roseColor.withOpacity(0.10),
+                            foregroundColor: AppConstants.roseColor,
+                            elevation: 0,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              side: BorderSide(color: AppConstants.roseColor.withOpacity(0.35)),
+                            ),
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                          ),
+                          icon: const Icon(Icons.logout_rounded, size: 20),
+                          label: Text(
+                            "Logout",
+                            style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 15),
+                          ),
+                          onPressed: () {
+                            Navigator.pop(sheetCtx);
+                            _confirmLogout();
+                          },
                         ),
-                      ],
-                    ),
+                      ),
+                      sectionLabel("DANGER ZONE"),
+                      _buildSettingsOption(
+                        icon: Icons.pause_circle_outline_rounded,
+                        label: "Deactivate Account",
+                        subtitle: "Temporarily hide your account",
+                        color: Colors.orange,
+                        onTap: () {
+                          Navigator.pop(sheetCtx);
+                          _confirmDeactivate();
+                        },
+                      ),
+                      const SizedBox(height: 10),
+                      _buildSettingsOption(
+                        icon: Icons.delete_forever_rounded,
+                        label: "Delete Account Permanently",
+                        subtitle: "This cannot be undone",
+                        color: Colors.red,
+                        onTap: () {
+                          Navigator.pop(sheetCtx);
+                          _confirmDeleteAccount();
+                        },
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(height: 12),
-                _buildSettingsOption(
-                  icon: Icons.lock_outline_rounded,
-                  label: "Change Password",
-                  onTap: () {
-                    Navigator.pop(sheetCtx);
-                    _changePassword();
-                  },
-                ),
-                const SizedBox(height: 12),
-                _buildSettingsOption(
-                  icon: Icons.shield_outlined,
-                  label: "Privacy & Security",
-                  onTap: () {
-                    Navigator.pop(sheetCtx);
-                    _showPrivacySecuritySheet();
-                  },
-                ),
-                const SizedBox(height: 12),
-                _buildSettingsOption(
-                  icon: Icons.pause_circle_outline_rounded,
-                  label: "Deactivate Account",
-                  color: Colors.orange,
-                  onTap: () {
-                    Navigator.pop(sheetCtx);
-                    _confirmDeactivate();
-                  },
-                ),
-                const SizedBox(height: 12),
-                _buildSettingsOption(
-                  icon: Icons.delete_forever_rounded,
-                  label: "Delete Account Permanently",
-                  color: Colors.red,
-                  onTap: () {
-                    Navigator.pop(sheetCtx);
-                    _confirmDeleteAccount();
-                  },
-                ),
-                const SizedBox(height: 12),
-                _buildSettingsOption(
-                  icon: Icons.logout_rounded,
-                  label: "Logout",
-                  color: AppConstants.roseColor,
-                  onTap: () {
-                    Navigator.pop(sheetCtx);
-                    _confirmLogout();
-                  },
-                ),
-              ],
-            ),
-          );
-        },
-      ),
+              ),
+            );
+          },
+        );
+      },
     );
   }
 
@@ -697,12 +800,19 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     );
   }
 
-  Widget _buildSettingsOption({required IconData icon, required String label, required VoidCallback onTap, Color? color}) {
+  Widget _buildSettingsOption({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+    Color? color,
+    String? subtitle,
+  }) {
     final c = color ?? AppConstants.goldColor;
+    final col = AppColors.of(context);
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
           color: c.withOpacity(0.05),
           borderRadius: BorderRadius.circular(14),
@@ -710,9 +820,31 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
         ),
         child: Row(
           children: [
-            Container(width: 40, height: 40, decoration: BoxDecoration(shape: BoxShape.circle, color: c.withOpacity(0.1)), child: Icon(icon, color: c, size: 20)),
+            Container(
+              width: 40, height: 40,
+              decoration: BoxDecoration(shape: BoxShape.circle, color: c.withOpacity(0.1)),
+              child: Icon(icon, color: c, size: 20),
+            ),
             const SizedBox(width: 14),
-            Text(label, style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 15, color: color ?? AppColors.of(context).text)),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(label, style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 15, color: color ?? col.text)),
+                  if (subtitle != null && subtitle.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.dmSans(fontSize: 11.5, color: col.muted),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Icon(Icons.chevron_right_rounded, size: 18, color: col.muted),
           ],
         ),
       ),
@@ -731,8 +863,19 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
           ElevatedButton(
             onPressed: () async {
               Navigator.pop(ctx);
-              await AuthService.instance.signOut();
-              if (mounted) Navigator.pushReplacementNamed(context, '/auth');
+              // Task 66 — logout must NEVER get stuck: sign-out errors (e.g.
+              // a flaky network) are swallowed and the navigation happens
+              // regardless, exactly like the side-menu logout.
+              try {
+                await AuthService.instance.signOut();
+              } catch (_) {}
+              try {
+                final prefs = await SharedPreferences.getInstance();
+                await prefs.setBool('isLoggedIn', false);
+              } catch (_) {}
+              if (!mounted) return;
+              Navigator.of(context, rootNavigator: true)
+                  .pushNamedAndRemoveUntil('/auth', (route) => false);
             },
             style: ElevatedButton.styleFrom(backgroundColor: AppConstants.inkColor, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
             child: Text("Logout", style: GoogleFonts.dmSans(color: Colors.white, fontWeight: FontWeight.bold)),

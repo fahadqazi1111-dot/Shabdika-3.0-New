@@ -1663,14 +1663,21 @@ class _StoryReplySheetState extends State<_StoryReplySheet> {
     if (text.isEmpty) return;
     setState(() => _sending = true);
     try {
-      await ChatService.instance.requestDm(widget.ownerUid, intro: text);
+      // Task 66 — replies ALWAYS reach the owner now: mutuals get the message
+      // directly in the chat, non-mutuals get it in their DM Requests folder
+      // (Instagram behaviour) — never a silent failure.
+      final kind = await ChatService.instance.requestStoryReply(widget.ownerUid, text);
       if (!mounted) return;
       Navigator.pop(context);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        content: Text('Reply sent to ${widget.ownerName}.',
-            style: GoogleFonts.dmSans()),
+        content: Text(
+          kind == 'request'
+              ? 'Reply sent — ${widget.ownerName} will find it in their message requests.'
+              : 'Reply sent to ${widget.ownerName}.',
+          style: GoogleFonts.dmSans(),
+        ),
         backgroundColor: AppConstants.inkColor,
       ));
     } catch (e) {

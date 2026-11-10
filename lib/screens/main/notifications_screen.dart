@@ -18,6 +18,7 @@ import '../../services/voice_call_service.dart';
 import '../call/voice_call_screen.dart';
 import '../../utils/app_theme.dart';
 import '../reels/reels_viewer_screen.dart';
+import '../chat/dm_list_screen.dart';
 
 
 
@@ -94,10 +95,24 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     );
     if (confirmed != true) return;
     setState(() => _deleting = true);
-    if (_allSelected) {
-      await SupabaseService.instance.deleteAllNotifications();
-    } else {
-      await SupabaseService.instance.deleteNotifications(_selectedIds.toList());
+    try {
+      if (_allSelected) {
+        await SupabaseService.instance.deleteAllNotifications();
+      } else {
+        await SupabaseService.instance.deleteNotifications(_selectedIds.toList());
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _deleting = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not delete right now — check your connection and try again.',
+              style: GoogleFonts.dmSans(color: Colors.white)),
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+      return;
     }
     if (!mounted) return;
     setState(() {
@@ -317,6 +332,12 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         actionText = 'mentioned you in their story';
         icon = Icons.alternate_email_rounded;
         iconColor = AppConstants.goldColor;
+        break;
+      case 'story_reply':
+        // Task 66 — someone replied to your story (lands in your DMs/Requests).
+        actionText = notification.content ?? 'replied to your story';
+        icon = Icons.mark_chat_read_rounded;
+        iconColor = Colors.teal.shade600;
         break;
       case 'story_repost':
         // Task 63 — someone shared your story into their story.
@@ -539,6 +560,11 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
               notification.type == 'follow_request' ||
               notification.type == 'follow_accepted') {
             navigateToSenderProfile();
+            return;
+          }
+          // Task 66 — story replies & DM pings open the messages inbox.
+          if (notification.type == 'story_reply' || notification.type == 'dm_request') {
+            Navigator.push(context, MaterialPageRoute(builder: (_) => const DmListScreen()));
             return;
           }
           if (notification.type == 'live_room' || notification.type == 'room_invite') {

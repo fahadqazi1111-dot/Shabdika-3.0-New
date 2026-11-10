@@ -54,6 +54,11 @@ class SupabaseService {
   // Emits the deleted post ID so any screen can remove it from local lists instantly.
   static final ValueNotifier<String?> postDeletedNotifier = ValueNotifier(null);
 
+  /// Task 66 — fired (counter bump) whenever a pin/unpin succeeds so profile
+  /// screens reload their pinned list IMMEDIATELY (the post jumps to the top
+  /// the moment you pin — no app restart, no 60 s poll wait).
+  static final ValueNotifier<int> pinnedChangedNotifier = ValueNotifier(0);
+
   // Emits a new active announcement so any screen can show a popup instantly.
   static final ValueNotifier<Map<String, dynamic>?> newAnnouncementNotifier = ValueNotifier(null);
 
@@ -3667,27 +3672,51 @@ class SupabaseService {
 
   /// Task 64 — selection-based inbox cleanup. Deletes exactly the chosen
   /// notification rows and refreshes the unread badge immediately.
+  /// Task 66 — ALSO patches the cached inbox list + pushes it to every
+  /// listening stream, so deleted items vanish INSTANTLY (previously the UI
+  /// kept showing them until the next 60 s poll — it looked like delete
+  /// "did nothing").
   Future<void> deleteNotifications(List<String> ids) async {
     final uid = currentUid;
     if (uid == null || ids.isEmpty) return;
+    final removed = Set<String>.from(ids);
     try {
       await _sb.from('notifications').delete()
           .eq('recipient_uid', uid).inFilter('id', ids);
+      _pruneCachedNotifications(uid, removed);
       await refreshNotificationBadge();
     } catch (e) {
       print('SupabaseService.deleteNotifications: $e');
+      rethrow;
     }
   }
 
   /// Task 64 — wipes every notification for the current user.
+  /// Task 66 — cache patch so the inbox empties instantly.
   Future<void> deleteAllNotifications() async {
     final uid = currentUid;
     if (uid == null) return;
     try {
       await _sb.from('notifications').delete().eq('recipient_uid', uid);
+      _pruneCachedNotifications(uid, null); // null = clear everything
       await refreshNotificationBadge();
     } catch (e) {
       print('SupabaseService.deleteAllNotifications: $e');
+      rethrow;
+    }
+  }
+
+  /// Task 66 — removes [removed] ids (or ALL rows when null) from the cached
+  /// notifications list and notifies every listening stream.
+  void _pruneCachedNotifications(String uid, Set<String>? removed) {
+    final key = 'notifs|$uid';
+    final cached = _cache[key];
+    if (cached is List<NotificationModel>) {
+      final kept = removed == null
+          ? const <NotificationModel>[]
+          : cached.where((n) => !removed.contains(n.id)).toList();
+      _cache[key] = List<NotificationModel>.from(kept);
+      _notifyPollStreams(key, _cache[key]);
     }
   }
 
@@ -5766,15 +5795,58 @@ class SupabaseService {
   }
 
   /// Pin/unpin toggle. Returns (ok, pinned, error?).
+  /// Task 66 — on success the local caches are patched so the pinned badge,
+  /// the 3-dots "Unpin" label and the pinned-first grid ALL update instantly.
   Future<(bool ok, bool pinned, String? error)> togglePinPost(String postId) async {
     try {
       final res = await _sb.rpc('toggle_pin_post', params: {'p_post_id': postId});
       final map = Map<String, dynamic>.from(res as Map);
-      return (map['ok'] == true, map['pinned'] == true, map['error'] as String?);
+      final ok = map['ok'] == true;
+      final pinned = map['pinned'] == true;
+      if (ok) {
+        _applyLocalPinState(postId, pinned);
+        pinnedChangedNotifier.value++;
+      }
+      return (ok, pinned, map['error'] as String?);
     } catch (e) {
       debugPrint('SupabaseService.togglePinPost: $e');
       return (false, false, 'Could not update pin. Try again.');
     }
+  }
+
+  /// Task 66 — instantly reflect a pin-state change in every cached posts
+  /// stream (profile grids + single-post detail) without waiting for the
+  /// next poll. The pinned timestamp is cosmetic here; the server remains
+  /// the source of truth on the next fetch.
+  void _applyLocalPinState(String postId, bool pinned) {
+    _cache.forEach((key, value) {
+      List<PostModel>? patched;
+      if (key.startsWith('uposts|') && value is List<PostModel>) {
+        final updated = value.map((p) => _patchPin(p, postId, pinned)).toList();
+        if (!identical(updated, value)) patched = updated;
+      } else if (key.startsWith('post|') && value is PostModel) {
+        final updated = _patchPin(value, postId, pinned);
+        if (updated != value) {
+          _cache[key] = updated;
+          _notifyPollStreams(key, updated);
+        }
+        return;
+      }
+      if (patched != null) {
+        _cache[key] = patched;
+        _notifyPollStreams(key, patched);
+      }
+    });
+  }
+
+  PostModel _patchPin(PostModel p, String postId, bool pinned) {
+    if (p.id != postId) return p;
+    if (pinned) {
+      return p.pinnedAt != null ? p : p.copyWith(pinnedAt: DateTime.now());
+    }
+    // copyWith cannot clear a nullable field — rebuild without pinned_at.
+    if (p.pinnedAt == null) return p;
+    return PostModel.fromSupabase(p.toSupabase());
   }
 
   /// Arranges the pinned posts (owner-chosen order). Returns error or null.
@@ -5785,6 +5857,89 @@ class SupabaseService {
     } catch (e) {
       debugPrint('SupabaseService.reorderPinnedPosts: $e');
       return 'Could not save the new order.';
+    }
+  }
+
+  // ---- 14. MOOD WALLPAPERS (Task 66 — poetry / ghazal editor) --------------
+
+  /// Mood categories the editor shows as filter chips. The admin can add
+  /// wallpapers under any of these (or a new mood string).
+  static const List<String> kWallpaperMoods = [
+    'Love', 'Sad', 'Motivation', 'Night', 'Nature', 'Festive', 'Devotional', 'Royal',
+  ];
+
+  /// Active wallpapers for the editor (all moods, sorted).
+  Future<List<Map<String, dynamic>>> getWallpapers() async {
+    try {
+      final data = await _sb.from('wallpapers').select()
+          .eq('is_active', true)
+          .order('sort', ascending: true)
+          .order('created_at', ascending: false);
+      return List<Map<String, dynamic>>.from(data);
+    } catch (e) {
+      debugPrint('SupabaseService.getWallpapers: $e');
+      return [];
+    }
+  }
+
+  /// Admin list — includes paused wallpapers.
+  Future<List<Map<String, dynamic>>> getAllWallpapers() async {
+    try {
+      final data = await _sb.from('wallpapers').select()
+          .order('mood', ascending: true)
+          .order('sort', ascending: true)
+          .order('created_at', ascending: false);
+      return List<Map<String, dynamic>>.from(data);
+    } catch (e) {
+      debugPrint('SupabaseService.getAllWallpapers: $e');
+      return [];
+    }
+  }
+
+  /// Admin — upload an image and register it under [mood]. Returns error or null.
+  Future<String?> addWallpaper({required String mood, required File file, String? title}) async {
+    try {
+      final path = 'wallpapers/${mood.toLowerCase().replaceAll(' ', '-')}/'
+          'admin-${DateTime.now().millisecondsSinceEpoch}';
+      final url = await uploadMedia(file: file, path: path, bucket: 'post_media');
+      await _sb.from('wallpapers').insert({
+        'mood': mood,
+        'title': title,
+        'image_url': url,
+        'file_path': path,
+        'is_active': true,
+      });
+      return null;
+    } catch (e) {
+      debugPrint('SupabaseService.addWallpaper: $e');
+      return 'Could not save the wallpaper. Try again.';
+    }
+  }
+
+  /// Admin — pause / resume a wallpaper (paused rows vanish from the editor).
+  Future<String?> setWallpaperActive(String id, bool active) async {
+    try {
+      await _sb.from('wallpapers').update({'is_active': active}).eq('id', id);
+      return null;
+    } catch (e) {
+      debugPrint('SupabaseService.setWallpaperActive: $e');
+      return 'Could not update the wallpaper.';
+    }
+  }
+
+  /// Admin — permanently remove a wallpaper (row + storage file).
+  Future<String?> deleteWallpaper(String id, String? filePath) async {
+    try {
+      await _sb.from('wallpapers').delete().eq('id', id);
+      if (filePath != null && filePath.isNotEmpty) {
+        try {
+          await _sb.storage.from('post_media').remove([filePath]);
+        } catch (_) {/* row already gone — fine */}
+      }
+      return null;
+    } catch (e) {
+      debugPrint('SupabaseService.deleteWallpaper: $e');
+      return 'Could not delete the wallpaper.';
     }
   }
 
