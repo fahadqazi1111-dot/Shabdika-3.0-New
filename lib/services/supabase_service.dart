@@ -98,8 +98,9 @@ class SupabaseService {
 
   /// Canonical cache key for a user's profile-grid posts stream.
   static String userPostsCacheKey(String uid,
-      {String? postType, String? privacy, String? status, int? limit}) =>
-      'uposts|$uid|${postType ?? ''}|${privacy ?? ''}|${status ?? ''}|${limit ?? 'all'}';
+      {String? postType, String? excludeType, String? privacy, String? status,
+      int? limit}) =>
+      'uposts|$uid|${postType ?? ''}|${excludeType ?? ''}|${privacy ?? ''}|${status ?? ''}|${limit ?? 'all'}';
 
   /// Canonical cache key for a post's comments stream.
   static String commentsCacheKey(String postId) => 'cmts|$postId';
@@ -1191,6 +1192,7 @@ class SupabaseService {
   Future<List<PostModel>> fetchUserPostsPage(
     String uid, {
     String? postType,
+    String? excludeType,
     String? privacy,
     String? status,
     int offset = 0,
@@ -1216,6 +1218,10 @@ class SupabaseService {
       }
       if (postType != null && postType != 'All') {
         query = query.eq('type', postType.toLowerCase());
+      }
+      // Task 63 — separate Posts / Reels profile tabs.
+      if (excludeType != null && excludeType.isNotEmpty) {
+        query = query.neq('type', excludeType);
       }
       final data = await query
           .order('created_at', ascending: false)
@@ -1287,9 +1293,9 @@ class SupabaseService {
     }
   }
 
-  Stream<List<PostModel>> getUserPostsStream(String uid, {String? postType, String? privacy, String? status, int? limit}) {
+  Stream<List<PostModel>> getUserPostsStream(String uid, {String? postType, String? excludeType, String? privacy, String? status, int? limit}) {
     return _pollStream<List<PostModel>>(
-      cacheKey: userPostsCacheKey(uid, postType: postType, privacy: privacy, status: status, limit: limit),
+      cacheKey: userPostsCacheKey(uid, postType: postType, excludeType: excludeType, privacy: privacy, status: status, limit: limit),
       defaultValue: [],
       fetch: () async {
         // Block non-followers from fetching posts of a private account.
@@ -1316,6 +1322,10 @@ class SupabaseService {
         }
         if (postType != null && postType != 'All') {
           query = query.eq('type', postType.toLowerCase());
+        }
+        // Task 63 — separate Posts / Reels profile tabs.
+        if (excludeType != null && excludeType.isNotEmpty) {
+          query = query.neq('type', excludeType);
         }
         // Shabdika 2.0: optional cap so profile grids stream only the first
         // page; older posts load via fetchUserPostsPage (infinite scroll).

@@ -159,11 +159,13 @@ class StoriesService {
     return null;
   }
 
-  /// Post a 24-hour story. Returns the new story id.
+  /// Post a 24-hour story. Returns the new story id. [mentions] tags other
+  /// users (Instagram-style) — each gets a 'story_mention' notification.
   Future<String> createStory({
     required String content,
     String backgroundKey = 'midnight',
     String? linkPostId,
+    List<Map<String, String>> mentions = const [],
   }) async {
     if (content.trim().isEmpty) {
       throw StoriesException('Story cannot be empty');
@@ -179,6 +181,11 @@ class StoriesService {
       'p_content': content,
       'p_background_key': backgroundKey,
       'p_link_post_id': linkPostId,
+      'p_mentions': mentions.map((m) => {
+            'uid': m['uid'],
+            'name': m['name'],
+            'username': m['username'],
+          }).toList(),
     });
     _invalidateFeed();
     return res?.toString() ?? '';
@@ -191,6 +198,16 @@ class StoriesService {
   Future<String> sharePostToStory(String postId) async {
     final res =
         await _rpc('create_post_share_story', {'p_post_id': postId});
+    _invalidateFeed();
+    return res?.toString() ?? '';
+  }
+
+  /// Task 63 — share SOMEONE'S STORY to your own story (Instagram-style
+  /// story repost). The server snapshots the original into a fresh 24-hour
+  /// story of yours and notifies its author. Returns the new story id.
+  Future<String> shareStoryToMyStory(String storyId) async {
+    final res =
+        await _rpc('create_story_repost', {'p_story_id': storyId});
     _invalidateFeed();
     return res?.toString() ?? '';
   }
@@ -252,6 +269,16 @@ class StoryModel {
   final String? sharedPostAuthorUsername;
   final bool sharedPostAuthorVerified;
 
+  // Task 63 — tagged people (Instagram-style mentions).
+  final List<StoryMention> mentions;
+
+  // Task 63 — story repost: this story is a snapshot of ANOTHER user's
+  // story shared into the current author's story.
+  final String? sharedStoryId;
+  final String? sharedStoryAuthorUid;
+  final String? sharedStoryAuthorName;
+  final String? sharedStoryAuthorImage;
+
   const StoryModel({
     required this.id,
     required this.content,
@@ -276,11 +303,16 @@ class StoryModel {
     this.sharedPostAuthorImage,
     this.sharedPostAuthorUsername,
     this.sharedPostAuthorVerified = false,
+    this.mentions = const [],
+    this.sharedStoryId,
+    this.sharedStoryAuthorUid,
+    this.sharedStoryAuthorName,
+    this.sharedStoryAuthorImage,
   });
 
-  /// True when this story embeds a shared post/reel with a live snapshot.
-  bool get hasSharedPost =>
-      sharedPostId != null && sharedPostId!.isNotEmpty;
+  /// True when this story is a repost of another user's story (Task 63).
+  bool get hasSharedStory =>
+      sharedStoryId != null && sharedStoryId!.isNotEmpty;
 
   /// Time left before the story expires, clamped at zero once expired.
   Duration get remaining {
@@ -317,6 +349,48 @@ class StoryModel {
       sharedPostAuthorImage: map['sp_author_image']?.toString(),
       sharedPostAuthorUsername: map['sp_author_username']?.toString(),
       sharedPostAuthorVerified: map['sp_author_verified'] == true,
+      mentions: _mentionsOf(map['mentions']),
+      sharedStoryId: map['ss_id']?.toString(),
+      sharedStoryAuthorUid: map['ss_author_uid']?.toString(),
+      sharedStoryAuthorName: map['ss_author_name']?.toString(),
+      sharedStoryAuthorImage: map['ss_author_image']?.toString(),
+    );
+  }
+
+  static List<StoryMention> _mentionsOf(dynamic raw) {
+    final out = <StoryMention>[];
+    if (raw is List) {
+      for (final item in raw) {
+        if (item is Map) {
+          out.add(StoryMention.fromMap(Map<String, dynamic>.from(item)));
+        }
+      }
+    }
+    return out;
+  }
+}
+
+/// Task 63 — a user tagged in a story (server snapshots name/username/
+/// image at post time so chips render without extra lookups).
+class StoryMention {
+  final String uid;
+  final String? name;
+  final String? username;
+  final String? image;
+
+  const StoryMention({
+    required this.uid,
+    this.name,
+    this.username,
+    this.image,
+  });
+
+  factory StoryMention.fromMap(Map<String, dynamic> map) {
+    return StoryMention(
+      uid: map['uid']?.toString() ?? '',
+      name: map['name']?.toString(),
+      username: map['username']?.toString(),
+      image: map['image']?.toString(),
     );
   }
 }

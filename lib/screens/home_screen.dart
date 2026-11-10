@@ -224,7 +224,9 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
   void _setupTabs(String? currentUid) {
     if (_targetUid == null) return;
     _isOwner = _targetUid == currentUid;
-    _tabController = TabController(length: _isOwner ? 5 : 2, vsync: this);
+    // Task 63 — separate Posts / Reels tabs (Instagram-style): everyone gets
+    // Posts + Reels + Reposts; owners keep Private / Drafts / Saved too.
+    _tabController = TabController(length: _isOwner ? 6 : 3, vsync: this);
     _tabController!.addListener(() {
       if (_isSelectionMode && _tabController!.indexIsChanging && mounted) {
         setState(() { _isSelectionMode = false; _selectedPostIds.clear(); });
@@ -448,6 +450,25 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                   onTap: () {
                     Navigator.pop(sheetCtx);
                     Navigator.push(outerCtx, MaterialPageRoute(builder: (_) => const EditProfileScreen()));
+                  },
+                ),
+                const SizedBox(height: 12),
+                // ── Task 63 — manage pinned posts (the pinned tiles now live
+                // inside the grid, so management moved into Settings) ──
+                _buildSettingsOption(
+                  icon: Icons.push_pin_rounded,
+                  label: "Manage Pinned Posts",
+                  onTap: () {
+                    Navigator.pop(sheetCtx);
+                    showModalBottomSheet(
+                      context: outerCtx,
+                      isScrollControlled: true,
+                      backgroundColor: Colors.transparent,
+                      builder: (_) => PinnedPostsManagerSheet(
+                        posts: List<PostModel>.from(_pinnedPosts),
+                        onChanged: _reloadPinned,
+                      ),
+                    ).then((_) => _reloadPinned());
                   },
                 ),
                 const SizedBox(height: 12),
@@ -1152,9 +1173,16 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                 : TabBarView(
               controller: _tabController!,
               children: [
+                // Task 63 — Posts tab: everything EXCEPT reels.
                 (!_isOwner && user.isPrivate)
                     ? _buildPrivacyGatedGrid()
-                    : _buildInstagramGrid(_targetUid!, privacy: 'public'),
+                    : _buildInstagramGrid(_targetUid!,
+                        privacy: 'public', excludeReels: true),
+                // Task 63 — Reels tab: reels only.
+                _buildInstagramGrid(_targetUid!,
+                    privacy: 'public',
+                    postType: 'reel',
+                    emptyLabel: 'No reels yet'),
                 _buildRepostsGrid(_targetUid!),
                 if (_isOwner) ...[
                   _buildInstagramGrid(_targetUid!, privacy: 'private'),
@@ -1540,6 +1568,8 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
         unselectedLabelColor: Colors.grey.shade400,
         tabs: [
           const Tab(icon: Icon(Icons.grid_on_rounded, size: 22)),
+          // Task 63 — dedicated Reels tab.
+          const Tab(icon: Icon(Icons.movie_creation_rounded, size: 22)),
           const Tab(icon: Icon(Icons.repeat_rounded, size: 22)),
           if (_isOwner) ...[
             const Tab(icon: Icon(Icons.lock_outline_rounded, size: 22)),
@@ -1568,169 +1598,26 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     if (mounted) setState(() => _pinnedPosts = posts);
   }
 
-  void _openPinnedPost(PostModel post) {
-    if (post.type == 'reel') {
-      Navigator.push(context, MaterialPageRoute(builder: (_) => ReelsViewerScreen(initialPostId: post.id)));
-      return;
-    }
-    Navigator.push(context, MaterialPageRoute(builder: (_) => PostDetailScreen(post: post)));
-  }
-
-  Widget _buildPinnedStrip(String uid) {
-    final col = AppColors.of(context);
-    return Container(
-      margin: const EdgeInsets.fromLTRB(2, 4, 2, 4),
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-      decoration: BoxDecoration(
-        color: col.card,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: col.border.withValues(alpha: 0.6)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(Icons.push_pin, size: 14, color: AppConstants.goldColor),
-              const SizedBox(width: 6),
-              Text(
-                "Pinned",
-                style: GoogleFonts.dmSans(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.bold,
-                    color: col.text,
-                    letterSpacing: 0.3),
-              ),
-              const Spacer(),
-              if (_isOwner)
-                GestureDetector(
-                  onTap: () async {
-                    await showModalBottomSheet(
-                      context: context,
-                      isScrollControlled: true,
-                      backgroundColor: Colors.transparent,
-                      builder: (_) => PinnedPostsManagerSheet(
-                        posts: List<PostModel>.from(_pinnedPosts),
-                        onChanged: _reloadPinned,
-                      ),
-                    );
-                    _reloadPinned();
-                  },
-                  child: Row(
-                    children: [
-                      Text(
-                        "Manage",
-                        style: GoogleFonts.dmSans(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                            color: AppConstants.goldColor),
-                      ),
-                      const SizedBox(width: 2),
-                      const Icon(Icons.chevron_right_rounded,
-                          size: 16, color: AppConstants.goldColor),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          SizedBox(
-            height: 112,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: _pinnedPosts.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (context, i) {
-                final post = _pinnedPosts[i];
-                final hasCover =
-                    post.coverImageUrl != null && post.coverImageUrl!.isNotEmpty;
-                return GestureDetector(
-                  onTap: () => _openPinnedPost(post),
-                  child: SizedBox(
-                    width: 112,
-                    child: Stack(
-                      children: [
-                        Positioned.fill(
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(12),
-                            child: hasCover
-                                ? Image.network(
-                                    post.coverImageUrl!,
-                                    fit: BoxFit.cover,
-                                    errorBuilder: (_, __, ___) => Container(
-                                      color: AppConstants.goldColor.withValues(alpha: 0.10),
-                                      child: const Icon(Icons.article_rounded,
-                                          color: AppConstants.goldColor),
-                                    ),
-                                  )
-                                : Container(
-                                    color: AppConstants.goldColor.withValues(alpha: 0.10),
-                                    padding: const EdgeInsets.all(8),
-                                    alignment: Alignment.center,
-                                    child: Text(
-                                      (post.caption ?? post.title ?? post.content ?? '✍️')
-                                          .trim(),
-                                      maxLines: 4,
-                                      overflow: TextOverflow.ellipsis,
-                                      textAlign: TextAlign.center,
-                                      style: GoogleFonts.dmSans(
-                                          fontSize: 10.5,
-                                          color: col.text,
-                                          fontWeight: FontWeight.w600),
-                                    ),
-                                  ),
-                          ),
-                        ),
-                        // Type badge
-                        if (post.type == 'reel' || post.type == 'audio')
-                          Positioned(
-                            top: 6,
-                            right: 6,
-                            child: Icon(
-                              post.type == 'reel'
-                                  ? Icons.play_circle_fill_rounded
-                                  : Icons.graphic_eq_rounded,
-                              size: 18,
-                              color: Colors.white,
-                              shadows: const [
-                                Shadow(color: Colors.black54, blurRadius: 4)
-                              ],
-                            ),
-                          ),
-                        // Pin badge
-                        Positioned(
-                          left: 6,
-                          bottom: 6,
-                          child: Container(
-                            padding: const EdgeInsets.all(3),
-                            decoration: BoxDecoration(
-                              color: Colors.black.withValues(alpha: 0.45),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: const Icon(Icons.push_pin,
-                                size: 12, color: Colors.white),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildInstagramGrid(String uid, {String? privacy, String? status}) {
-    final gridKey = '${privacy ?? ''}|${status ?? ''}';
-    // Task 58: pinned strip lives on the public grid only.
-    if (privacy == 'public' || privacy == null) {
+  Widget _buildInstagramGrid(String uid,
+      {String? privacy, String? status, String? postType, bool excludeReels = false, String? emptyLabel}) {
+    final gridKey =
+        '${postType ?? ''}|${excludeReels ? 'no-reel' : ''}|${privacy ?? ''}|${status ?? ''}';
+    // Task 63 — pinned posts live INSIDE the grid as the FIRST tiles (no more
+    // separate strip), so a freshly pinned post really moves to the top for
+    // the owner AND visitors. Reel pins surface on the Reels tab, all other
+    // pinned posts on the Posts tab.
+    final bool showPinned = privacy == 'public' || privacy == null;
+    if (showPinned) {
       _ensurePinnedLoaded(uid);
     }
     return StreamBuilder<List<PostModel>>(
-      stream: SupabaseService.instance.getUserPostsStream(uid, privacy: privacy, status: status, limit: _gridPageSize),
+      stream: SupabaseService.instance.getUserPostsStream(
+        uid,
+        postType: postType,
+        excludeType: excludeReels ? 'reel' : null,
+        privacy: privacy,
+        status: status,
+        limit: _gridPageSize),
       builder: (context, snapshot) {
         final posts = (snapshot.data ?? [])
             .where((p) =>
@@ -1743,12 +1630,26 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
         // Only trust "No posts yet" AFTER the first real fetch completed.
         // Before that the stream's placeholder [] would flash the empty state
         // on slow connections, even when the user has many posts.
-        final hydrated = SupabaseService.instance
-            .isCacheHydrated(SupabaseService.userPostsCacheKey(uid, privacy: privacy, status: status, limit: _gridPageSize));
+        final hydrated = SupabaseService.instance.isCacheHydrated(
+            SupabaseService.userPostsCacheKey(uid,
+                postType: postType,
+                excludeType: excludeReels ? 'reel' : null,
+                privacy: privacy,
+                status: status,
+                limit: _gridPageSize));
         if (posts.isEmpty &&
-            (_gridExtraPosts[gridKey] ?? const <PostModel>[]).isEmpty) {
+            (_gridExtraPosts[gridKey] ?? const <PostModel>[]).isEmpty &&
+            // Pinned tiles may still fill the grid even with an empty stream.
+            !(showPinned && _pinnedPosts.isNotEmpty)) {
           if (!hydrated) return _buildGridSkeleton();
-          return _buildEmptyState(privacy == 'public' ? "No posts yet" : status == 'draft' ? "No drafts" : privacy == 'private' ? "No private posts" : "Nothing here yet");
+          return _buildEmptyState(emptyLabel ??
+              (privacy == 'public'
+                  ? "No posts yet"
+                  : status == 'draft'
+                      ? "No drafts"
+                      : privacy == 'private'
+                          ? "No private posts"
+                          : "Nothing here yet"));
         }
 
         // Shabdika 2.0: merge infinite-scroll pages beyond the streamed first page.
@@ -1762,35 +1663,47 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
         final allPosts = [...posts, ...pagedExtra];
         final isLoadingMore = _gridLoadingMore[gridKey] ?? false;
 
+        // Task 63 — pinned posts FIRST (owner-chosen order), deduped.
+        final pinnedForTab = showPinned
+            ? _pinnedPosts
+                .where((p) =>
+                    postType == 'reel' ? p.type == 'reel' : p.type != 'reel')
+                .toList()
+            : const <PostModel>[];
+        final merged = <PostModel>[];
+        final seen = <String>{};
+        for (final p in [...pinnedForTab, ...allPosts]) {
+          if (seen.add(p.id)) merged.add(p);
+        }
+
         return NotificationListener<ScrollNotification>(
           onNotification: (scrollInfo) {
             if (scrollInfo is ScrollEndNotification &&
                 scrollInfo.metrics.pixels >= scrollInfo.metrics.maxScrollExtent - 600) {
-              _loadMoreGridPosts(gridKey, uid, privacy: privacy, status: status);
+              _loadMoreGridPosts(gridKey, uid,
+                  privacy: privacy,
+                  status: status,
+                  postType: postType,
+                  excludeReels: excludeReels);
             }
             return false;
           },
-          child: Column(
-            children: [
-              if ((privacy == 'public' || privacy == null) && _pinnedPosts.isNotEmpty)
-                _buildPinnedStrip(uid),
-              Expanded(
-                child: GridView.builder(
+          child: GridView.builder(
                   padding: EdgeInsets.fromLTRB(2, 2, 2, _isSelectionMode ? 80 : 2),
                   gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: 3,
                     mainAxisSpacing: 2,
                     crossAxisSpacing: 2,
                   ),
-                  itemCount: allPosts.length + (isLoadingMore ? 3 : 0),
+                  itemCount: merged.length + (isLoadingMore ? 3 : 0),
                   itemBuilder: (context, index) {
-                    if (index >= allPosts.length) {
+                    if (index >= merged.length) {
                       return _buildGridSkeletonCell();
                     }
                     return _buildGridCell(
-                      allPosts[index],
+                      merged[index],
                       selectable: _isOwner,
-                      pagerPosts: allPosts,
+                      pagerPosts: merged,
                       pagerIndex: index,
                       // Task 48: let the pager load this author's older posts.
                       pagerAuthorUid: uid,
@@ -1799,9 +1712,6 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                     );
                   },
                 ),
-              ),
-            ],
-          ),
         );
       },
     );
@@ -1809,7 +1719,8 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
 
   /// Shabdika 2.0 — loads the next page of the profile grid when the user
   /// scrolls near the bottom (cursor = offset, deduped by post id).
-  Future<void> _loadMoreGridPosts(String gridKey, String uid, {String? privacy, String? status}) async {
+  Future<void> _loadMoreGridPosts(String gridKey, String uid,
+      {String? privacy, String? status, String? postType, bool excludeReels = false}) async {
     if (_gridLoadingMore[gridKey] ?? false) return;
     if (_gridHasMore[gridKey] == false) return;
     _gridLoadingMore[gridKey] = true;
@@ -1818,6 +1729,8 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
       final offset = _gridNextOffset[gridKey] ?? _gridPageSize;
       final page = await SupabaseService.instance.fetchUserPostsPage(
         uid,
+        postType: postType,
+        excludeType: excludeReels ? 'reel' : null,
         privacy: privacy,
         status: status,
         offset: offset,

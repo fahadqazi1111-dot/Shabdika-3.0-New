@@ -4,10 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../../models/post_model.dart';
+import '../../models/user_model.dart'; // Task 63: tag people in stories
 import '../../services/stories_service.dart';
 import '../../services/supabase_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/constants.dart';
+import '../../widgets/user_avatar.dart';
 import 'story_backgrounds.dart';
 
 /// ─────────────────────────────────────────────────────────────────────────
@@ -34,6 +36,9 @@ class _CreateStoryScreenState extends State<CreateStoryScreen> {
   String _backgroundKey = 'midnight';
   PostModel? _linkedPost;
   bool _sharing = false;
+
+  // Task 63 — Instagram-style tagged people (max 10, like post tags).
+  final List<UserModel> _mentions = <UserModel>[];
 
   bool get _canShare => _textController.text.trim().isNotEmpty && !_sharing;
 
@@ -80,6 +85,14 @@ class _CreateStoryScreenState extends State<CreateStoryScreen> {
         content: content,
         backgroundKey: _backgroundKey,
         linkPostId: _linkedPost?.id,
+        // Task 63 — tag people: each tagged user gets a notification.
+        mentions: _mentions
+            .map((u) => {
+                  'uid': u.uid,
+                  'name': u.name,
+                  'username': u.username,
+                })
+            .toList(),
       );
       if (!mounted) return;
       _snack('Story shared! It will disappear after 24 hours.');
@@ -108,6 +121,103 @@ class _CreateStoryScreenState extends State<CreateStoryScreen> {
         onPicked: (post) => setState(() => _linkedPost = post),
         onCleared: () => setState(() => _linkedPost = null),
       ),
+    );
+  }
+
+  // ── Tag people (Task 63 — Instagram-style mentions) ──────────────────
+
+  Future<void> _pickMentions() async {
+    _textFocus.unfocus();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _MentionPickerSheet(
+        initial: List<UserModel>.from(_mentions),
+        onDone: (picked) => setState(() {
+          _mentions
+            ..clear()
+            ..addAll(picked);
+        }),
+      ),
+    );
+  }
+
+  Widget _buildMentionRow(AppColors col) {
+    final tagged = _mentions.isNotEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'TAG PEOPLE (OPTIONAL)',
+          style: GoogleFonts.dmSans(
+            fontSize: 11,
+            fontWeight: FontWeight.bold,
+            letterSpacing: 1,
+            color: col.subtext,
+          ),
+        ),
+        const SizedBox(height: 10),
+        GestureDetector(
+          onTap: _pickMentions,
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              color: col.surface,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: col.border),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: (tagged
+                            ? AppConstants.goldColor
+                            : AppConstants.inkColor)
+                        .withValues(alpha: 0.1),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    Icons.alternate_email_rounded,
+                    size: 19,
+                    color: tagged
+                        ? AppConstants.goldColor
+                        : AppConstants.inkColor.withValues(alpha: 0.75),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    tagged
+                        ? _mentions.map((u) => '@${u.username}').join(', ')
+                        : 'Tag writers — they get notified about your story',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.dmSans(
+                      fontSize: 13.5,
+                      fontWeight: tagged ? FontWeight.w600 : FontWeight.w500,
+                      color: tagged ? col.text : col.subtext,
+                    ),
+                  ),
+                ),
+                Text(
+                  tagged ? '${_mentions.length}/10' : 'Add',
+                  style: GoogleFonts.dmSans(
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                    color: tagged
+                        ? AppConstants.goldColor
+                        : col.subtext,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -147,6 +257,8 @@ class _CreateStoryScreenState extends State<CreateStoryScreen> {
             _buildBackgroundPicker(col),
             const SizedBox(height: 20),
             _buildLinkRow(col),
+            const SizedBox(height: 20),
+            _buildMentionRow(col),
             const SizedBox(height: 28),
             _buildShareButton(),
           ],
@@ -776,6 +888,233 @@ class _PostLinkSheetState extends State<_PostLinkSheet> {
           ),
         );
       },
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Task 63 — "Tag people" picker (Instagram-style story mentions).
+// Search writers by @username, select up to 10, Done applies the selection.
+// ═══════════════════════════════════════════════════════════════════════════
+
+class _MentionPickerSheet extends StatefulWidget {
+  final List<UserModel> initial;
+  final void Function(List<UserModel> picked) onDone;
+
+  const _MentionPickerSheet({
+    required this.initial,
+    required this.onDone,
+  });
+
+  @override
+  State<_MentionPickerSheet> createState() => _MentionPickerSheetState();
+}
+
+class _MentionPickerSheetState extends State<_MentionPickerSheet> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  late final List<UserModel> _picked = List<UserModel>.from(widget.initial);
+  List<UserModel> _results = const <UserModel>[];
+  bool _loading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _runSearch('');
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _runSearch(String query) async {
+    setState(() => _loading = true);
+    try {
+      final users =
+          await SupabaseService.instance.searchUsersForMention(query);
+      if (!mounted) return;
+      setState(() {
+        _results = users;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _results = const <UserModel>[];
+        _loading = false;
+      });
+    }
+  }
+
+  void _toggle(UserModel u) {
+    setState(() {
+      final i = _picked.indexWhere((p) => p.uid == u.uid);
+      if (i >= 0) {
+        _picked.removeAt(i);
+      } else {
+        if (_picked.length >= 10) return; // same cap as the server
+        _picked.add(u);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final col = AppColors.of(context);
+    return Container(
+      height: MediaQuery.of(context).size.height * 0.72,
+      decoration: BoxDecoration(
+        color: col.surface,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      child: Column(
+        children: [
+          const SizedBox(height: 14),
+          Container(
+            width: 40,
+            height: 4,
+            decoration: BoxDecoration(
+              color: col.border,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Text(
+            'Tag people',
+            style: GoogleFonts.playfairDisplay(
+              fontSize: 20,
+              fontWeight: FontWeight.bold,
+              color: col.text,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            'They will be notified that you mentioned them.',
+            style: GoogleFonts.dmSans(fontSize: 12, color: col.subtext),
+          ),
+          const SizedBox(height: 12),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: TextField(
+              controller: _searchCtrl,
+              onChanged: _runSearch,
+              style: GoogleFonts.dmSans(fontSize: 14, color: col.text),
+              decoration: InputDecoration(
+                hintText: 'Search by @username…',
+                hintStyle: GoogleFonts.dmSans(
+                    fontSize: 13, color: col.subtext.withValues(alpha: 0.6)),
+                prefixIcon:
+                    Icon(Icons.search_rounded, size: 20, color: col.subtext),
+                isDense: true,
+                filled: true,
+                fillColor: col.card,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: BorderSide(color: col.border),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: BorderSide(color: col.border),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Expanded(
+            child: _loading
+                ? const Center(
+                    child: SizedBox(
+                      width: 26,
+                      height: 26,
+                      child: CircularProgressIndicator(strokeWidth: 2.5),
+                    ),
+                  )
+                : _results.isEmpty
+                    ? Center(
+                        child: Text(
+                          'No writers found',
+                          style: GoogleFonts.dmSans(
+                              fontSize: 13, color: col.subtext),
+                        ),
+                      )
+                    : ListView.separated(
+                        padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+                        itemCount: _results.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 2),
+                        itemBuilder: (context, i) {
+                          final u = _results[i];
+                          final selected =
+                              _picked.any((p) => p.uid == u.uid);
+                          return ListTile(
+                            leading: UserAvatar(
+                              name: u.name,
+                              imageUrl: u.profileImageUrl,
+                              radius: 19,
+                            ),
+                            title: Text(
+                              u.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.dmSans(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                color: col.text,
+                              ),
+                            ),
+                            subtitle: Text(
+                              '@${u.username}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.dmSans(
+                                  fontSize: 11.5, color: col.subtext),
+                            ),
+                            trailing: Icon(
+                              selected
+                                  ? Icons.check_circle_rounded
+                                  : Icons.add_circle_outline_rounded,
+                              color: selected
+                                  ? AppConstants.goldColor
+                                  : col.muted,
+                            ),
+                            onTap: () => _toggle(u),
+                          );
+                        },
+                      ),
+          ),
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 6, 20, 14),
+              child: SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppConstants.goldColor,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14)),
+                  ),
+                  onPressed: () {
+                    widget.onDone(List<UserModel>.from(_picked));
+                    Navigator.pop(context);
+                  },
+                  child: Text(
+                    _picked.isEmpty
+                        ? 'DONE'
+                        : 'DONE — ${_picked.length} TAGGED',
+                    style: GoogleFonts.dmSans(
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                      letterSpacing: 0.5,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

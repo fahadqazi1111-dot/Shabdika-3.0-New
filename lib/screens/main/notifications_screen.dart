@@ -162,6 +162,18 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         icon = Icons.auto_awesome;
         iconColor = AppConstants.goldColor;
         break;
+      case 'story_mention':
+        // Task 63 — Instagram-style story mention.
+        actionText = 'mentioned you in their story';
+        icon = Icons.alternate_email_rounded;
+        iconColor = AppConstants.goldColor;
+        break;
+      case 'story_repost':
+        // Task 63 — someone shared your story into their story.
+        actionText = 'shared your story';
+        icon = Icons.repeat_rounded;
+        iconColor = Colors.teal.shade600;
+        break;
       case 'comment':
         actionText = 'commented: "${notification.content ?? ''}"';
         icon = Icons.chat_bubble;

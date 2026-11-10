@@ -6,9 +6,11 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../models/post_model.dart';
+import '../../services/chat_service.dart'; // Task 63 — story replies go to DMs
 import '../../services/stories_service.dart';
 import '../../services/supabase_service.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/constants.dart'; // Task 63 — AppConstants.goldColor/inkColor
 import '../../widgets/relative_time_text.dart';
 import '../../widgets/user_avatar.dart';
 import '../post_detail_screen.dart';
@@ -48,7 +50,6 @@ class StoryViewerScreen extends StatefulWidget {
 class _StoryViewerScreenState extends State<StoryViewerScreen>
     with SingleTickerProviderStateMixin {
   static const Duration _storyDuration = Duration(seconds: 6);
-  static const List<String> _reactions = ['❤️', '🔥', '😂', '😮', '🙏'];
 
   int _groupIndex = 0;
   int _storyIndex = 0;
@@ -358,6 +359,227 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
     }
   }
 
+  // ── Task 63 — Instagram-style reply bar / story repost ──────
+
+  /// Bottom bar on OTHER people's stories: pretty reply pill (opens the
+  /// message composer), a quick heart, and share-to-my-story. The old
+  /// 5-emoji row is gone (emojis now live inside the reply composer).
+  Widget _buildStoryActionBar(StoryModel story) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      child: Row(
+        children: [
+          Expanded(
+            child: GestureDetector(
+              onTap: _openStoryReply,
+              child: Container(
+                height: 44,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.28)),
+                ),
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'Reply to ${_currentGroup.authorName ?? 'writer'}…',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.dmSans(
+                    fontSize: 13.5,
+                    color: Colors.white.withValues(alpha: 0.85),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          _storyRoundAction(
+            icon: Icons.favorite_rounded,
+            active: _sentReaction == '❤️',
+            onTap: () => _react('❤️'),
+          ),
+          const SizedBox(width: 8),
+          _storyRoundAction(
+            icon: Icons.repeat_rounded,
+            onTap: _shareStoryToMyStory,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _storyRoundAction({
+    required IconData icon,
+    required VoidCallback onTap,
+    bool active = false,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 44,
+        height: 44,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: active
+              ? Colors.white.withValues(alpha: 0.34)
+              : Colors.white.withValues(alpha: 0.12),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.28)),
+        ),
+        child: Icon(icon, size: 20, color: Colors.white),
+      ),
+    );
+  }
+
+  Future<void> _openStoryReply() async {
+    if (_isOwnGroup) return;
+    _sheetOpen = true;
+    _progress.stop();
+    _syncVideoPlayback();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _StoryReplySheet(
+        ownerUid: _currentGroup.authorUid,
+        ownerName: _currentGroup.authorName ?? 'writer',
+      ),
+    );
+    if (!mounted) return;
+    _sheetOpen = false;
+    _resumeProgress();
+    _syncVideoPlayback();
+  }
+
+  /// Task 63 — repost this story into the viewer's own story (Instagram
+  /// behaviour). Server snapshots the original and notifies its author.
+  Future<void> _shareStoryToMyStory() async {
+    if (_isOwnGroup) return;
+    final story = _currentStory;
+    try {
+      await StoriesService.instance.shareStoryToMyStory(story.id);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          content: Text('Added to your story — it disappears after 24 hours.',
+              style: GoogleFonts.dmSans()),
+          backgroundColor: AppConstants.inkColor,
+        ),
+      );
+    } on StoriesException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.message, style: GoogleFonts.dmSans()),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not share this story. Please try again.',
+              style: GoogleFonts.dmSans()),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+    }
+  }
+
+  // ── Task 63 — mention chips + repost attribution ──────────
+
+  Widget _buildRepostBadge(StoryModel story) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 18),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.3)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.repeat_rounded, size: 14, color: Colors.white),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              'Shared from ${story.sharedStoryAuthorName ?? 'a writer'}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.dmSans(
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+                color: Colors.white,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMentionChips(StoryModel story) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      alignment: WrapAlignment.center,
+      children: story.mentions.map((m) {
+        final label = (m.username != null && m.username!.isNotEmpty)
+            ? '@${m.username}'
+            : (m.name ?? 'writer');
+        return GestureDetector(
+          onTap: () => _openMentionProfile(m.uid),
+          child: Container(
+            padding:
+                const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.3)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.alternate_email_rounded,
+                    size: 13, color: Colors.white),
+                const SizedBox(width: 5),
+                Text(
+                  label,
+                  style: GoogleFonts.dmSans(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      }).toList(),
+    );
+  }
+
+  void _openMentionProfile(String uid) {
+    if (uid.isEmpty) return;
+    _sheetOpen = true;
+    _progress.stop();
+    _syncVideoPlayback();
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => ProfileScreen(uid: uid)),
+    ).then((_) {
+      if (!mounted) return;
+      _sheetOpen = false;
+      _resumeProgress();
+      _syncVideoPlayback();
+    });
+  }
+
   // ── Own-story tools ─────────────────────────────────────────────────────
 
   Future<void> _openViewers() async {
@@ -537,15 +759,28 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
                     Center(
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 36),
-                        child: Text(
-                          story.content,
-                          textAlign: TextAlign.center,
-                          style: GoogleFonts.playfairDisplay(
-                            fontSize: _textFontSize(story.content),
-                            fontWeight: FontWeight.w600,
-                            height: 1.7,
-                            color: Colors.white,
-                          ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            // Task 63 — attribution pill on story reposts.
+                            if (story.hasSharedStory)
+                              _buildRepostBadge(story),
+                            Text(
+                              story.content,
+                              textAlign: TextAlign.center,
+                              style: GoogleFonts.playfairDisplay(
+                                fontSize: _textFontSize(story.content),
+                                fontWeight: FontWeight.w600,
+                                height: 1.7,
+                                color: Colors.white,
+                              ),
+                            ),
+                            // Task 63 — Instagram-style tagged-people chips.
+                            if (story.mentions.isNotEmpty) ...[
+                              const SizedBox(height: 20),
+                              _buildMentionChips(story),
+                            ],
+                          ],
                         ),
                       ),
                     ),
@@ -595,7 +830,8 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
                     ),
                   ),
 
-                  // Bottom: linked-post chip + reaction row.
+                  // Bottom: linked-post chip + Instagram-style reply/share
+                  // bar (Task 63 — the old 5-emoji row is gone).
                   Positioned(
                     left: 0,
                     right: 0,
@@ -609,7 +845,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
                             padding: const EdgeInsets.only(bottom: 16),
                             child: _buildLinkChip(),
                           ),
-                        _buildReactionRow(),
+                        if (!_isOwnGroup) _buildStoryActionBar(story),
                         const SizedBox(height: 14),
                       ],
                     ),
@@ -1150,47 +1386,6 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
     );
   }
 
-  // ── Reactions ───────────────────────────────────────────────────────────
-
-  Widget _buildReactionRow() {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: _reactions.map((emoji) {
-        final sent = _sentReaction == emoji;
-        return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 5),
-          child: GestureDetector(
-            onTap: () => _react(emoji),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              width: 42,
-              height: 42,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: sent
-                    ? Colors.white.withValues(alpha: 0.32)
-                    : Colors.white.withValues(alpha: 0.10),
-                border: Border.all(
-                  color: sent
-                      ? Colors.white.withValues(alpha: 0.7)
-                      : Colors.white.withValues(alpha: 0.18),
-                ),
-              ),
-              child: Center(
-                child: Text(
-                  emoji,
-                  style: TextStyle(
-                    fontSize: sent ? 21 : 19,
-                    color: _reacting ? Colors.white38 : Colors.white,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
-      }).toList(),
-    );
-  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1387,6 +1582,259 @@ class _StoryViewersSheetState extends State<_StoryViewersSheet> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Task 63 — Instagram-style story reply composer. Sends the message (or a
+// quick emoji) straight to the story owner's DMs via request_dm — the same
+// mutual-follow + block guards as the chat screen apply server-side.
+// ═══════════════════════════════════════════════════════════════════════════
+
+class _StoryReplySheet extends StatefulWidget {
+  final String ownerUid;
+  final String ownerName;
+
+  const _StoryReplySheet({
+    required this.ownerUid,
+    required this.ownerName,
+  });
+
+  @override
+  State<_StoryReplySheet> createState() => _StoryReplySheetState();
+}
+
+class _StoryReplySheetState extends State<_StoryReplySheet> {
+  final TextEditingController _ctrl = TextEditingController();
+  final FocusNode _focus = FocusNode();
+  bool _sending = false;
+
+  // Quick emojis — tap with an empty field to send instantly (Instagram).
+  static const List<String> _emojis = [
+    '❤️', '🔥', '😂', '😮', '🙏', '✨', '👏', '😍',
+  ];
+
+  bool get _canSend => _ctrl.text.trim().isNotEmpty && !_sending;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl.addListener(() {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  void _snack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      behavior: SnackBarBehavior.floating,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      content: Text(message, style: GoogleFonts.dmSans()),
+      backgroundColor: Colors.redAccent,
+    ));
+  }
+
+  String _friendly(Object e) {
+    final msg = e.toString().toLowerCase();
+    if (msg.contains('who follow you back')) {
+      return 'You can only message writers who follow you back.';
+    }
+    if (msg.contains('cannot message')) {
+      return 'You cannot message this writer.';
+    }
+    if (msg.contains('not authenticated')) {
+      return 'Please sign in again and try.';
+    }
+    return 'Could not send the reply. Please try again.';
+  }
+
+  Future<void> _send() async {
+    if (_sending) return;
+    final text = _ctrl.text.trim();
+    if (text.isEmpty) return;
+    setState(() => _sending = true);
+    try {
+      await ChatService.instance.requestDm(widget.ownerUid, intro: text);
+      if (!mounted) return;
+      Navigator.pop(context);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        content: Text('Reply sent to ${widget.ownerName}.',
+            style: GoogleFonts.dmSans()),
+        backgroundColor: AppConstants.inkColor,
+      ));
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _sending = false);
+      _snack(_friendly(e));
+    }
+  }
+
+  void _onEmojiTap(String emoji) {
+    // Instagram behaviour: quick-tap sends the emoji alone.
+    if (_ctrl.text.trim().isEmpty && !_sending) {
+      _ctrl.text = emoji;
+      _send();
+      return;
+    }
+    _ctrl.text = '${_ctrl.text}$emoji';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final col = AppColors.of(context);
+    return Padding(
+      padding:
+          EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      child: Container(
+        decoration: BoxDecoration(
+          color: col.surface,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: col.border,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  'Reply to ${widget.ownerName}',
+                  style: GoogleFonts.playfairDisplay(
+                    fontSize: 19,
+                    fontWeight: FontWeight.bold,
+                    color: col.text,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  'Goes straight to their messages',
+                  style: GoogleFonts.dmSans(fontSize: 12, color: col.subtext),
+                ),
+                const SizedBox(height: 14),
+                // Quick emoji strip (Instagram-style, above the field).
+                SizedBox(
+                  height: 40,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: _emojis.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 6),
+                    itemBuilder: (context, i) {
+                      return GestureDetector(
+                        onTap: () => _onEmojiTap(_emojis[i]),
+                        child: Container(
+                          width: 40,
+                          height: 40,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: col.card,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: col.border),
+                          ),
+                          child: Text(
+                            _emojis[i],
+                            style: const TextStyle(fontSize: 19),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _ctrl,
+                        focusNode: _focus,
+                        autofocus: true,
+                        maxLines: 1,
+                        textInputAction: TextInputAction.send,
+                        onSubmitted: (_) => _send(),
+                        style: GoogleFonts.dmSans(
+                            fontSize: 14, color: col.text),
+                        decoration: InputDecoration(
+                          hintText: 'Write a message…',
+                          hintStyle: GoogleFonts.dmSans(
+                              fontSize: 13,
+                              color: col.subtext.withValues(alpha: 0.6)),
+                          isDense: true,
+                          filled: true,
+                          fillColor: col.card,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(24),
+                            borderSide: BorderSide(color: col.border),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(24),
+                            borderSide: BorderSide(color: col.border),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(24),
+                            borderSide: BorderSide(
+                                color: AppConstants.goldColor, width: 1.4),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    GestureDetector(
+                      onTap: _canSend ? _send : null,
+                      child: Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: _canSend
+                              ? AppConstants.goldColor
+                              : col.card,
+                          border: Border.all(
+                            color: _canSend
+                                ? AppConstants.goldColor
+                                : col.border,
+                          ),
+                        ),
+                        child: _sending
+                            ? const Padding(
+                                padding: EdgeInsets.all(11),
+                                child: CircularProgressIndicator(
+                                    strokeWidth: 2, color: Colors.white),
+                              )
+                            : Icon(Icons.send_rounded,
+                                size: 19,
+                                color: _canSend
+                                    ? Colors.white
+                                    : col.muted),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
