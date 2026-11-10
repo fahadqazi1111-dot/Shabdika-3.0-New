@@ -1422,8 +1422,19 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                     style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 15, color: col.text),
                     overflow: TextOverflow.ellipsis),
               ),
-              if (user.isVerified || user.badges.contains('admin')) const Padding(padding: EdgeInsets.only(left: 4), child: BadgeIcon(badgeId: 'verified', size: 16)),
-              ...user.badges.where((b) => b != 'verified').map((b) => Padding(padding: const EdgeInsets.only(left: 4), child: BadgeIcon(badgeId: b, size: 16))),
+              // Task 64 — role-driven badges so staff NEVER lose their marks:
+              //   admin     → blue tick + Shabdika logo
+              //   moderator → green tick
+              //   verified  → blue tick
+              if (user.isVerified || user.badges.contains('admin') || user.role == 'admin')
+                const Padding(padding: EdgeInsets.only(left: 4), child: BadgeIcon(badgeId: 'verified', size: 16)),
+              if (user.role == 'moderator' || user.badges.contains('moderator'))
+                const Padding(padding: EdgeInsets.only(left: 4), child: BadgeIcon(badgeId: 'moderator', size: 16)),
+              // Shabdika logo straight from the ROLE — even if the badges
+              // column was never backfilled (the Task 64 regression).
+              if (user.role == 'admin' && !user.badges.contains('admin'))
+                const Padding(padding: EdgeInsets.only(left: 4), child: BadgeIcon(badgeId: 'admin', size: 16)),
+              ...user.badges.where((b) => b != 'verified' && b != 'moderator').map((b) => Padding(padding: const EdgeInsets.only(left: 4), child: BadgeIcon(badgeId: b, size: 16))),
             ],
           ),
           const SizedBox(height: 2),

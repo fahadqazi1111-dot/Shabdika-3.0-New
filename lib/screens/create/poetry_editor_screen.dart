@@ -38,6 +38,14 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
   final AuthService _auth = AuthService.instance;
   final SpeechToText _speechToText = SpeechToText();
 
+  // Task 64 — Instagram-style @mention autocomplete (same engine the photo /
+  // reel finalize screen uses): type "@" anywhere in the title or body and a
+  // suggestion strip slides up above the toolbar.
+  Timer? _mentionDebounce;
+  List<UserModel> _mentionSuggestions = [];
+  String? _mentionQuery; // null = strip hidden
+  TextEditingController? _mentionSource;
+
   bool _isSaving = false;
   bool _isListening = false;
   bool _isHindiMode = false;
@@ -97,6 +105,148 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
     }
     _initSpeech();
     _loadAuthorInfo();
+    // Task 64 — title field gets a lightweight listener (no rebuild per key —
+    // only when the mention picker actually opens/closes).
+    _titleController.addListener(() => _checkMention(_titleController));
+  }
+
+  // ── Task 64 — mention autocomplete ─────────────────────────────────────────
+  String? _extractMentionQuery(TextEditingController controller) {
+    final sel = controller.selection;
+    final text = controller.text;
+    if (!sel.isValid || sel.baseOffset < 0 || sel.baseOffset > text.length) return null;
+    final offset = sel.baseOffset;
+    int start = offset;
+    while (start > 0 && !RegExp(r'\s').hasMatch(text[start - 1])) {
+      start--;
+    }
+    final word = text.substring(start, offset);
+    if (!word.startsWith('@') || word.contains('#')) return null;
+    return word.substring(1).toLowerCase();
+  }
+
+  void _checkMention(TextEditingController controller) {
+    final q = _extractMentionQuery(controller);
+    if (q == null) {
+      if (_mentionQuery != null || _mentionSuggestions.isNotEmpty) {
+        setState(() {
+          _mentionQuery = null;
+          _mentionSuggestions = [];
+          _mentionSource = null;
+        });
+      }
+      return;
+    }
+    if (q == _mentionQuery && identical(_mentionSource, controller)) return;
+    _mentionQuery = q;
+    _mentionSource = controller;
+    _mentionDebounce?.cancel();
+    _mentionDebounce = Timer(const Duration(milliseconds: 220), () => _loadMentionSuggestions(q));
+    if (mounted) setState(() {}); // open the strip immediately
+  }
+
+  Future<void> _loadMentionSuggestions(String q) async {
+    try {
+      final users = await SupabaseService.instance.searchUsersForMention(q);
+      if (!mounted || q != _mentionQuery) return; // stale response
+      setState(() => _mentionSuggestions = users);
+    } catch (_) {
+      if (mounted && q == _mentionQuery) setState(() => _mentionSuggestions = []);
+    }
+  }
+
+  void _applyMention(UserModel user) {
+    final controller = _mentionSource;
+    if (controller == null || _mentionQuery == null) return;
+    final sel = controller.selection;
+    final text = controller.text;
+    if (!sel.isValid || sel.baseOffset < 0 || sel.baseOffset > text.length) return;
+    final offset = sel.baseOffset;
+    int start = offset;
+    while (start > 0 && !RegExp(r'\s').hasMatch(text[start - 1])) {
+      start--;
+    }
+    final raw = user.username;
+    final uname = (raw.startsWith('@') ? raw.substring(1) : raw).trim();
+    final replacement = '@$uname ';
+    final newText = text.replaceRange(start, offset, replacement);
+    final newOffset = start + replacement.length;
+    controller.value = TextEditingValue(text: newText, selection: TextSelection.collapsed(offset: newOffset));
+    setState(() {
+      _mentionQuery = null;
+      _mentionSuggestions = [];
+      _mentionSource = null;
+    });
+  }
+
+  Widget _buildMentionSuggestions() {
+    final col = AppColors.of(context);
+    final open = _mentionQuery != null;
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOut,
+      alignment: Alignment.bottomCenter,
+      child: !open
+          ? const SizedBox(width: double.infinity)
+          : Container(
+              width: double.infinity,
+              decoration: BoxDecoration(
+                color: col.surface,
+                border: Border(top: BorderSide(color: col.border)),
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: _mentionSuggestions.isEmpty
+                  ? Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      child: Text(
+                        'Searching writers for "@${_mentionQuery ?? ''}"…',
+                        style: GoogleFonts.dmSans(fontSize: 12, color: col.muted),
+                      ),
+                    )
+                  : SizedBox(
+                      height: 82,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: _mentionSuggestions.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 12),
+                        itemBuilder: (context, i) => _buildMentionChip(_mentionSuggestions[i]),
+                      ),
+                    ),
+            ),
+    );
+  }
+
+  Widget _buildMentionChip(UserModel u) {
+    final col = AppColors.of(context);
+    final raw = u.username;
+    final uname = (raw.startsWith('@') ? raw.substring(1) : raw).trim();
+    return GestureDetector(
+      onTap: () => _applyMention(u),
+      child: SizedBox(
+        width: 64,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            CircleAvatar(
+              radius: 18,
+              backgroundColor: AppConstants.goldColor.withValues(alpha: 0.18),
+              backgroundImage: (u.profileImageUrl != null && u.profileImageUrl!.isNotEmpty)
+                  ? NetworkImage(u.profileImageUrl!)
+                  : null,
+              child: (u.profileImageUrl == null || u.profileImageUrl!.isEmpty)
+                  ? Text(u.name.isNotEmpty ? u.name[0].toUpperCase() : '?',
+                      style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, color: AppConstants.goldColor))
+                  : null,
+            ),
+            const SizedBox(height: 5),
+            Text(u.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.dmSans(fontSize: 10.5, fontWeight: FontWeight.w700, color: col.text)),
+            Text(uname.isEmpty ? '' : '@$uname', maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.dmSans(fontSize: 9, color: col.muted)),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _loadAuthorInfo() async {
@@ -136,6 +286,7 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
   @override
   void dispose() {
     _debounceTimer?.cancel();
+    _mentionDebounce?.cancel();
     _titleController.dispose();
     _contentController.dispose();
     super.dispose();
@@ -145,6 +296,9 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
     if (_isHindiMode) {
       _transliterateActiveWord(_contentController);
     }
+    // Task 64 — mention picker check for the body (same lag-free contract:
+    // only rebuilds when the suggestion strip opens/closes).
+    _checkMention(_contentController);
     // NOTE: deliberately NO setState here. Nothing in build() depends on the
     // content text — a full-screen rebuild per keystroke was the main source
     // of typing lag in the editor (the TextField repaints itself).
@@ -537,8 +691,12 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
       textColor: _textColorHex(),
       authorIsVerified: _isVerified,
       authorIsAdmin: _isAdmin,
-      tags: _extractHashtags(_titleController.text),
-      mentions: _extractMentions(_titleController.text),
+      tags: _extractHashtags('${_titleController.text} ${_contentController.text}'),
+      // Task 64 — mentions work from BOTH the title and the body.
+      mentions: {
+        ..._extractMentions(_titleController.text),
+        ..._extractMentions(_contentController.text),
+      }.toList(),
     );
 
     Navigator.pop(context, post); 
@@ -740,14 +898,18 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
           ),
         ],
       ),
-      bottomNavigationBar: Container(
-        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
-        decoration: BoxDecoration(
-          color: col.surface,
-          border: Border(top: BorderSide(color: col.border)),
-          boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 10, offset: const Offset(0, -2))],
-        ),
-        child: Row(
+      bottomNavigationBar: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _buildMentionSuggestions(),
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
+            decoration: BoxDecoration(
+              color: col.surface,
+              border: Border(top: BorderSide(color: col.border)),
+              boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 10, offset: const Offset(0, -2))],
+            ),
+            child: Row(
           children: [
             _buildToolIcon(
               icon: _isListening ? Icons.mic : Icons.mic_none,
@@ -780,6 +942,8 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
             ),
           ],
         ),
+          ),
+        ],
       ),
     );
   }

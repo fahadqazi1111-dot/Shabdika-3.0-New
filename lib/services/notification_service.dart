@@ -368,6 +368,27 @@ class NotificationService {
                 title = '$senderName posted something new';
                 body = (content != null && content.isNotEmpty) ? '"$content"' : 'A new piece is waiting for you';
                 break;
+              // Task 64 — reels/photos get accurate wording, never "a post".
+              case 'new_reel':
+                title = '$senderName posted a new reel 🎬';
+                body = (content != null && content.isNotEmpty) ? '"$content"' : 'Tap to watch';
+                break;
+              case 'new_photo':
+                title = '$senderName posted a new photo 📸';
+                body = (content != null && content.isNotEmpty) ? '"$content"' : 'Tap to view';
+                break;
+              case 'story_mention':
+                title = 'Story mention ✨';
+                body = '$senderName mentioned you in their story';
+                break;
+              case 'story_repost':
+                title = 'Your story was shared';
+                body = '$senderName shared your story to their story';
+                break;
+              case 'story_share':
+                title = 'Your post was shared';
+                body = '$senderName shared your post to their story';
+                break;
               case 'system':
                 title = 'System Announcement';
                 body = content ?? 'Important update from शब्दिका';

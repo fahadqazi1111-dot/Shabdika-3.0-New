@@ -17,6 +17,7 @@ import '../audio/live_room_screen.dart';
 import '../../services/voice_call_service.dart';
 import '../call/voice_call_screen.dart';
 import '../../utils/app_theme.dart';
+import '../reels/reels_viewer_screen.dart';
 
 
 
@@ -30,6 +31,97 @@ class NotificationsScreen extends StatefulWidget {
 class _NotificationsScreenState extends State<NotificationsScreen> {
   final SupabaseService _supabaseService = SupabaseService.instance;
   final AuthService _auth = AuthService.instance;
+
+  // ── Task 64 — selection mode (bulk delete) ────────────────────────────────
+  bool _selectionMode = false;
+  final Set<String> _selectedIds = {};
+  bool _deleting = false;
+  List<NotificationModel> _currentNotifications = const [];
+
+  bool get _allSelected =>
+      _currentNotifications.isNotEmpty &&
+      _selectedIds.length == _currentNotifications.length;
+
+  void _toggleSelectionMode() {
+    setState(() {
+      _selectionMode = !_selectionMode;
+      _selectedIds.clear();
+    });
+  }
+
+  void _toggleSelect(NotificationModel n) {
+    setState(() {
+      if (_selectedIds.contains(n.id)) {
+        _selectedIds.remove(n.id);
+      } else {
+        _selectedIds.add(n.id);
+      }
+    });
+  }
+
+  void _selectAllOrNone() {
+    setState(() {
+      if (_allSelected) {
+        _selectedIds.clear();
+      } else {
+        _selectedIds.addAll(_currentNotifications.map((n) => n.id));
+      }
+    });
+  }
+
+  Future<void> _deleteSelected() async {
+    if (_selectedIds.isEmpty || _deleting) return;
+    final count = _allSelected ? _currentNotifications.length : _selectedIds.length;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Delete notifications?', style: GoogleFonts.playfairDisplay(fontWeight: FontWeight.bold)),
+        content: Text(
+          _allSelected
+              ? 'This will permanently remove all $count notifications from your inbox.'
+              : 'This will permanently remove $count notification${count == 1 ? '' : 's'}.',
+          style: GoogleFonts.dmSans(fontSize: 13.5, height: 1.5),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text('Delete', style: TextStyle(color: Colors.red.shade600, fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    setState(() => _deleting = true);
+    if (_allSelected) {
+      await SupabaseService.instance.deleteAllNotifications();
+    } else {
+      await SupabaseService.instance.deleteNotifications(_selectedIds.toList());
+    }
+    if (!mounted) return;
+    setState(() {
+      _deleting = false;
+      _selectionMode = false;
+      _selectedIds.clear();
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('$count notification${count == 1 ? '' : 's'} deleted', style: GoogleFonts.dmSans(color: Colors.white)),
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: AppConstants.inkColor,
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    // Task 64 — Instagram-style: leaving the inbox marks everything as read so
+    // the home-screen bell resets instantly (refreshNotificationBadge runs
+    // inside markAllNotificationsRead — no more stale "90" after going back).
+    SupabaseService.instance.markAllNotificationsRead();
+    super.dispose();
+  }
 
   String _badgeLabel(String badgeId) {
     const labels = {
@@ -46,14 +138,6 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     return labels[badgeId] ?? badgeId;
   }
 
-  Future<void> _markAllAsRead() async {
-    final uid = _auth.currentUid;
-    if (uid == null) return;
-    
-    // Supabase allows bulk updates easily
-    await SupabaseService.instance.markAllNotificationsRead();
-  }
-
   Stream<List<NotificationModel>> _getNotifications() {
     return _supabaseService.getNotificationsStream();
   }
@@ -66,17 +150,81 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       appBar: AppBar(
         backgroundColor: col.surface,
         elevation: 0,
-        title: Text("ACTIVITIES", style: GoogleFonts.dmSans(fontSize: 14, fontWeight: FontWeight.bold, letterSpacing: 2, color: col.ink)),
+        title: Text(
+          _selectionMode ? 'SELECT ITEMS' : 'ACTIVITIES',
+          style: GoogleFonts.dmSans(fontSize: 14, fontWeight: FontWeight.bold, letterSpacing: 2, color: col.ink),
+        ),
         leading: IconButton(
-          icon: Icon(Icons.arrow_back, color: col.ink),
-          onPressed: () => Navigator.pop(context),
+          icon: Icon(_selectionMode ? Icons.close_rounded : Icons.arrow_back, color: col.ink),
+          onPressed: () {
+            if (_selectionMode) {
+              _toggleSelectionMode();
+            } else {
+              Navigator.pop(context);
+            }
+          },
         ),
         actions: [
-          TextButton(
-            onPressed: _markAllAsRead,
-            child: Text("Mark read", style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, color: col.ink, fontSize: 14)),
+          IconButton(
+            tooltip: _selectionMode ? 'Exit selection' : 'Select notifications',
+            icon: Icon(
+              _selectionMode ? Icons.deselect_rounded : Icons.checklist_rounded,
+              color: col.ink,
+            ),
+            onPressed: _toggleSelectionMode,
           ),
+          const SizedBox(width: 4),
         ],
+        bottom: _selectionMode
+            ? PreferredSize(
+                preferredSize: const Size.fromHeight(52),
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: col.surface,
+                    border: Border(bottom: BorderSide(color: col.border, width: 0.6)),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 40,
+                        height: 40,
+                        child: Checkbox(
+                          value: _allSelected,
+                          activeColor: AppConstants.goldColor,
+                          onChanged: (_) => _selectAllOrNone(),
+                        ),
+                      ),
+                      GestureDetector(
+                        onTap: _selectAllOrNone,
+                        behavior: HitTestBehavior.opaque,
+                        child: Text(
+                          _allSelected ? 'Deselect all' : 'Select all',
+                          style: GoogleFonts.dmSans(fontSize: 13.5, fontWeight: FontWeight.w700, color: col.text),
+                        ),
+                      ),
+                      const Spacer(),
+                      Text(
+                        '${_selectedIds.length} selected',
+                        style: GoogleFonts.dmSans(fontSize: 12, color: col.muted, fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(width: 8),
+                      TextButton.icon(
+                        onPressed: (_selectedIds.isEmpty || _deleting) ? null : _deleteSelected,
+                        style: TextButton.styleFrom(
+                          foregroundColor: Colors.red.shade600,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                        ),
+                        icon: _deleting
+                            ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                            : const Icon(Icons.delete_outline_rounded, size: 18),
+                        label: Text('Delete', style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 13)),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            : null,
       ),
       body: StreamBuilder<List<NotificationModel>>(
         stream: _getNotifications(),
@@ -125,6 +273,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           }
           
           final notifications = snapshot.data ?? [];
+          // Keep the latest list for the selection bar (select all / delete).
+          _currentNotifications = notifications;
           if (notifications.isEmpty) {
             return _buildEmptyState();
           }
@@ -217,6 +367,21 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             ? 'posted: "${notification.content}"'
             : 'posted something new';
         icon = Icons.article_rounded;
+        iconColor = AppConstants.inkColor;
+        break;
+      // Task 64 — a reel/photo is not "a post": accurate wording everywhere.
+      case 'new_reel':
+        actionText = notification.content != null && notification.content!.isNotEmpty
+            ? 'posted a new reel: "${notification.content}"'
+            : 'posted a new reel 🎬';
+        icon = Icons.movie_filter_rounded;
+        iconColor = AppConstants.inkColor;
+        break;
+      case 'new_photo':
+        actionText = notification.content != null && notification.content!.isNotEmpty
+            ? 'posted a new photo: "${notification.content}"'
+            : 'posted a new photo 📸';
+        icon = Icons.photo_camera_rounded;
         iconColor = AppConstants.inkColor;
         break;
       case 'reply':
@@ -344,8 +509,16 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         final senderName = user?.name ?? notification.senderName;
         final senderImage = user?.profileImageUrl ?? notification.senderImage;
         final isVerified = user?.isVerified ?? false;
+        // Task 64 — moderators wear the GREEN tick, admins/verified wear blue.
+        final isModerator =
+            user?.role == 'moderator' || (user?.badges.contains('moderator') ?? false);
+        final selected = _selectedIds.contains(notification.id);
 
         void navigateToSenderProfile() {
+          if (_selectionMode) {
+            _toggleSelect(notification);
+            return;
+          }
           if (!notification.isRead) {
             SupabaseService.instance.markNotificationAsRead(notification.id);
           }
@@ -353,6 +526,12 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         }
 
         Future<void> navigateToTarget() async {
+          // Task 64 — in selection mode tapping toggles the checkbox instead
+          // of navigating.
+          if (_selectionMode) {
+            _toggleSelect(notification);
+            return;
+          }
           if (!notification.isRead) {
             SupabaseService.instance.markNotificationAsRead(notification.id);
           }
@@ -438,10 +617,15 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             Navigator.push(context, MaterialPageRoute(builder: (_) => PostDetailScreen(post: post)));
             return;
           }
-          if (notification.type == 'repost_activity' || notification.type == 'new_post') {
+          if (notification.type == 'repost_activity' || notification.type == 'new_post' || notification.type == 'new_photo') {
             final post = await SupabaseService.instance.getPost(notification.targetId!);
             if (post == null || !context.mounted) return;
             Navigator.push(context, MaterialPageRoute(builder: (_) => PostDetailScreen(post: post)));
+            return;
+          }
+          // Task 64 — new-reel pings open the immersive reels feed directly.
+          if (notification.type == 'new_reel') {
+            Navigator.push(context, MaterialPageRoute(builder: (_) => ReelsViewerScreen(initialPostId: notification.targetId)));
             return;
           }
           if (notification.type == 'mention') {
@@ -464,11 +648,16 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             ? TextSpan(text: systemMessage)
             : TextSpan(children: [
                 TextSpan(text: senderName, style: const TextStyle(fontWeight: FontWeight.bold)),
-                if (isVerified)
-                  const WidgetSpan(
+                if (isVerified || isModerator)
+                  WidgetSpan(
                     child: Padding(
-                      padding: EdgeInsets.only(left: 4, bottom: 2),
-                      child: Icon(Icons.verified, color: Colors.blue, size: 14),
+                      padding: const EdgeInsets.only(left: 4, bottom: 2),
+                      child: Icon(
+                        Icons.verified,
+                        // Task 64 — moderator = green tick, admin/verified = blue.
+                        color: isModerator ? Colors.green.shade600 : Colors.blue,
+                        size: 14,
+                      ),
                     ),
                   ),
                 TextSpan(text: '  $actionText'),
@@ -477,15 +666,43 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         final col = AppColors.of(context);
         return GestureDetector(
           onTap: navigateToTarget,
+          onLongPress: _selectionMode ? null : () {
+            // Task 64 — long-press is the shortcut into selection mode.
+            setState(() {
+              _selectionMode = true;
+              _selectedIds.add(notification.id);
+            });
+          },
           child: Container(
-            margin: const EdgeInsets.only(bottom: 16),
+            margin: const EdgeInsets.only(bottom: 12),
             decoration: BoxDecoration(
-              color: notification.isRead ? Colors.transparent : AppConstants.goldColor.withValues(alpha: 0.05),
+              color: _selectionMode
+                  ? (selected
+                      ? AppConstants.goldColor.withValues(alpha: 0.10)
+                      : Colors.transparent)
+                  : (notification.isRead ? Colors.transparent : AppConstants.goldColor.withValues(alpha: 0.05)),
               borderRadius: BorderRadius.circular(12),
+              border: _selectionMode && selected
+                  ? Border.all(color: AppConstants.goldColor.withValues(alpha: 0.45), width: 1)
+                  : null,
             ),
-            padding: notification.isRead ? EdgeInsets.zero : const EdgeInsets.all(8),
+            padding: (_selectionMode || !notification.isRead)
+                ? const EdgeInsets.symmetric(horizontal: 8, vertical: 8)
+                : const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
             child: Row(
               children: [
+                if (_selectionMode) ...[
+                  SizedBox(
+                    width: 32,
+                    height: 32,
+                    child: Checkbox(
+                      value: selected,
+                      activeColor: AppConstants.goldColor,
+                      onChanged: (_) => _toggleSelect(notification),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
                 GestureDetector(
                   onTap: navigateToSenderProfile,
                   child: Stack(
@@ -526,9 +743,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                     ],
                   ),
                 ),
-                if (notification.type == 'follow')
+                if (!_selectionMode && notification.type == 'follow')
                   _FollowButton(targetUid: notification.senderUid),
-                if (notification.type == 'follow_request')
+                if (!_selectionMode && notification.type == 'follow_request')
                   _FollowRequestButtons(requesterUid: notification.senderUid),
               ],
             ),

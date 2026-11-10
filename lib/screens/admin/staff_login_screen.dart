@@ -47,10 +47,17 @@ class _StaffLoginScreenState extends State<StaffLoginScreen> {
       }
       final roles = List<String>.from(admin['roles'] ?? []);
       final name = admin['name'] as String?;
+      // Task 64 — moderators and admins share this login; the dashboard adapts.
+      final kind = (admin['kind'] as String?) ?? 'admin';
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(
-          builder: (_) => AdminDashboardScreen(isSuperAdmin: false, roles: roles, adminName: name),
+          builder: (_) => AdminDashboardScreen(
+            isSuperAdmin: false,
+            roles: roles,
+            adminName: name,
+            staffKind: kind,
+          ),
         ),
       );
     } catch (e) {

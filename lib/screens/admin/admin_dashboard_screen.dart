@@ -26,11 +26,17 @@ class AdminDashboardScreen extends StatefulWidget {
   final List<String> roles;
   final String? adminName;
 
+  /// Task 64 — 'admin' (blue tick + Shabdika logo) or 'moderator'
+  /// (green tick). Moderators get a green-accented session limited to the
+  /// access boxes ticked at creation time.
+  final String staffKind;
+
   const AdminDashboardScreen({
     super.key,
     this.isSuperAdmin = true,
     this.roles = const [],
     this.adminName,
+    this.staffKind = 'admin',
   });
 
   @override
@@ -38,6 +44,18 @@ class AdminDashboardScreen extends StatefulWidget {
 }
 
 enum AdminPage { overview, reports, users, challenges, adminManagement, evergreen, content, announcements, sendNotification, topUsers, competitions, monthlyAwards, ageReview, bgm }
+
+/// Task 64 — human-readable labels for the staff access grid. Whatever is
+/// ticked is exactly what that admin/moderator can open in the dashboard.
+const Map<String, String> kStaffRoleLabels = {
+  'overview': 'Overview & Stats',
+  'reports': 'Reports',
+  'verifications': 'Verifications',
+  'users': 'Manage Users',
+  'challenges': 'Challenges',
+  'evergreen': 'Evergreen Posts',
+  'announcements': 'Announcements',
+};
 
 class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   final _supabaseService = SupabaseService.instance;
@@ -73,6 +91,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   bool _topUsersLoading = false;
 
   bool get _isSuperAdmin => widget.isSuperAdmin;
+  // Task 64 — moderators get a green-accented session.
+  bool get _isModeratorSession => !_isSuperAdmin && widget.staffKind == 'moderator';
+  Color get _staffAccent => _isModeratorSession ? Colors.green.shade600 : AppConstants.goldColor;
   bool _hasRole(String role) => _isSuperAdmin || widget.roles.contains(role);
 
   @override
@@ -137,8 +158,26 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       child: Scaffold(
         backgroundColor: AppColors.of(context).bg,
         appBar: AppBar(
-          title: Text(_getPageTitle(), style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, color: Colors.white)),
-          backgroundColor: AppConstants.inkColor,
+          title: Text(
+            _getPageTitle(),
+            style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, color: Colors.white, letterSpacing: 0.3),
+          ),
+          // Task 64 — premium slate header: ink gradient with a staff hairline.
+          flexibleSpace: Container(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: _isModeratorSession
+                    ? [const Color(0xFF12261B), AppConstants.inkColor]
+                    : [AppConstants.inkColor, const Color(0xFF321B49)],
+                begin: Alignment.centerLeft,
+                end: Alignment.centerRight,
+              ),
+            ),
+          ),
+          bottom: PreferredSize(
+            preferredSize: const Size.fromHeight(2),
+            child: Container(height: 2, color: _staffAccent.withValues(alpha: 0.85)),
+          ),
           elevation: 0,
           actions: [
             if (_isSuperAdmin)
@@ -191,8 +230,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   }
 
   Widget _buildAdminDrawer() {
-    final label = _isSuperAdmin ? "Super Admin" : (widget.adminName ?? "Staff Admin");
-    final subtitle = _isSuperAdmin ? "Full Access" : "Roles: ${widget.roles.join(', ')}";
+    final label = _isSuperAdmin
+        ? "Super Admin"
+        : (widget.adminName ?? (_isModeratorSession ? "Moderator" : "Staff Admin"));
+    final subtitle = _isSuperAdmin
+        ? "Full Access"
+        : (_isModeratorSession ? "Moderator · " : "") + "Access: ${widget.roles.isEmpty ? 'None' : widget.roles.join(', ')}";
     return Drawer(
       backgroundColor: AppColors.of(context).surface,
       child: Material(
@@ -200,12 +243,32 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         child: Column(
         children: [
           UserAccountsDrawerHeader(
-            decoration: const BoxDecoration(color: AppConstants.inkColor),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: _isModeratorSession
+                    ? [const Color(0xFF12261B), const Color(0xFF1E4D33)]
+                    : [AppConstants.inkColor, const Color(0xFF3A2150)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+            ),
             accountName: Text(label, style: GoogleFonts.playfairDisplay(fontWeight: FontWeight.bold, fontSize: 18)),
-            accountEmail: Text(subtitle, style: GoogleFonts.dmSans(fontSize: 12)),
-            currentAccountPicture: CircleAvatar(
-              backgroundColor: AppConstants.goldColor,
-              child: Icon(_isSuperAdmin ? Icons.security_rounded : Icons.badge_rounded, color: Colors.white, size: 36),
+            accountEmail: Text(subtitle, style: GoogleFonts.dmSans(fontSize: 11.5)),
+            currentAccountPicture: Container(
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(color: _staffAccent, width: 2),
+              ),
+              child: CircleAvatar(
+                backgroundColor: AppConstants.inkColor,
+                child: Icon(
+                  _isSuperAdmin
+                      ? Icons.security_rounded
+                      : (_isModeratorSession ? Icons.verified_user_rounded : Icons.badge_rounded),
+                  color: _staffAccent,
+                  size: 32,
+                ),
+              ),
             ),
           ),
           Expanded(
@@ -275,12 +338,19 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     if (page == AdminPage.reports) count = _stats['pendingReports'] as int?;
 
     return ListTile(
-      leading: Icon(icon, color: isSelected ? AppConstants.goldColor : AppColors.of(context).muted),
+      leading: Container(
+        padding: const EdgeInsets.all(6),
+        decoration: BoxDecoration(
+          color: isSelected ? _staffAccent.withValues(alpha: 0.12) : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Icon(icon, color: isSelected ? _staffAccent : AppColors.of(context).muted, size: 20),
+      ),
       title: Row(
         children: [
           Text(label, style: GoogleFonts.dmSans(
             fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-            color: isSelected ? AppConstants.goldColor : AppColors.of(context).text,
+            color: isSelected ? _staffAccent : AppColors.of(context).text,
           )),
           if (count != null && count > 0) ...[
             const SizedBox(width: 8),
@@ -328,84 +398,189 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     }
   }
 
+  // ── Task 64 — premium staff management (admins + moderators) ──────────────
   Widget _buildAdminManagementTab() {
+    final col = AppColors.of(context);
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
           child: Row(
             children: [
               Expanded(
-                child: Text('Staff Admins', style: GoogleFonts.playfairDisplay(fontSize: 20, fontWeight: FontWeight.bold)),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Staff Team', style: GoogleFonts.playfairDisplay(fontSize: 20, fontWeight: FontWeight.bold, color: col.text)),
+                    Text('Admins wear the blue tick + Shabdika logo, moderators the green tick.',
+                        style: GoogleFonts.dmSans(fontSize: 11, color: col.muted)),
+                  ],
+                ),
               ),
-              ElevatedButton.icon(
-                onPressed: _showAddAdminDialog,
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('Add Admin'),
-                style: ElevatedButton.styleFrom(backgroundColor: AppConstants.inkColor, foregroundColor: Colors.white),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: _buildStaffCreateButton(
+                  label: 'Add Admin',
+                  icon: Icons.admin_panel_settings_rounded,
+                  color: AppConstants.inkColor,
+                  onTap: () => _showAddStaffDialog('admin'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _buildStaffCreateButton(
+                  label: 'Create Moderator',
+                  icon: Icons.verified_user_rounded,
+                  color: Colors.green.shade700,
+                  onTap: () => _showAddStaffDialog('moderator'),
+                ),
               ),
             ],
           ),
         ),
         if (_isSuperAdmin)
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-            child: OutlinedButton.icon(
-              onPressed: _showChangeSuperAdminPin,
-              icon: const Icon(Icons.pin_rounded, size: 18),
-              label: const Text('Change Super Admin PIN'),
-              style: OutlinedButton.styleFrom(foregroundColor: AppConstants.inkColor),
+            padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
+            child: SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: _showChangeSuperAdminPin,
+                icon: const Icon(Icons.pin_rounded, size: 18),
+                label: const Text('Change Super Admin PIN'),
+                style: OutlinedButton.styleFrom(foregroundColor: AppConstants.inkColor, side: BorderSide(color: col.border)),
+              ),
             ),
           ),
         Expanded(
           child: _staffAdmins.isEmpty
-              ? Center(child: Text('No staff admins yet.', style: GoogleFonts.dmSans(color: AppColors.of(context).muted)))
+              ? Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.manage_accounts_rounded, size: 56, color: col.muted.withValues(alpha: 0.35)),
+                      const SizedBox(height: 12),
+                      Text('No staff members yet.', style: GoogleFonts.dmSans(color: col.muted)),
+                      const SizedBox(height: 4),
+                      Text('Add an admin or create a moderator to get started.',
+                          style: GoogleFonts.dmSans(fontSize: 11.5, color: col.muted.withValues(alpha: 0.7))),
+                    ],
+                  ),
+                )
               : ListView.builder(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
                 itemCount: _staffAdmins.length,
                 itemBuilder: (ctx, i) {
                   final a = _staffAdmins[i];
                   final roles = List<String>.from(a['roles'] ?? []);
                   final isActive = a['is_active'] == true;
-                  return Card(
+                  // Task 64 — kind-aware chips: admin → ink/blue, moderator → green.
+                  final kind = (a['kind'] as String?) ?? 'admin';
+                  final isMod = kind == 'moderator';
+                  final accent = isMod ? Colors.green.shade600 : AppConstants.inkColor;
+                  final roleNames = roles
+                      .map((r) => kStaffRoleLabels[r] ?? r)
+                      .join(', ');
+                  return Container(
                     margin: const EdgeInsets.only(bottom: 12),
-                    child: ListTile(
-                      leading: CircleAvatar(
-                        backgroundColor: isActive ? AppConstants.goldColor : Colors.grey,
-                        child: Icon(Icons.badge_rounded, color: Colors.white, size: 20),
-                      ),
-                      title: Row(
+                    decoration: BoxDecoration(
+                      color: col.card,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: col.border, width: 0.8),
+                      boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 12, offset: const Offset(0, 4))],
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
-                          Flexible(child: Text(a['name'] ?? '', style: GoogleFonts.dmSans(fontWeight: FontWeight.bold), overflow: TextOverflow.ellipsis)),
-                          const SizedBox(width: 4),
-                          const Icon(Icons.verified, color: Colors.blue, size: 16),
-                        ],
-                      ),
-                      subtitle: Text('${a['email']}\nRoles: ${roles.isEmpty ? 'None' : roles.join(', ')}', style: GoogleFonts.dmSans(fontSize: 12)),
-                      isThreeLine: true,
-                      trailing: PopupMenuButton<String>(
-                        onSelected: (value) async {
-                          if (value == 'edit') _showEditRolesDialog(a);
-                          if (value == 'toggle') await _supabaseService.toggleStaffAdminActive(a['id'], !isActive);
-                          if (value == 'delete') {
-                            final confirmed = await showDialog<bool>(
-                              context: context,
-                              builder: (ctx) => AlertDialog(
-                                title: const Text('Delete Admin'),
-                                content: Text('Remove ${a['name']} as a staff admin?'),
-                                actions: [
-                                  TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-                                  TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Delete', style: TextStyle(color: Colors.red))),
-                                ],
-                              ),
-                            );
-                            if (confirmed == true) await _supabaseService.deleteStaffAdmin(a['id']);
-                          }
-                        },
-                        itemBuilder: (_) => [
-                          const PopupMenuItem(value: 'edit', child: Text('Edit Roles')),
-                          PopupMenuItem(value: 'toggle', child: Text(isActive ? 'Deactivate' : 'Activate')),
-                          const PopupMenuItem(value: 'delete', child: Text('Delete', style: TextStyle(color: Colors.red))),
+                          CircleAvatar(
+                            radius: 22,
+                            backgroundColor: isActive ? accent.withValues(alpha: 0.14) : Colors.grey.withValues(alpha: 0.2),
+                            child: Icon(
+                              isMod ? Icons.verified_user_rounded : Icons.admin_panel_settings_rounded,
+                              color: isActive ? accent : Colors.grey,
+                              size: 22,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Flexible(
+                                      child: Text(a['name'] ?? '', style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 14.5, color: col.text), overflow: TextOverflow.ellipsis),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Icon(Icons.verified, color: isMod ? Colors.green.shade600 : Colors.blue, size: 16),
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: accent.withValues(alpha: 0.12),
+                                        borderRadius: BorderRadius.circular(20),
+                                      ),
+                                      child: Text(
+                                        isMod ? 'MODERATOR' : 'ADMIN',
+                                        style: GoogleFonts.dmSans(fontSize: 8.5, fontWeight: FontWeight.bold, letterSpacing: 0.8, color: accent),
+                                      ),
+                                    ),
+                                    if (!isActive) ...[
+                                      const SizedBox(width: 6),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                        decoration: BoxDecoration(color: Colors.grey.withValues(alpha: 0.18), borderRadius: BorderRadius.circular(20)),
+                                        child: Text('INACTIVE', style: GoogleFonts.dmSans(fontSize: 8.5, fontWeight: FontWeight.bold, letterSpacing: 0.8, color: Colors.grey.shade600)),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                                const SizedBox(height: 3),
+                                Text(a['email'] ?? '', style: GoogleFonts.dmSans(fontSize: 11.5, color: col.muted), overflow: TextOverflow.ellipsis),
+                                const SizedBox(height: 3),
+                                Text(
+                                  'Access: ${roleNames.isEmpty ? 'None' : roleNames}',
+                                  style: GoogleFonts.dmSans(fontSize: 10.5, color: col.muted.withValues(alpha: 0.85)),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ),
+                          ),
+                          PopupMenuButton<String>(
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                            onSelected: (value) async {
+                              if (value == 'edit') _showEditRolesDialog(a);
+                              if (value == 'toggle') await _supabaseService.toggleStaffAdminActive(a['id'], !isActive);
+                              if (value == 'delete') {
+                                final confirmed = await showDialog<bool>(
+                                  context: context,
+                                  builder: (ctx) => AlertDialog(
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                                    title: Text(isMod ? 'Remove Moderator' : 'Delete Admin', style: GoogleFonts.playfairDisplay(fontWeight: FontWeight.bold)),
+                                    content: Text('Remove ${a['name']} as a ${isMod ? 'moderator' : 'staff admin'}? Their green/blue tick will be removed from the app.'),
+                                    actions: [
+                                      TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                                      TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Remove', style: TextStyle(color: Colors.red))),
+                                    ],
+                                  ),
+                                );
+                                if (confirmed == true) await _supabaseService.deleteStaffAdmin(a['id']);
+                              }
+                            },
+                            itemBuilder: (_) => [
+                              const PopupMenuItem(value: 'edit', child: Text('Edit Access')),
+                              PopupMenuItem(value: 'toggle', child: Text(isActive ? 'Deactivate' : 'Activate')),
+                              const PopupMenuItem(value: 'delete', child: Text('Remove', style: TextStyle(color: Colors.red))),
+                            ],
+                          ),
                         ],
                       ),
                     ),
@@ -417,29 +592,73 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     );
   }
 
-  void _showAddAdminDialog() {
+  Widget _buildStaffCreateButton({
+    required String label,
+    required IconData icon,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return ElevatedButton.icon(
+      onPressed: onTap,
+      icon: Icon(icon, size: 18),
+      label: Text(label, style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 13)),
+      style: ElevatedButton.styleFrom(
+        backgroundColor: color,
+        foregroundColor: Colors.white,
+        padding: const EdgeInsets.symmetric(vertical: 13),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        elevation: 0,
+      ),
+    );
+  }
+
+  /// Task 64 — one premium dialog for BOTH kinds: admins (blue tick + Shabdika
+  /// logo) and moderators (green tick). Ticked access = exactly what the
+  /// staff member can open in the dashboard.
+  void _showAddStaffDialog(String kind) {
+    final isMod = kind == 'moderator';
+    final accent = isMod ? Colors.green.shade700 : AppConstants.inkColor;
     final nameCtrl = TextEditingController();
     final emailCtrl = TextEditingController();
     final passCtrl = TextEditingController();
-    const allRoles = ['overview', 'reports', 'verifications', 'users', 'challenges', 'evergreen', 'announcements'];
     final selectedRoles = <String>{};
     bool isAdding = false;
+    bool obscure = true;
 
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlgState) => AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-          title: Text('Add Staff Admin', style: GoogleFonts.playfairDisplay(fontWeight: FontWeight.bold)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+          title: Row(
+            children: [
+              Icon(isMod ? Icons.verified_user_rounded : Icons.admin_panel_settings_rounded, color: accent, size: 24),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  isMod ? 'Create Moderator' : 'Add Staff Admin',
+                  style: GoogleFonts.playfairDisplay(fontWeight: FontWeight.bold, fontSize: 18),
+                ),
+              ),
+            ],
+          ),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Text(
+                  isMod
+                      ? 'Moderators get the GREEN tick on their profile and can only use the access you tick below.'
+                      : 'Admins get the blue tick + Shabdika logo on their profile and can only use the access you tick below.',
+                  style: GoogleFonts.dmSans(fontSize: 11.5, color: AppColors.of(context).muted, height: 1.4),
+                ),
+                const SizedBox(height: 14),
                 TextField(
                   controller: nameCtrl,
                   decoration: InputDecoration(
                     labelText: 'Name',
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                     prefixIcon: const Icon(Icons.person_outline),
                   ),
                 ),
@@ -449,37 +668,56 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                   keyboardType: TextInputType.emailAddress,
                   decoration: InputDecoration(
                     labelText: 'Email',
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                     prefixIcon: const Icon(Icons.email_outlined),
                   ),
                 ),
                 const SizedBox(height: 12),
                 TextField(
                   controller: passCtrl,
-                  obscureText: true,
+                  obscureText: obscure,
                   decoration: InputDecoration(
                     labelText: 'Password',
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                     prefixIcon: const Icon(Icons.lock_outline),
+                    suffixIcon: IconButton(
+                      icon: Icon(obscure ? Icons.visibility_off_outlined : Icons.visibility_outlined, size: 20),
+                      onPressed: () => setDlgState(() => obscure = !obscure),
+                    ),
                   ),
                 ),
                 const SizedBox(height: 16),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text('Assign Roles', style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 13)),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('Assign Access', style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 13)),
+                    GestureDetector(
+                      onTap: () => setDlgState(() {
+                        if (selectedRoles.length == kStaffRoleLabels.length) {
+                          selectedRoles.clear();
+                        } else {
+                          selectedRoles.addAll(kStaffRoleLabels.keys);
+                        }
+                      }),
+                      child: Text(
+                        selectedRoles.length == kStaffRoleLabels.length ? 'Clear all' : 'Select all',
+                        style: GoogleFonts.dmSans(fontSize: 11.5, fontWeight: FontWeight.bold, color: accent),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  children: allRoles.map((r) => FilterChip(
-                    label: Text(r, style: GoogleFonts.dmSans(fontSize: 12)),
-                    selected: selectedRoles.contains(r),
-                    selectedColor: AppConstants.inkColor.withValues(alpha: 0.12),
-                    checkmarkColor: AppConstants.inkColor,
-                    onSelected: (v) => setDlgState(() => v ? selectedRoles.add(r) : selectedRoles.remove(r)),
-                  )).toList(),
-                ),
+                ...kStaffRoleLabels.entries.map((entry) => CheckboxListTile(
+                      dense: true,
+                      visualDensity: VisualDensity.compact,
+                      contentPadding: EdgeInsets.zero,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      activeColor: accent,
+                      value: selectedRoles.contains(entry.key),
+                      title: Text(entry.value, style: GoogleFonts.dmSans(fontSize: 13)),
+                      subtitle: Text('/${entry.key}', style: GoogleFonts.dmSans(fontSize: 10, color: AppColors.of(context).muted)),
+                      onChanged: (v) => setDlgState(() => v! ? selectedRoles.add(entry.key) : selectedRoles.remove(entry.key)),
+                    )),
               ],
             ),
           ),
@@ -487,8 +725,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: AppConstants.inkColor,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                backgroundColor: accent,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               ),
               onPressed: isAdding ? null : () async {
                 if (nameCtrl.text.trim().isEmpty || emailCtrl.text.trim().isEmpty || passCtrl.text.isEmpty) {
@@ -502,16 +740,20 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                     email: emailCtrl.text.trim(),
                     password: passCtrl.text,
                     roles: selectedRoles.toList(),
+                    kind: kind,
                   );
                   if (ctx.mounted) Navigator.pop(ctx);
+                  _snack(isMod
+                      ? 'Moderator created — they now wear the green tick.'
+                      : 'Admin created — they now wear the blue tick + Shabdika logo.');
                 } catch (e) {
                   setDlgState(() => isAdding = false);
                   if (!ctx.mounted) return;
                   final msg = e.toString();
                   final isSchemaIssue = (msg.contains('PGRST204') || msg.contains('column') ||
-                      msg.contains('null value') || msg.contains('foreign key') || 
+                      msg.contains('null value') || msg.contains('foreign key') ||
                       msg.contains('does not exist')) && !msg.contains('row-level security');
-                  
+
                   if (isSchemaIssue) {
                     showDialog(
                       context: ctx,
@@ -562,7 +804,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                                 ),
                               ),
                               const SizedBox(height: 10),
-                              Text("Then try adding the admin again.", style: GoogleFonts.dmSans(fontSize: 12, color: AppConstants.mutedColor)),
+                              Text("Then try adding the staff member again.", style: GoogleFonts.dmSans(fontSize: 12, color: AppConstants.mutedColor)),
                             ],
                           ),
                         ),
@@ -582,7 +824,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
               },
               child: isAdding
                   ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                  : const Text('Add Admin', style: TextStyle(color: Colors.white)),
+                  : Text(isMod ? 'Create Moderator' : 'Add Admin', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
             ),
           ],
         ),
@@ -591,25 +833,41 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   }
 
   void _showEditRolesDialog(Map<String, dynamic> admin) {
-    final allRoles = ['overview', 'reports', 'verifications', 'users', 'challenges', 'evergreen', 'announcements'];
+    final isMod = ((admin['kind'] as String?) ?? 'admin') == 'moderator';
+    final accent = isMod ? Colors.green.shade700 : AppConstants.inkColor;
     final selectedRoles = <String>{...List<String>.from(admin['roles'] ?? [])};
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlgState) => AlertDialog(
-          title: Text('Edit Roles — ${admin['name']}', style: GoogleFonts.playfairDisplay(fontWeight: FontWeight.bold)),
-          content: Wrap(
-            spacing: 8,
-            children: allRoles.map((r) => FilterChip(
-              label: Text(r),
-              selected: selectedRoles.contains(r),
-              onSelected: (v) => setDlgState(() => v ? selectedRoles.add(r) : selectedRoles.remove(r)),
-            )).toList(),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+          title: Row(
+            children: [
+              Icon(isMod ? Icons.verified_user_rounded : Icons.admin_panel_settings_rounded, color: accent, size: 22),
+              const SizedBox(width: 10),
+              Expanded(child: Text('Edit Access — ${admin['name']}', style: GoogleFonts.playfairDisplay(fontWeight: FontWeight.bold, fontSize: 16))),
+            ],
+          ),
+          content: SizedBox(
+            width: 360,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: kStaffRoleLabels.entries.map((entry) => CheckboxListTile(
+                dense: true,
+                visualDensity: VisualDensity.compact,
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                activeColor: accent,
+                value: selectedRoles.contains(entry.key),
+                title: Text(entry.value, style: GoogleFonts.dmSans(fontSize: 13)),
+                onChanged: (v) => setDlgState(() => v! ? selectedRoles.add(entry.key) : selectedRoles.remove(entry.key)),
+              )).toList(),
+            ),
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: AppConstants.inkColor),
+              style: ElevatedButton.styleFrom(backgroundColor: accent, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
               onPressed: () async {
                 await _supabaseService.updateStaffAdminRoles(admin['id'], selectedRoles.toList());
                 if (ctx.mounted) Navigator.pop(ctx);
@@ -833,21 +1091,36 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     final user = _localUserUpdates[rawUser.uid] ?? rawUser;
     final isSuspended = user.status == 'suspended';
     final isBlocked = user.isBlocked && !isSuspended;
+    final col = AppColors.of(context);
     Color statusColor = isSuspended ? Colors.red : (isBlocked ? Colors.orange : Colors.green);
     String statusLabel = isSuspended ? "SUSPENDED" : (isBlocked ? "BLOCKED" : "ACTIVE");
 
-    return Card(
+    return Container(
       margin: const EdgeInsets.only(bottom: 12),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      elevation: 2,
-      child: ExpansionTile(
+      decoration: BoxDecoration(
+        color: col.card,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: col.border, width: 0.8),
+        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 12, offset: const Offset(0, 4))],
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Theme(
+        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
+        tilePadding: const EdgeInsets.symmetric(horizontal: 14),
+        childrenPadding: EdgeInsets.zero,
         leading: UserAvatar(name: user.name, imageUrl: user.profileImageUrl, radius: 20),
         title: Row(
           children: [
-            Text(user.name, style: const TextStyle(fontWeight: FontWeight.bold)),
+            Flexible(child: Text(user.name, style: const TextStyle(fontWeight: FontWeight.bold), overflow: TextOverflow.ellipsis)),
             if (user.isVerified) const Padding(
               padding: EdgeInsets.only(left: 4),
               child: Icon(Icons.verified, color: Colors.blue, size: 16),
+            ),
+            // Task 64 — moderators wear the green tick in user lists too.
+            if (user.role == 'moderator') const Padding(
+              padding: EdgeInsets.only(left: 4),
+              child: Icon(Icons.verified, color: Colors.green, size: 16),
             ),
           ],
         ),
@@ -913,6 +1186,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             ),
           ),
         ],
+        ),
       ),
     );
   }
@@ -930,12 +1204,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     return ElevatedButton.icon(
       onPressed: onTap,
       icon: Icon(icon, size: 16),
-      label: Text(label, style: const TextStyle(fontSize: 12)),
+      label: Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
       style: ElevatedButton.styleFrom(
         backgroundColor: color,
         foregroundColor: Colors.white,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        elevation: 0,
       ),
     );
   }
@@ -1187,7 +1462,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     final col = AppColors.of(context);
     return Container(
       padding: const EdgeInsets.all(24),
-      decoration: BoxDecoration(color: col.surface, borderRadius: BorderRadius.circular(24)),
+      decoration: BoxDecoration(
+        color: col.surface,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: col.border, width: 0.8),
+        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 14, offset: const Offset(0, 5))],
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1228,7 +1508,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     final col = AppColors.of(context);
     return Container(
       padding: const EdgeInsets.all(24),
-      decoration: BoxDecoration(color: col.surface, borderRadius: BorderRadius.circular(24)),
+      decoration: BoxDecoration(
+        color: col.surface,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: col.border, width: 0.8),
+        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 14, offset: const Offset(0, 5))],
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1271,7 +1556,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     final col = AppColors.of(context);
     return Container(
       padding: const EdgeInsets.all(24),
-      decoration: BoxDecoration(color: col.surface, borderRadius: BorderRadius.circular(24)),
+      decoration: BoxDecoration(
+        color: col.surface,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: col.border, width: 0.8),
+        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 14, offset: const Offset(0, 5))],
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1300,23 +1590,31 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
    Widget _buildStatCard(String title, String value, IconData icon, Color color) {
     final col = AppColors.of(context);
     return Container(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         color: col.surface,
         borderRadius: BorderRadius.circular(20),
-        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.03), blurRadius: 10, offset: const Offset(0, 4))],
+        border: Border.all(color: col.border, width: 0.8),
+        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 14, offset: const Offset(0, 5))],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(color: color.withValues(alpha: 0.1), shape: BoxShape.circle),
+            padding: const EdgeInsets.all(9),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: [color.withValues(alpha: 0.16), color.withValues(alpha: 0.06)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              shape: BoxShape.circle,
+            ),
             child: Icon(icon, color: color, size: 20),
           ),
-          const SizedBox(height: 16),
-          Text(value, style: GoogleFonts.dmSans(fontSize: 24, fontWeight: FontWeight.bold, color: col.text)),
-          Text(title, style: GoogleFonts.dmSans(fontSize: 12, color: col.muted)),
+          const SizedBox(height: 14),
+          Text(value, style: GoogleFonts.dmSans(fontSize: 26, fontWeight: FontWeight.bold, color: col.text)),
+          Text(title.toUpperCase(), style: GoogleFonts.dmSans(fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 1.1, color: col.muted)),
         ],
       ),
     );
@@ -1325,7 +1623,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   Widget _buildActivityChart() {
     return Container(
       padding: const EdgeInsets.all(24),
-      decoration: BoxDecoration(color: AppColors.of(context).surface, borderRadius: BorderRadius.circular(24)),
+      decoration: BoxDecoration(
+        color: AppColors.of(context).surface,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: AppColors.of(context).border, width: 0.8),
+        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 14, offset: const Offset(0, 5))],
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

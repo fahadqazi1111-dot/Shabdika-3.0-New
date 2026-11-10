@@ -405,7 +405,8 @@ class SupabaseService {
         if (created.mentions.isNotEmpty) {
           unawaited(_sendMentionNotifications(created.id, created.mentions, uid));
         }
-        unawaited(_fanOutNewPostToFollowers(uid, created.id, created.title ?? ''));
+        unawaited(_fanOutNewPostToFollowers(uid, created.id, created.title ?? '',
+            postType: created.type));
       }
       return created;
     } catch (e) {
@@ -2441,6 +2442,10 @@ class SupabaseService {
       if (profileImageUrl != null) 'photo_url': profileImageUrl,
       if (isPreApprovedAdmin) 'role': 'admin',
       if (isPreApprovedAdmin) 'is_verified': true,
+      // Task 64 — brand the staff member's profile: the Shabdika logo badge
+      // renders from users.badges, so a pre-approved admin must carry it from
+      // their very first onboarding save (this is what regressed before).
+      if (isPreApprovedAdmin) 'badges': ['admin'],
     };
 
     if (email != null) {
@@ -3353,7 +3358,9 @@ class SupabaseService {
 
   /// Notifies up to 200 followers when a new post is published.
   /// Capped at 200 to keep the insert cheap; large accounts are sampled.
-  Future<void> _fanOutNewPostToFollowers(String authorUid, String postId, String postTitle) async {
+  /// [postType] — 'reel' | 'photo' | text/shayari (drives the "posted a new
+  /// reel" wording, Task 64).
+  Future<void> _fanOutNewPostToFollowers(String authorUid, String postId, String postTitle, {String postType = 'post'}) async {
     try {
       final rows = await _sb
           .from('follows')
@@ -3367,6 +3374,14 @@ class SupabaseService {
       final authorImage = authorProfile?.profileImageUrl;
       final now = DateTime.now().toUtc().toIso8601String();
 
+      // Task 64 — a reel is NOT "a post": followers get an accurate
+      // "posted a new reel" / "posted a new photo" / "posted something new".
+      final notifType = switch (postType) {
+        'reel' => 'new_reel',
+        'photo' => 'new_photo',
+        _ => 'new_post',
+      };
+
       final notifications = rows
           .map((r) => r['follower_uid'] as String?)
           .whereType<String>()
@@ -3376,7 +3391,7 @@ class SupabaseService {
                 'sender_uid': authorUid,
                 'sender_name': authorName,
                 'sender_image': authorImage,
-                'type': 'new_post',
+                'type': notifType,
                 'target_id': postId,
                 'content': postTitle,
                 'created_at': now,
@@ -3390,7 +3405,7 @@ class SupabaseService {
         _dispatchPushNotification(
           recipientUid: n['recipient_uid'] as String,
           senderName: authorName,
-          type: 'new_post',
+          type: notifType,
           targetId: postId,
           content: postTitle,
           senderUid: authorUid,
@@ -3628,6 +3643,9 @@ class SupabaseService {
   Future<void> markNotificationAsRead(String notificationId) async {
     try {
       await _sb.from('notifications').update({'is_read': true}).eq('id', notificationId);
+      // Task 64 — the home-screen bell must NEVER lag behind: push the fresh
+      // unread count to every listening stream right away.
+      await refreshNotificationBadge();
     } catch (e) {
       print('SupabaseService.markNotificationAsRead: $e');
     }
@@ -3639,8 +3657,57 @@ class SupabaseService {
     try {
       await _sb.from('notifications').update({'is_read': true})
           .eq('recipient_uid', uid).eq('is_read', false);
+      // Task 64 — reset the badge instantly (it used to keep showing the old
+      // count for up to a full poll cycle after opening the inbox).
+      await refreshNotificationBadge();
     } catch (e) {
       print('SupabaseService.markAllNotificationsRead: $e');
+    }
+  }
+
+  /// Task 64 — selection-based inbox cleanup. Deletes exactly the chosen
+  /// notification rows and refreshes the unread badge immediately.
+  Future<void> deleteNotifications(List<String> ids) async {
+    final uid = currentUid;
+    if (uid == null || ids.isEmpty) return;
+    try {
+      await _sb.from('notifications').delete()
+          .eq('recipient_uid', uid).inFilter('id', ids);
+      await refreshNotificationBadge();
+    } catch (e) {
+      print('SupabaseService.deleteNotifications: $e');
+    }
+  }
+
+  /// Task 64 — wipes every notification for the current user.
+  Future<void> deleteAllNotifications() async {
+    final uid = currentUid;
+    if (uid == null) return;
+    try {
+      await _sb.from('notifications').delete().eq('recipient_uid', uid);
+      await refreshNotificationBadge();
+    } catch (e) {
+      print('SupabaseService.deleteAllNotifications: $e');
+    }
+  }
+
+  /// Task 64 — immediately re-fetch the unread notification count and push it
+  /// to every active badge stream (home-screen bell). Without this the badge
+  /// kept showing a stale count until the next 60 s poll tick.
+  Future<void> refreshNotificationBadge() async {
+    final uid = currentUid;
+    if (uid == null) return;
+    try {
+      final res = await _sb.from('notifications')
+          .select('id')
+          .eq('recipient_uid', uid)
+          .eq('is_read', false)
+          .limit(0)
+          .count(CountOption.exact);
+      _cache['ncount|$uid'] = res.count;
+      _notifyPollStreams('ncount|$uid', res.count);
+    } catch (e) {
+      print('SupabaseService.refreshNotificationBadge: $e');
     }
   }
 
@@ -3836,6 +3903,27 @@ class SupabaseService {
         case 'new_post':
           title = '$senderName posted something new';
           body = (content != null && content.isNotEmpty) ? '"$content"' : 'A new piece is waiting for you';
+          break;
+        // Task 64 — a reel/photo is not "a post": use accurate wording.
+        case 'new_reel':
+          title = '$senderName posted a new reel 🎬';
+          body = (content != null && content.isNotEmpty) ? '"$content"' : 'Tap to watch';
+          break;
+        case 'new_photo':
+          title = '$senderName posted a new photo 📸';
+          body = (content != null && content.isNotEmpty) ? '"$content"' : 'Tap to view';
+          break;
+        case 'story_mention':
+          title = 'Story mention ✨';
+          body = '$senderName mentioned you in their story';
+          break;
+        case 'story_repost':
+          title = 'Your story was shared';
+          body = '$senderName shared your story to their story';
+          break;
+        case 'story_share':
+          title = 'Your post was shared';
+          body = '$senderName shared your post to their story';
           break;
         case 'admin':
           title = senderName;  // admin stores the custom notification title in senderName
@@ -4316,31 +4404,35 @@ class SupabaseService {
   }
 
   Future<void> deleteStaffAdmin(String id) async {
-    // Capture the email before deletion so we can demote the corresponding
-    // public.users row (clears role + verification badge).
+    // Capture the email + kind before deletion so we can demote the
+    // corresponding public.users row (clears role, verification + badge).
     String? demoteEmail;
+    String demoteKind = 'admin';
     try {
-      final row = await _sb.from('staff_admins').select('email').eq('id', id).maybeSingle();
+      final row = await _sb.from('staff_admins').select('email, kind').eq('id', id).maybeSingle();
       demoteEmail = (row?['email'] as String?)?.trim().toLowerCase();
+      demoteKind = (row?['kind'] as String?) ?? 'admin';
     } catch (_) {}
 
     await _sb.from('staff_admins').delete().eq('id', id);
 
     if (demoteEmail != null && demoteEmail.isNotEmpty) {
-      await syncAdminStatusForEmail(demoteEmail);
+      await syncAdminStatusForEmail(demoteEmail, kind: demoteKind);
     }
   }
 
-  /// Synchronizes a user's admin status with the staff_admins table.
-  /// Called: (1) after every login, (2) after creating a staff admin,
-  /// (3) after deleting a staff admin. Uses the SECURITY DEFINER RPC so RLS
-  /// doesn't block the role/is_verified update.
-  Future<void> syncAdminStatusForEmail(String email) async {
+  /// Synchronizes a user's staff status with the staff_admins table.
+  /// Called: (1) after every login, (2) after creating a staff admin/moderator,
+  /// (3) after deleting a staff member. Uses the SECURITY DEFINER RPC so RLS
+  /// doesn't block the role/is_verified/badges update.
+  /// [kind] — 'admin' → blue tick + Shabdika logo, 'moderator' → green tick.
+  Future<void> syncAdminStatusForEmail(String email, {String kind = 'admin'}) async {
     final normalized = email.trim().toLowerCase();
     if (normalized.isEmpty) return;
     try {
       await _sb.rpc('sync_admin_status_for_email', params: {
         'target_email': normalized,
+        'p_kind': kind,
       });
     } catch (e) {
       // Fallback: direct update (will succeed only if RLS allows it).
@@ -4353,14 +4445,14 @@ class SupabaseService {
             .maybeSingle();
         if (hit != null) {
           await _sb.from('users').update({
-            'role': 'admin',
+            'role': kind == 'moderator' ? 'moderator' : 'admin',
             'is_verified': true,
           }).eq('email', normalized);
         } else {
           await _sb.from('users').update({
             'role': 'writer',
             'is_verified': false,
-          }).eq('email', normalized).eq('role', 'admin');
+          }).eq('email', normalized).or('role.eq.admin,role.eq.moderator');
         }
       } catch (_) {}
     }
@@ -4369,7 +4461,8 @@ class SupabaseService {
     _refreshUsersListCaches();
   }
 
-  Future<void> createStaffAdmin({required String name, required String email, required String password, required List<String> roles}) async {
+  /// [kind] — 'admin' (blue tick + Shabdika logo) or 'moderator' (green tick).
+  Future<void> createStaffAdmin({required String name, required String email, required String password, required List<String> roles, String kind = 'admin'}) async {
     final normalizedEmail = email.trim().toLowerCase();
     try {
       await _sb.rpc('admin_create_staff', params: {
@@ -4377,6 +4470,7 @@ class SupabaseService {
         'admin_email': normalizedEmail,
         'admin_password': password,
         'admin_roles': roles,
+        'admin_kind': kind,
       }).timeout(const Duration(seconds: 10));
     } catch (e) {
       print('SupabaseService.createStaffAdmin RPC failed, falling back: $e');
@@ -4387,6 +4481,7 @@ class SupabaseService {
           'password': password,
           'roles': roles,
           'is_active': true,
+          'kind': kind,
         });
       } catch (e) {
         print('SupabaseService.createStaffAdmin error: $e');
@@ -4402,9 +4497,10 @@ class SupabaseService {
       }
     }
     // Auto-promote: if a public.users row already exists for this email,
-    // mark them as admin + verified immediately. Uses the SECURITY DEFINER RPC
-    // to bypass RLS that would otherwise block role/is_verified escalation.
-    await syncAdminStatusForEmail(normalizedEmail);
+    // mark them admin/moderator + verified + badge immediately. Uses the
+    // SECURITY DEFINER RPC to bypass RLS that would otherwise block role
+    // escalation.
+    await syncAdminStatusForEmail(normalizedEmail, kind: kind);
     // Push fresh list — wrapped in try-catch so a SELECT-RLS failure doesn't
     // surface as an error after the INSERT already succeeded.
     try {

@@ -37,6 +37,12 @@ class BadgeIcon extends StatelessWidget {
         iconColor = Colors.white;
         bgColor = AppConstants.goldColor;
         break;
+      // Task 64 — moderators wear the GREEN verified tick.
+      case 'moderator':
+        icon = Icons.verified;
+        iconColor = Colors.green.shade600;
+        bgColor = Colors.green.shade600;
+        break;
       case 'top_voice':
         icon = Icons.campaign;
         iconColor = Colors.white;
@@ -87,21 +93,24 @@ class BadgeIcon extends StatelessWidget {
         return const SizedBox.shrink();
     }
 
-    final isVerified = badgeId == 'verified';
+    // Blue + green ticks render as a bare icon (no filled disc behind).
+    final isPlain = badgeId == 'verified' || badgeId == 'moderator';
 
     return Tooltip(
-      message: badgeId.replaceAll('_', ' ').toUpperCase(),
+      message: badgeId == 'moderator'
+          ? 'SHABDIKA MODERATOR'
+          : badgeId.replaceAll('_', ' ').toUpperCase(),
       child: Container(
         margin: const EdgeInsets.only(left: 4),
-        padding: isVerified ? EdgeInsets.zero : EdgeInsets.all(size * 0.15),
+        padding: isPlain ? EdgeInsets.zero : EdgeInsets.all(size * 0.15),
         decoration: BoxDecoration(
-          color: isVerified ? Colors.transparent : bgColor,
+          color: isPlain ? Colors.transparent : bgColor,
           shape: BoxShape.circle,
         ),
         child: Icon(
-          icon, 
-          size: isVerified ? size : size * 0.7, 
-          color: isVerified ? Colors.blue : iconColor
+          icon,
+          size: isPlain ? size : size * 0.7,
+          color: iconColor,
         ),
       ),
     );

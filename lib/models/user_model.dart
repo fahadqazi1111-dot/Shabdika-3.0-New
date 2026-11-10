@@ -73,10 +73,12 @@ class UserModel {
     final String role = data['role'] ?? 'writer';
     final bool rawIsVerified = data['is_verified'] ?? false;
     
-    // Strict Policy Enforcement: 
-    // Admins keep their manual verification.
+    // Strict Policy Enforcement:
+    // Admins + moderators keep their manual verification (Task 64 —
+    // moderators wear the green tick via role/is_verified).
     // Writers MUST have 100+ posts.
-    final bool verified = (role == 'admin') ? rawIsVerified : (postsCount >= 100);
+    final bool verified =
+        (role == 'admin' || role == 'moderator') ? rawIsVerified : (postsCount >= 100);
 
     return UserModel(
       uid: data['uid'] as String? ?? '',
