@@ -314,6 +314,11 @@ class StoryModel {
   bool get hasSharedStory =>
       sharedStoryId != null && sharedStoryId!.isNotEmpty;
 
+  /// True when this story embeds a post/reel shared via "Share to Story"
+  /// (Task 59). False for normal text stories and pure story reposts.
+  bool get hasSharedPost =>
+      sharedPostId != null && sharedPostId!.isNotEmpty;
+
   /// Time left before the story expires, clamped at zero once expired.
   Duration get remaining {
     final d = expiresAt.difference(DateTime.now());
