@@ -137,8 +137,9 @@ class _ContactInfoScreenState extends State<ContactInfoScreen> {
                     ),
                     if (user?.isVerified ?? false) ...[
                       const SizedBox(width: 6),
+                      // Task 67 — verified tick is blue (was gold).
                       const Icon(Icons.verified_rounded,
-                          size: 20, color: AppConstants.goldColor),
+                          size: 20, color: Color(0xFF1D9BF0)),
                     ],
                   ],
                 ),

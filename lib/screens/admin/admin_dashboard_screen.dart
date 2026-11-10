@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:image_picker/image_picker.dart';
@@ -61,6 +60,10 @@ const Map<String, String> kStaffRoleLabels = {
 class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   final _supabaseService = SupabaseService.instance;
   AdminPage _currentPage = AdminPage.overview;
+  // Task 67 — back button must go BACK through opened pages, never exit the
+  // app. Every page opened from the drawer/quick-actions lands here.
+  final List<AdminPage> _pageHistory = [];
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final TextEditingController _userSearchController = TextEditingController();
   String _userFilter = 'All';
   // Task 41 — Reels & Photos page filter (All / Reels / Photos).
@@ -148,17 +151,53 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     super.dispose();
   }
 
+  /// Task 67 — smart back: drawer open → close it; a sub-page is open →
+  /// return to the previous page; at the dashboard root → leave the admin
+  /// screen (normal navigation). NEVER kills the app (the old
+  /// SystemNavigator.pop() behaviour).
+  void _handleAdminBack() {
+    final scaffold = _scaffoldKey.currentState;
+    if (scaffold != null && scaffold.isDrawerOpen) {
+      scaffold.closeDrawer();
+      return;
+    }
+    if (_pageHistory.isNotEmpty && mounted) {
+      setState(() => _currentPage = _pageHistory.removeLast());
+      return;
+    }
+    Navigator.of(context).pop();
+  }
+
+  /// Task 67 — central page opener so every entry point records history.
+  void _openAdminPage(AdminPage page) {
+    if (page == _currentPage) return;
+    setState(() {
+      _pageHistory.add(_currentPage);
+      _currentPage = page;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return PopScope(
       canPop: false,
-      onPopInvokedWithResult: (didPop, _) async {
+      onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        await SystemNavigator.pop();
+        _handleAdminBack();
       },
       child: Scaffold(
+        key: _scaffoldKey,
         backgroundColor: AppColors.of(context).bg,
         appBar: AppBar(
+          // Task 67 — a real back arrow while a sub-page is open; the
+          // hamburger returns at the dashboard root.
+          leading: _pageHistory.isNotEmpty
+              ? IconButton(
+                  icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
+                  tooltip: 'Back',
+                  onPressed: _handleAdminBack,
+                )
+              : null,
           title: Text(
             _getPageTitle(),
             style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, color: Colors.white, letterSpacing: 0.3),
@@ -369,7 +408,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       ),
       selected: isSelected,
       onTap: () {
-        setState(() => _currentPage = page);
+        _openAdminPage(page); // Task 67 — records back history
         Navigator.pop(context);
       },
     );
@@ -1419,7 +1458,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           const SizedBox(height: 12),
           // Evergreen content health card — uses pre-loaded state
           GestureDetector(
-            onTap: () => setState(() => _currentPage = AdminPage.evergreen),
+            onTap: () => _openAdminPage(AdminPage.evergreen),
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
               decoration: BoxDecoration(

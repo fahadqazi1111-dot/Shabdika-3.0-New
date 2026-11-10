@@ -34,8 +34,10 @@ class BadgeIcon extends StatelessWidget {
     switch (badgeId) {
       case 'verified':
         icon = Icons.verified;
-        iconColor = Colors.white;
-        bgColor = AppConstants.goldColor;
+        // Task 67 — the verified tick is BLUE (was white/invisible on light
+        // backgrounds). Same blue as feed, reels and post-detail ticks.
+        iconColor = const Color(0xFF1D9BF0);
+        bgColor = Colors.transparent;
         break;
       // Task 64 — moderators wear the GREEN verified tick.
       case 'moderator':

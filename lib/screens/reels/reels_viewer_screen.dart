@@ -535,8 +535,9 @@ class _ReelPageState extends State<_ReelPage> {
                             if (post.authorIsVerified || post.authorIsAdmin)
                               const Padding(
                                   padding: EdgeInsets.only(left: 4),
+                                  // Task 67 — verified tick is blue, not white70.
                                   child: Icon(Icons.verified,
-                                      color: Colors.white70, size: 14)),
+                                      color: Color(0xFF1D9BF0), size: 14)),
                           ],
                         ),
                       ),
