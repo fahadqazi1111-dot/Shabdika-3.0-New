@@ -37,9 +37,12 @@ class SocialPostContent extends StatelessWidget {
   }
 
   Color _resolveTextColor(bool hasImage) {
-    if (hasImage) return Colors.white;
+    // Task 68 — a user-chosen text color ALWAYS wins (poetry editor "Aa"
+    // strip), including over mood wallpapers. The wallpaper path draws its
+    // own scrim so dark text stays readable.
     final tc = _parseColor(post.textColor);
     if (tc != null) return tc;
+    if (hasImage) return Colors.white;
     final bg = _parseColor(post.backgroundColor);
     if (bg != null) return bg.computeLuminance() < 0.5 ? Colors.white : AppConstants.inkColor;
     return Colors.white;

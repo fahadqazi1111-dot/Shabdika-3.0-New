@@ -1831,12 +1831,13 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
     }
   }
 
-  // Saved textColor wins; otherwise luminance-computed from bg.
+  // Task 68 — saved textColor wins (even over wallpapers — the editor picks
+  // readable defaults); otherwise luminance-computed from bg.
   Color _resolvePostTextColor(PostModel post, bool hasImage) {
-    if (hasImage) return Colors.white;
     if (post.textColor != null && post.textColor!.isNotEmpty) {
       try { return _parsePostBgColor(post.textColor); } catch (_) {}
     }
+    if (hasImage) return Colors.white;
     return _isColorDark(post.backgroundColor) ? Colors.white : AppConstants.inkColor;
   }
 

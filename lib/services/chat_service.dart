@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -365,10 +366,16 @@ class ChatService {
   /// Task 66 — send a story reply to [ownerUid]. ALWAYS delivers:
   ///   • mutual follows → lands straight in the active chat ('sent')
   ///   • otherwise      → lands in the owner's DM Requests folder ('request')
-  /// Returns the delivery kind so the sender gets accurate feedback.
-  Future<String> requestStoryReply(String ownerUid, String text) async {
-    final res = await _rpc(
-        'request_story_reply', {'p_owner_uid': ownerUid, 'p_text': text});
+  /// [storyId] — Task 68: snapshots the story into the message so the DM
+  /// renders the Instagram-style quoted story card (even after the 24h
+  /// expiry). Returns the delivery kind for accurate sender feedback.
+  Future<String> requestStoryReply(String ownerUid, String text,
+      {String? storyId}) async {
+    final res = await _rpc('request_story_reply', {
+      'p_owner_uid': ownerUid,
+      'p_text': text,
+      if (storyId != null && storyId.isNotEmpty) 'p_story_id': storyId,
+    });
     final map = _mapOf(res);
     return (map?['kind'] as String?) ?? 'sent';
   }
@@ -878,6 +885,11 @@ class DmMessage {
   final bool vanish;
   final bool isSystemNotice;
 
+  // Task 68 — Instagram-style story reply: the story the reply is about,
+  // snapshotted server-side so the quoted card renders even after the
+  // 24-hour story expires.
+  final Map<String, dynamic>? storySnapshot;
+
   const DmMessage({
     required this.id,
     required this.conversationId,
@@ -891,12 +903,42 @@ class DmMessage {
     this.mediaDurationSeconds,
     this.vanish = false,
     this.isSystemNotice = false,
+    this.storySnapshot,
   });
 
   bool get isVoice => messageType == 'voice' && (mediaUrl ?? '').isNotEmpty;
 
+  /// Task 68 — this message quotes a story (render the card above the text).
+  bool get hasStory =>
+      messageType == 'text' && (storySnapshot?['story_id'] ?? '').toString().isNotEmpty;
+
+  String get storyId => (storySnapshot?['story_id'] ?? '').toString();
+  String get storyContent => (storySnapshot?['content'] ?? '').toString();
+  String get storyBackgroundKey =>
+      (storySnapshot?['background_key'] ?? 'midnight').toString();
+  String get storyAuthorUid => (storySnapshot?['author_uid'] ?? '').toString();
+  String get storyAuthorName => (storySnapshot?['author_name'] ?? '').toString();
+  String? get storyAuthorImage {
+    final v = (storySnapshot?['author_image'] ?? '').toString();
+    return v.isEmpty ? null : v;
+  }
+
   factory DmMessage.fromMap(Map<String, dynamic> map) {
     final mediaUrl = map['media_url']?.toString();
+    // story_snapshot arrives as a jsonb object (or an encoded string on some
+    // realtime payloads) — normalise to a Map.
+    Map<String, dynamic>? storySnapshot;
+    final raw = map['story_snapshot'];
+    if (raw is Map) {
+      storySnapshot = Map<String, dynamic>.from(raw);
+    } else if (raw is String && raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) storySnapshot = Map<String, dynamic>.from(decoded);
+      } catch (_) {
+        storySnapshot = null;
+      }
+    }
     return DmMessage(
       id: map['id'].toString(),
       conversationId: map['conversation_id']?.toString() ?? '',
@@ -912,6 +954,7 @@ class DmMessage {
           (map['media_duration_seconds'] as num?)?.toInt(),
       vanish: map['vanish'] == true,
       isSystemNotice: map['message_type']?.toString() == 'system',
+      storySnapshot: storySnapshot,
     );
   }
 }

@@ -4429,12 +4429,43 @@ class SupabaseService {
   }
 
   Future<void> toggleStaffAdminActive(String id, bool isActive) async {
-    await _sb.from('staff_admins').update({'is_active': isActive}).eq('id', id);
+    // Task 68 — run through the SECURITY DEFINER RPC. The old direct-table
+    // write needed the SIGNED-IN app user to have role='admin' (RLS), so
+    // deactivating from the PIN-gated dashboard with a writer account
+    // silently did nothing. The RPC also re-syncs the badge instantly.
+    try {
+      await _sb.rpc('admin_staff_set_active',
+          params: {'p_id': id, 'p_active': isActive});
+      return;
+    } catch (e) {
+      print('admin_staff_set_active RPC failed, falling back: $e');
+    }
+    try {
+      await _sb.from('staff_admins').update({'is_active': isActive}).eq('id', id);
+      final row = await _sb.from('staff_admins').select('email, kind').eq('id', id).maybeSingle();
+      final email = (row?['email'] as String?)?.trim().toLowerCase();
+      if (email != null && email.isNotEmpty) {
+        await syncAdminStatusForEmail(email,
+            kind: (row?['kind'] as String?) ?? 'admin');
+      }
+    } catch (_) {
+      rethrow;
+    }
   }
 
   Future<void> deleteStaffAdmin(String id) async {
-    // Capture the email + kind before deletion so we can demote the
-    // corresponding public.users row (clears role, verification + badge).
+    // Task 68 — run through the SECURITY DEFINER RPC: deletes the staff row
+    // AND demotes the matching app account (role, verification + badge)
+    // atomically, regardless of which account is signed in on the device.
+    try {
+      await _sb.rpc('admin_staff_delete', params: {'p_id': id});
+      return;
+    } catch (e) {
+      print('admin_staff_delete RPC failed, falling back: $e');
+    }
+
+    // Fallback (old path): capture the email + kind before deletion so we can
+    // demote the corresponding public.users row.
     String? demoteEmail;
     String demoteKind = 'admin';
     try {

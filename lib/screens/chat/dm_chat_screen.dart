@@ -20,6 +20,7 @@ import '../../widgets/shared_post_bubble.dart'; // Task 46: rich shared-post car
 import '../../widgets/voice_message_bubble.dart';
 import '../../utils/time_util.dart'; // Task 58: last seen formatting
 import '../call/voice_call_screen.dart';
+import '../profile/profile_screen.dart'; // Task 68: quoted story card tap
 import 'contact_info_screen.dart'; // Task 61: WhatsApp-style contact info
 
 /// ─────────────────────────────────────────────────────────────────────────
@@ -1154,6 +1155,22 @@ class _DmChatScreenState extends State<DmChatScreen> {
           read: mine && msg.isRead,
           onLongPress: onMsgLongPress,
           vanish: msg.vanish,
+          // Task 68 — Instagram-style quoted story above story replies.
+          quotedStoryText: msg.hasStory ? msg.storyContent : null,
+          quotedStoryBackgroundKey:
+              msg.hasStory ? msg.storyBackgroundKey : null,
+          quotedStoryAuthorName:
+              msg.hasStory ? msg.storyAuthorName : null,
+          quotedStoryAuthorImage:
+              msg.hasStory ? msg.storyAuthorImage : null,
+          onQuotedStoryTap: msg.hasStory && msg.storyAuthorUid.isNotEmpty
+              ? () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) =>
+                            ProfileScreen(uid: msg.storyAuthorUid)),
+                  )
+              : null,
         );
       },
     );

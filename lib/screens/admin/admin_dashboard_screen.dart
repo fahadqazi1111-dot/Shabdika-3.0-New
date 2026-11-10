@@ -603,7 +603,20 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                             onSelected: (value) async {
                               if (value == 'edit') _showEditRolesDialog(a);
-                              if (value == 'toggle') await _supabaseService.toggleStaffAdminActive(a['id'], !isActive);
+                              if (value == 'toggle') {
+                                // Task 68 — RPC-backed so it works from ANY
+                                // signed-in account + instant badge sync.
+                                try {
+                                  await _supabaseService.toggleStaffAdminActive(a['id'], !isActive);
+                                  if (mounted) {
+                                    _snack(isActive
+                                        ? '${a['name'] ?? 'Staff'} deactivated — their tick is removed.'
+                                        : '${a['name'] ?? 'Staff'} activated — their tick is back.');
+                                  }
+                                } catch (_) {
+                                  if (mounted) _snack('Could not update this staff member. Please try again.');
+                                }
+                              }
                               if (value == 'delete') {
                                 final confirmed = await showDialog<bool>(
                                   context: context,
@@ -617,7 +630,16 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                                     ],
                                   ),
                                 );
-                                if (confirmed == true) await _supabaseService.deleteStaffAdmin(a['id']);
+                                if (confirmed == true) {
+                                  // Task 68 — RPC-backed removal works no matter
+                                  // which account is signed in on this device.
+                                  try {
+                                    await _supabaseService.deleteStaffAdmin(a['id']);
+                                    if (mounted) _snack('${a['name'] ?? 'Staff'} removed — their tick is gone from the app.');
+                                  } catch (_) {
+                                    if (mounted) _snack('Could not remove this staff member. Please try again.');
+                                  }
+                                }
                               }
                             },
                             itemBuilder: (_) => [

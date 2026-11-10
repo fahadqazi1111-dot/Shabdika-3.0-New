@@ -397,7 +397,10 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
           const SizedBox(width: 10),
           _storyRoundAction(
             icon: Icons.favorite_rounded,
+            // Task 68 — a liked story shows a RED heart (Instagram). The old
+            // active state only lightened the circle, so the tap looked dead.
             active: _sentReaction == '❤️',
+            activeColor: const Color(0xFFFF3040),
             onTap: () => _react('❤️'),
           ),
           const SizedBox(width: 8),
@@ -414,6 +417,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
     required IconData icon,
     required VoidCallback onTap,
     bool active = false,
+    Color? activeColor,
   }) {
     return GestureDetector(
       onTap: onTap,
@@ -427,7 +431,12 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
               : Colors.white.withValues(alpha: 0.12),
           border: Border.all(color: Colors.white.withValues(alpha: 0.28)),
         ),
-        child: Icon(icon, size: 20, color: Colors.white),
+        child: Icon(
+          icon,
+          size: 20,
+          // Task 68 — active actions tint the icon (heart goes red).
+          color: active ? (activeColor ?? Colors.white) : Colors.white,
+        ),
       ),
     );
   }
@@ -444,6 +453,9 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
       builder: (_) => _StoryReplySheet(
         ownerUid: _currentGroup.authorUid,
         ownerName: _currentGroup.authorName ?? 'writer',
+        // Task 68 — snapshot this story into the DM so the chat shows the
+        // Instagram-style quoted story card above the reply.
+        story: _currentStory,
       ),
     );
     if (!mounted) return;
@@ -529,8 +541,12 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
       runSpacing: 8,
       alignment: WrapAlignment.center,
       children: story.mentions.map((m) {
-        final label = (m.username != null && m.username!.isNotEmpty)
-            ? '@${m.username}'
+        // Task 68 — usernames were once saved with a leading '@' (they showed
+        // as '@@name'); strip it before prepending our own.
+        final rawUser = (m.username ?? '').trim();
+        final cleanUser = rawUser.startsWith('@') ? rawUser.substring(1) : rawUser;
+        final label = cleanUser.isNotEmpty
+            ? '@$cleanUser'
             : (m.name ?? 'writer');
         return GestureDetector(
           onTap: () => _openMentionProfile(m.uid),
@@ -1596,10 +1612,12 @@ class _StoryViewersSheetState extends State<_StoryViewersSheet> {
 class _StoryReplySheet extends StatefulWidget {
   final String ownerUid;
   final String ownerName;
+  final StoryModel? story;
 
   const _StoryReplySheet({
     required this.ownerUid,
     required this.ownerName,
+    this.story,
   });
 
   @override
@@ -1666,7 +1684,13 @@ class _StoryReplySheetState extends State<_StoryReplySheet> {
       // Task 66 — replies ALWAYS reach the owner now: mutuals get the message
       // directly in the chat, non-mutuals get it in their DM Requests folder
       // (Instagram behaviour) — never a silent failure.
-      final kind = await ChatService.instance.requestStoryReply(widget.ownerUid, text);
+      // Task 68 — the story id rides along so the DM renders the quoted
+      // story card above the reply text.
+      final kind = await ChatService.instance.requestStoryReply(
+        widget.ownerUid,
+        text,
+        storyId: widget.story?.id,
+      );
       if (!mounted) return;
       Navigator.pop(context);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(

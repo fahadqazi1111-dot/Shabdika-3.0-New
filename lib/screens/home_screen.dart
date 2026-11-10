@@ -1567,9 +1567,12 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
               ),
               // Task 64 — role-driven badges so staff NEVER lose their marks:
               //   admin     → blue tick + Shabdika logo
-              //   moderator → green tick
+              //   moderator → green tick ONLY (Task 68: moderators used to
+              //               show the blue verified tick too, because
+              //               sync_admin_status sets is_verified for staff)
               //   verified  → blue tick
-              if (user.isVerified || user.badges.contains('admin') || user.role == 'admin')
+              if (!(user.role == 'moderator' || user.badges.contains('moderator')) &&
+                  (user.isVerified || user.badges.contains('admin') || user.role == 'admin'))
                 const Padding(padding: EdgeInsets.only(left: 4), child: BadgeIcon(badgeId: 'verified', size: 16)),
               if (user.role == 'moderator' || user.badges.contains('moderator'))
                 const Padding(padding: EdgeInsets.only(left: 4), child: BadgeIcon(badgeId: 'moderator', size: 16)),

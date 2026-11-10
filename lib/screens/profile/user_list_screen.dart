@@ -130,9 +130,15 @@ class _UserListScreenState extends State<UserListScreen> {
                       fontWeight: FontWeight.bold,
                       color: AppColors.of(context).text),
                   overflow: TextOverflow.ellipsis)),
-          if (user.isVerified) const BadgeIcon(badgeId: 'verified', size: 15),
+          // Task 68 — moderators wear the GREEN tick ONLY (their isVerified
+          // is true, which used to draw the blue tick next to the green one).
+          if (!(user.role == 'moderator' || user.badges.contains('moderator')) &&
+              user.isVerified)
+            const BadgeIcon(badgeId: 'verified', size: 15),
+          if (user.role == 'moderator' || user.badges.contains('moderator'))
+            const BadgeIcon(badgeId: 'moderator', size: 15),
           ...user.badges
-              .where((b) => b != 'verified')
+              .where((b) => b != 'verified' && b != 'moderator')
               .map((b) => BadgeIcon(badgeId: b, size: 15)),
         ],
       ),

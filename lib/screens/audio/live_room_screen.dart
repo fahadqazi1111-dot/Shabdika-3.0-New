@@ -1787,7 +1787,15 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                                       style: GoogleFonts.dmSans(
                                           fontWeight:
                                               FontWeight.w600)),
-                                  if (follower.isVerified) ...[
+                                  // Task 68 — moderators show the green tick
+                                  // instead of the blue verified one.
+                                  if (follower.role == 'moderator' ||
+                                      follower.badges.contains('moderator')) ...[
+                                    const SizedBox(width: 4),
+                                    const BadgeIcon(
+                                        badgeId: 'moderator',
+                                        size: 14),
+                                  ] else if (follower.isVerified) ...[
                                     const SizedBox(width: 4),
                                     const BadgeIcon(
                                         badgeId: 'verified',

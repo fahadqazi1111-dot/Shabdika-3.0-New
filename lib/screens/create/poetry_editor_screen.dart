@@ -63,6 +63,26 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
   double _fontSize = 18.0;
   File? _customBgImageFile;
 
+  // Task 68 — user-changeable TEXT color (was hardcoded white). Selected
+  // from the swatch strip that lives after the background controls; travels
+  // through PostModel.textColor → posts.text_color like before.
+  String _selectedTextColor = '#FFFFFF';
+
+  // Curated text colors — all readable over the dark bg palette and the
+  // wallpaper scrim. White stays first (default).
+  static const List<Color> _textColors = [
+    Color(0xFFFFFFFF), // White (default)
+    Color(0xFFF5E6C8), // Cream
+    Color(0xFFFFD700), // Gold
+    Color(0xFFFFD9C0), // Peach
+    Color(0xFFFFC1CC), // Soft pink
+    Color(0xFFE0BBE4), // Lavender
+    Color(0xFFBDE0FE), // Sky
+    Color(0xFFB8E0D2), // Mint
+    Color(0xFFFDFD96), // Lemon
+    Color(0xFF111111), // Ink black (for light wallpapers)
+  ];
+
   // Task 66 — mood wallpapers (admin-managed, DB-driven). A selected
   // wallpaper rides the exact same coverImageUrl path custom gallery
   // images already use, so feed / detail / reels render it untouched.
@@ -113,6 +133,10 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
       _selectedCategory = widget.draft!.category;
       _selectedFont = widget.draft!.fontStyle ?? 'DM Sans';
       _isPublic = widget.draft!.isPublic;
+      // Task 68 — restore the saved text color on draft edit.
+      if (widget.draft!.textColor != null && widget.draft!.textColor!.isNotEmpty) {
+        _selectedTextColor = widget.draft!.textColor!;
+      }
       // Task 66 — a draft saved with a background image (wallpaper or custom
       // upload) restores it as the hosted-URL background.
       if (widget.draft!.coverImageUrl != null && widget.draft!.coverImageUrl!.isNotEmpty) {
@@ -790,10 +814,16 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
     Navigator.pop(context, post); 
   }
 
-  // Text is always white — user only picks background color.
-  String? _textColorHex() => '#FFFFFF';
+  // Task 68 — the user's chosen text color (was hardcoded white).
+  String? _textColorHex() => _selectedTextColor;
 
-  Color _computeTextColor() => Colors.white;
+  Color _computeTextColor() {
+    try {
+      return Color(int.parse(_selectedTextColor.replaceAll('#', '0xFF')));
+    } catch (_) {
+      return Colors.white;
+    }
+  }
 
   TextStyle _getEditorStyle() {
     final textColor = _computeTextColor();
@@ -930,102 +960,126 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
                         ],
                       ),
                     ),
-                    // ── Row 2: color swatches (Colors mode) or wallpaper
-                    // thumbnails (mood mode) ──
+                    // ── Row 2: background (color swatches / wallpapers)
+                    // followed by the Task 68 text-color swatches ("Aa")
+                    // — one continuous scrollable strip ──
                     SizedBox(
                       height: 58,
-                      child: _wallpaperMood == null
-                          ? ListView.separated(
-                              scrollDirection: Axis.horizontal,
-                              padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
-                              itemCount: _bgColors.length,
-                              separatorBuilder: (_, __) => const SizedBox(width: 8),
-                              itemBuilder: (context, index) {
-                                final color = _bgColors[index];
-                                final hexStr =
-                                    '#${color.value.toRadixString(16).substring(2).toUpperCase()}';
-                                final isSelected = _customBgImageFile == null &&
-                                    _bgWallpaperUrl == null &&
-                                    _backgroundColor == hexStr;
-                                return GestureDetector(
+                      child: ListView(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+                        children: [
+                          if (_wallpaperMood == null)
+                            for (final color in _bgColors)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: _bgSwatchDot(
+                                  color: color,
+                                  isSelected: _customBgImageFile == null &&
+                                      _bgWallpaperUrl == null &&
+                                      _backgroundColor ==
+                                          '#${color.value.toRadixString(16).substring(2).toUpperCase()}',
                                   onTap: () => setState(() {
-                                    _backgroundColor = hexStr;
+                                    _backgroundColor =
+                                        '#${color.value.toRadixString(16).substring(2).toUpperCase()}';
                                     _customBgImageFile = null;
                                     _bgWallpaperUrl = null;
                                   }),
-                                  child: Container(
-                                    width: 28,
-                                    height: 28,
-                                    decoration: BoxDecoration(
-                                      color: color,
-                                      shape: BoxShape.circle,
-                                      border: Border.all(
-                                        color: isSelected
-                                            ? AppConstants.goldColor
-                                            : col.border,
-                                        width: isSelected ? 2.5 : 1,
-                                      ),
-                                      boxShadow: isSelected
-                                          ? [BoxShadow(color: AppConstants.goldColor.withValues(alpha: 0.4), blurRadius: 6)]
-                                          : null,
-                                    ),
-                                    child: isSelected
-                                        ? const Icon(Icons.check, size: 14, color: Colors.white)
-                                        : null,
-                                  ),
-                                );
-                              },
+                                ),
+                              )
+                          else if (_moodWallpapers.isEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: Center(
+                                child: Text(
+                                  'No $_wallpaperMood wallpapers yet',
+                                  style: GoogleFonts.dmSans(
+                                      fontSize: 12, color: col.muted),
+                                ),
+                              ),
                             )
-                          : _moodWallpapers.isEmpty
-                              ? Center(
-                                  child: Text(
-                                    'No $_wallpaperMood wallpapers yet',
-                                    style: GoogleFonts.dmSans(
-                                        fontSize: 12, color: col.muted),
-                                  ),
-                                )
-                              : ListView.separated(
-                                  scrollDirection: Axis.horizontal,
-                                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
-                                  itemCount: _moodWallpapers.length,
-                                  separatorBuilder: (_, __) => const SizedBox(width: 8),
-                                  itemBuilder: (context, i) {
-                                    final wp = _moodWallpapers[i];
-                                    final url = (wp['image_url'] ?? '') as String;
-                                    if (url.isEmpty) return const SizedBox.shrink();
-                                    final selected = _bgWallpaperUrl == url &&
-                                        _customBgImageFile == null;
-                                    return GestureDetector(
-                                      onTap: () => setState(() {
-                                        _bgWallpaperUrl = url;
-                                        _customBgImageFile = null;
-                                      }),
-                                      child: Container(
-                                        width: 42,
-                                        height: 42,
-                                        decoration: BoxDecoration(
-                                          borderRadius: BorderRadius.circular(10),
-                                          border: Border.all(
-                                            color: selected
-                                                ? AppConstants.goldColor
-                                                : col.border,
-                                            width: selected ? 2.5 : 1,
-                                          ),
-                                          image: DecorationImage(
-                                            image: NetworkImage(url),
-                                            fit: BoxFit.cover,
-                                          ),
-                                          boxShadow: selected
-                                              ? [BoxShadow(color: AppConstants.goldColor.withValues(alpha: 0.4), blurRadius: 6)]
-                                              : null,
+                          else
+                            for (final wp in _moodWallpapers)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: Builder(builder: (context) {
+                                  final url =
+                                      (wp['image_url'] ?? '') as String;
+                                  if (url.isEmpty) {
+                                    return const SizedBox.shrink();
+                                  }
+                                  final selected = _bgWallpaperUrl == url &&
+                                      _customBgImageFile == null;
+                                  return GestureDetector(
+                                    onTap: () => setState(() {
+                                      _bgWallpaperUrl = url;
+                                      _customBgImageFile = null;
+                                    }),
+                                    child: Container(
+                                      width: 42,
+                                      height: 42,
+                                      decoration: BoxDecoration(
+                                        borderRadius:
+                                            BorderRadius.circular(10),
+                                        border: Border.all(
+                                          color: selected
+                                              ? AppConstants.goldColor
+                                              : col.border,
+                                          width: selected ? 2.5 : 1,
                                         ),
-                                        child: selected
-                                            ? const Icon(Icons.check, size: 14, color: Colors.white)
+                                        image: DecorationImage(
+                                          image: NetworkImage(url),
+                                          fit: BoxFit.cover,
+                                        ),
+                                        boxShadow: selected
+                                            ? [
+                                                BoxShadow(
+                                                    color: AppConstants
+                                                        .goldColor
+                                                        .withValues(
+                                                            alpha: 0.4),
+                                                    blurRadius: 6)
+                                              ]
                                             : null,
                                       ),
-                                    );
-                                  },
-                                ),
+                                      child: selected
+                                          ? const Icon(Icons.check,
+                                              size: 14, color: Colors.white)
+                                          : null,
+                                    ),
+                                  );
+                                }),
+                              ),
+                          // ── Task 68 — text color swatches (always
+                          // available, in both Colors and mood mode) ──
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            child: Center(
+                              child: Container(
+                                width: 1,
+                                height: 30,
+                                color: col.border,
+                              ),
+                            ),
+                          ),
+                          Center(
+                            child: Text(
+                              'Aa',
+                              style: GoogleFonts.dmSans(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                                color: AppConstants.goldColor,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          for (final color in _textColors)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: _textSwatchDot(color),
+                            ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -1074,7 +1128,7 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
                       // keystroke caused visible typing lag.
                       decoration: InputDecoration(
                         hintText: "Piece Title (Optional)",
-                        hintStyle: TextStyle(color: Colors.white.withOpacity(0.35), fontSize: 14),
+                        hintStyle: TextStyle(color: _computeTextColor().withOpacity(0.35), fontSize: 14),
                         border: InputBorder.none,
                         fillColor: Colors.transparent,
                         filled: true,
@@ -1089,7 +1143,7 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
                       style: _getEditorStyle(),
                       decoration: InputDecoration(
                         hintText: "Let the words flow like ink on paper...",
-                        hintStyle: TextStyle(color: Colors.white.withOpacity(0.4)),
+                        hintStyle: TextStyle(color: _computeTextColor().withOpacity(0.4)),
                         border: InputBorder.none,
                         filled: true,
                         fillColor: Colors.transparent,
@@ -1152,6 +1206,68 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
     );
   }
 
+
+  /// Task 68 — one background color dot in the Row 2 strip.
+  Widget _bgSwatchDot({
+    required Color color,
+    required bool isSelected,
+    required VoidCallback onTap,
+  }) {
+    final col = AppColors.of(context);
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 28,
+        height: 28,
+        decoration: BoxDecoration(
+          color: color,
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: isSelected ? AppConstants.goldColor : col.border,
+            width: isSelected ? 2.5 : 1,
+          ),
+          boxShadow: isSelected
+              ? [BoxShadow(color: AppConstants.goldColor.withValues(alpha: 0.4), blurRadius: 6)]
+              : null,
+        ),
+        child: isSelected
+            ? const Icon(Icons.check, size: 14, color: Colors.white)
+            : null,
+      ),
+    );
+  }
+
+  /// Task 68 — one text color dot ("Aa" strip). Selected = gold ring with a
+  /// check; unselected = subtle border so even the white dot stays visible.
+  Widget _textSwatchDot(Color color) {
+    final col = AppColors.of(context);
+    final hexStr =
+        '#${color.value.toRadixString(16).substring(2).toUpperCase()}';
+    final isSelected = _selectedTextColor.toUpperCase() ==
+        hexStr.toUpperCase();
+    return GestureDetector(
+      onTap: () => setState(() => _selectedTextColor = hexStr),
+      child: Container(
+        width: 28,
+        height: 28,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: color,
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: isSelected ? AppConstants.goldColor : col.border,
+            width: isSelected ? 2.5 : 1,
+          ),
+          boxShadow: isSelected
+              ? [BoxShadow(color: AppConstants.goldColor.withValues(alpha: 0.4), blurRadius: 6)]
+              : null,
+        ),
+        child: isSelected
+            ? const Icon(Icons.check, size: 14, color: Colors.black54)
+            : null,
+      ),
+    );
+  }
 
   Widget _buildToolIcon({required IconData icon, required String label, required Color color, required VoidCallback onTap}) {
     return GestureDetector(

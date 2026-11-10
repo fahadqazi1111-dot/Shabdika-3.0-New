@@ -110,9 +110,11 @@ class _ProfileInfoScreenState extends State<ProfileInfoScreen> {
       }
 
       // Step 3: Save to Supabase
+      // Task 68 — store the handle WITHOUT the '@' prefix. It used to save
+      // "@handle", so every "@handle" render site displayed "@@handle".
       await _supabaseService.saveProfileInfo(
         name: _nameController.text.trim(),
-        username: "@$usernameClean",
+        username: usernameClean,
         bio: _bioController.text.trim(),
         location: _locationController.text.trim(),
         profileImageUrl: cloudImageUrl,

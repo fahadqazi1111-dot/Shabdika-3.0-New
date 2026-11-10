@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../utils/app_theme.dart';
 import '../utils/constants.dart';
+import '../screens/stories/story_backgrounds.dart';
 import 'user_avatar.dart';
 
 /// ─────────────────────────────────────────────────────────────────────────
@@ -23,6 +24,13 @@ class ChatBubble extends StatelessWidget {
   final VoidCallback? onLongPress;
   final bool vanish; // Task 58: vanishing message — hourglass chip next to time
 
+  // Task 68 — Instagram-style quoted story (story reply in DMs).
+  final String? quotedStoryText;
+  final String? quotedStoryBackgroundKey;
+  final String? quotedStoryAuthorName;
+  final String? quotedStoryAuthorImage;
+  final VoidCallback? onQuotedStoryTap;
+
   const ChatBubble({
     super.key,
     required this.content,
@@ -35,7 +43,16 @@ class ChatBubble extends StatelessWidget {
     this.read = false,
     this.onLongPress,
     this.vanish = false,
+    this.quotedStoryText,
+    this.quotedStoryBackgroundKey,
+    this.quotedStoryAuthorName,
+    this.quotedStoryAuthorImage,
+    this.onQuotedStoryTap,
   });
+
+  bool get hasQuotedStory =>
+      !deleted &&
+      (quotedStoryText ?? '').trim().isNotEmpty;
 
   String _stamp(DateTime t) {
     final local = t.toLocal();
@@ -107,6 +124,18 @@ class ChatBubble extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 2),
+              ],
+              // Task 68 — the story the reply is about (Instagram-style
+              // quoted card, lives INSIDE the bubble above the text).
+              if (hasQuotedStory) ...[
+                _QuotedStoryCard(
+                  storyText: quotedStoryText!,
+                  backgroundKey: quotedStoryBackgroundKey ?? 'midnight',
+                  authorName: quotedStoryAuthorName,
+                  authorImage: quotedStoryAuthorImage,
+                  onTap: onQuotedStoryTap,
+                ),
+                const SizedBox(height: 6),
               ],
               Text(
                 body,
@@ -199,6 +228,85 @@ class ChatSenderHeader extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Task 68 — Instagram-style quoted story card rendered inside a DM bubble
+/// when a message is a story reply. Shows the story's own theme gradient, a
+/// short excerpt and the story author. Tapping opens the story writer's
+/// profile (the story itself expires after 24h).
+class _QuotedStoryCard extends StatelessWidget {
+  final String storyText;
+  final String backgroundKey;
+  final String? authorName;
+  final String? authorImage;
+  final VoidCallback? onTap;
+
+  const _QuotedStoryCard({
+    required this.storyText,
+    required this.backgroundKey,
+    this.authorName,
+    this.authorImage,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 232,
+        padding: const EdgeInsets.all(10),
+        constraints: const BoxConstraints(minHeight: 96),
+        decoration: BoxDecoration(
+          gradient: StoryBackgrounds.gradient(backgroundKey),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                UserAvatar(
+                  name: (authorName?.isNotEmpty == true) ? authorName! : 'W',
+                  imageUrl: authorImage,
+                  radius: 9,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    authorName?.isNotEmpty == true ? authorName! : 'Story',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.dmSans(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+                const Icon(Icons.auto_awesome_rounded,
+                    size: 11, color: Colors.white70),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              storyText.trim(),
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.playfairDisplay(
+                fontSize: 12,
+                height: 1.45,
+                fontWeight: FontWeight.w600,
+                color: Colors.white,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

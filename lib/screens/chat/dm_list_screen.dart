@@ -691,7 +691,12 @@ class _BlockedUsersSheetState extends State<_BlockedUsersSheet> {
                                     fontWeight: FontWeight.w700,
                                     color: col.text)),
                             subtitle: u.username?.isNotEmpty == true
-                                ? Text('@${u.username}',
+                                ? Text(
+                                    // Task 68 — guard against handles saved
+                                    // with a leading '@' (rendered '@@name').
+                                    u.username!.startsWith('@')
+                                        ? u.username!
+                                        : '@${u.username}',
                                     style: GoogleFonts.dmSans(
                                         fontSize: 12, color: col.subtext))
                                 : null,

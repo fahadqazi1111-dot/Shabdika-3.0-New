@@ -192,7 +192,7 @@ class _CreateStoryScreenState extends State<CreateStoryScreen> {
                 Expanded(
                   child: Text(
                     tagged
-                        ? _mentions.map((u) => '@${u.username}').join(', ')
+                        ? _mentions.map((u) => u.formattedUsername).join(', ')
                         : 'Tag writers — they get notified about your story',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -1063,7 +1063,7 @@ class _MentionPickerSheetState extends State<_MentionPickerSheet> {
                               ),
                             ),
                             subtitle: Text(
-                              '@${u.username}',
+                              u.formattedUsername,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: GoogleFonts.dmSans(
