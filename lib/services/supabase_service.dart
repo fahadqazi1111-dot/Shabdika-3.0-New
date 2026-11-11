@@ -2085,6 +2085,28 @@ class SupabaseService {
     }
   }
 
+  /// Task 69 — admin-side search over ALL registered users, used by the
+  /// "Promote Registered User" flow in the staff dashboard. Unlike
+  /// [searchUsers] (name/username only) this also matches the email column,
+  /// so the admin can find a person by the exact address they signed up
+  /// with — that email is what ties the promotion to their app account and
+  /// lets them later log into the staff dashboard with Google or their app
+  /// credentials.
+  Future<List<UserModel>> searchRegisteredUsers(String query) async {
+    final cleanQuery = query.replaceAll('@', '').trim().toLowerCase();
+    if (cleanQuery.isEmpty) return [];
+    try {
+      final res = await _sb.from('users').select()
+          .or('display_name.ilike.%$cleanQuery%,username.ilike.%$cleanQuery%,email.ilike.%$cleanQuery%')
+          .order('followers_count', ascending: false)
+          .limit(15);
+      return res.map((m) => UserModel.fromSupabase(m)).toList();
+    } catch (e) {
+      print('SupabaseService.searchRegisteredUsers: $e');
+      return [];
+    }
+  }
+
   Future<List<UserModel>> searchUsersForMention(String query) async {
     final cleanQuery = query.replaceAll('@', '').toLowerCase();
     final viewerUid = currentUid;
@@ -4621,6 +4643,25 @@ class SupabaseService {
           .eq('email', email).eq('password', password).eq('is_active', true).maybeSingle();
     } catch (e) {
       print('SupabaseService.authenticateStaffAdmin: $e');
+      return null;
+    }
+  }
+
+  /// Task 69 — fetch an ACTIVE staff row by email only (no password).
+  /// Used by the staff login's "Continue with Google" flow and by the
+  /// app-credentials path: after the user authenticates with Supabase Auth
+  /// we only need to know whether that email has been granted staff access,
+  /// and with which roles/kind.
+  Future<Map<String, dynamic>?> getActiveStaffAdminByEmail(String email) async {
+    final normalized = email.trim().toLowerCase();
+    if (normalized.isEmpty) return null;
+    try {
+      return await _sb.from('staff_admins').select()
+          .eq('email', normalized)
+          .eq('is_active', true)
+          .maybeSingle();
+    } catch (e) {
+      print('SupabaseService.getActiveStaffAdminByEmail: $e');
       return null;
     }
   }

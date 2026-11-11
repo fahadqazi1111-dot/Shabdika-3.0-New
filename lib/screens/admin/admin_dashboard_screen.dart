@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:fl_chart/fl_chart.dart';
@@ -489,6 +490,22 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             ],
           ),
         ),
+        // Task 69 — promote someone who ALREADY has an app account. The admin
+        // searches registered users by name/username/email and grants the
+        // admin or moderator role; that person then logs into the staff
+        // dashboard with Google or their normal app email + password.
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+          child: SizedBox(
+            width: double.infinity,
+            child: _buildStaffCreateButton(
+              label: 'Promote Registered User',
+              icon: Icons.person_search_rounded,
+              color: AppConstants.goldColor,
+              onTap: _showPromoteUserDialog,
+            ),
+          ),
+        ),
         if (_isSuperAdmin)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
@@ -897,6 +914,335 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         ),
       ),
     );
+  }
+
+  /// Task 69 — random placeholder password for promoted registered users.
+  /// They never use it: they open the staff dashboard with Google or with
+  /// their normal app email + password. The column is NOT NULL-friendly, so
+  /// we still store something unguessable.
+  String _generateStaffPassword() {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+    final rnd = math.Random.secure();
+    return List.generate(16, (_) => chars[rnd.nextInt(chars.length)]).join();
+  }
+
+  /// Task 69 — promote an ALREADY REGISTERED app user to admin or moderator
+  /// by searching them (name, username or email). Their existing email
+  /// becomes the staff identity, so:
+  ///   - their app account gets the tick instantly (syncAdminStatusForEmail
+  ///     runs inside createStaffAdmin),
+  ///   - they sign into the staff dashboard with "Continue with Google" or
+  ///     with their app email + password.
+  void _showPromoteUserDialog() {
+    final col = AppColors.of(context);
+    final searchCtrl = TextEditingController();
+    Timer? debounce;
+    List<UserModel> results = [];
+    bool searching = false;
+    bool searched = false;
+    UserModel? selected;
+    String kind = 'admin';
+    final selectedRoles = <String>{};
+    bool promoting = false;
+
+    // Anyone already on the team (active OR deactivated) is excluded here —
+    // re-adding them would hit the UNIQUE(email) constraint; re-activate
+    // them from the staff list instead.
+    final staffEmails = _staffAdmins
+        .map((s) => (s['email'] as String?)?.trim().toLowerCase() ?? '')
+        .where((e) => e.isNotEmpty)
+        .toSet();
+
+    void runSearch(void Function(void Function()) setDlg, String q) async {
+      setDlg(() { searching = true; });
+      final res = await _supabaseService.searchRegisteredUsers(q);
+      setDlg(() {
+        searching = false;
+        searched = true;
+        // Email is mandatory — it is the link to their app account.
+        results = res.where((u) => u.email.trim().isNotEmpty).toList();
+      });
+    }
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final accent = kind == 'moderator' ? Colors.green.shade700 : AppConstants.inkColor;
+
+          Widget searchStep() => Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Search any registered user by name, @username or email, then grant the admin or moderator role. They keep using their own app account.',
+                style: GoogleFonts.dmSans(fontSize: 11.5, color: col.muted, height: 1.4),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: searchCtrl,
+                autofocus: true,
+                decoration: InputDecoration(
+                  labelText: 'Search users',
+                  hintText: 'Name, username or email…',
+                  prefixIcon: const Icon(Icons.search_rounded),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                onChanged: (v) {
+                  debounce?.cancel();
+                  final q = v.trim();
+                  if (q.isEmpty) {
+                    setDlgState(() { results = []; searched = false; searching = false; });
+                    return;
+                  }
+                  debounce = Timer(const Duration(milliseconds: 400), () => runSearch(setDlgState, q));
+                },
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                height: 280,
+                child: searching
+                    ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+                    : !searched
+                        ? Center(
+                            child: Text(
+                              'Type at least 1 character to search.',
+                              style: GoogleFonts.dmSans(fontSize: 12, color: col.muted),
+                            ),
+                          )
+                        : results.isEmpty
+                            ? Center(
+                                child: Text(
+                                  'No registered users matched.',
+                                  style: GoogleFonts.dmSans(fontSize: 12, color: col.muted),
+                                ),
+                              )
+                            : ListView.separated(
+                                itemCount: results.length,
+                                separatorBuilder: (_, __) => const SizedBox(height: 6),
+                                itemBuilder: (c, i) {
+                                  final u = results[i];
+                                  final isStaff = staffEmails.contains(u.email.trim().toLowerCase());
+                                  return Opacity(
+                                    opacity: isStaff ? 0.55 : 1,
+                                    child: ListTile(
+                                      dense: true,
+                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: col.border, width: 0.8)),
+                                      leading: CircleAvatar(
+                                        radius: 18,
+                                        backgroundColor: col.card,
+                                        backgroundImage: (u.profileImageUrl?.isNotEmpty == true)
+                                            ? CachedNetworkImageProvider(u.profileImageUrl!)
+                                            : null,
+                                        child: (u.profileImageUrl?.isNotEmpty == true)
+                                            ? null
+                                            : Text(
+                                                u.name.isNotEmpty ? u.name[0].toUpperCase() : '?',
+                                                style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 14, color: col.text),
+                                              ),
+                                      ),
+                                      title: Text(
+                                        u.name.isNotEmpty ? u.name : u.username,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 13.5, color: col.text),
+                                      ),
+                                      subtitle: Text(
+                                        '${u.formattedUsername}  ·  ${u.email}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: GoogleFonts.dmSans(fontSize: 11, color: col.muted),
+                                      ),
+                                      trailing: isStaff
+                                          ? Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                              decoration: BoxDecoration(
+                                                color: Colors.grey.withValues(alpha: 0.15),
+                                                borderRadius: BorderRadius.circular(20),
+                                              ),
+                                              child: Text('Already staff', style: GoogleFonts.dmSans(fontSize: 10, color: col.muted)),
+                                            )
+                                          : const Icon(Icons.add_circle_outline_rounded, size: 20),
+                                      onTap: isStaff ? null : () => setDlgState(() => selected = u),
+                                    ),
+                                  );
+                                },
+                              ),
+              ),
+            ],
+          );
+
+          Widget assignStep() => Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(color: col.card, borderRadius: BorderRadius.circular(12), border: Border.all(color: col.border, width: 0.8)),
+                child: Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 18,
+                      backgroundColor: col.card,
+                      backgroundImage: (selected!.profileImageUrl?.isNotEmpty == true)
+                          ? CachedNetworkImageProvider(selected!.profileImageUrl!)
+                          : null,
+                      child: (selected!.profileImageUrl?.isNotEmpty == true)
+                          ? null
+                          : Text(
+                              selected!.name.isNotEmpty ? selected!.name[0].toUpperCase() : '?',
+                              style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 14, color: col.text),
+                            ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(selected!.name.isNotEmpty ? selected!.name : selected!.username,
+                              maxLines: 1, overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 13.5, color: col.text)),
+                          Text(selected!.email, maxLines: 1, overflow: TextOverflow.ellipsis,
+                              style: GoogleFonts.dmSans(fontSize: 11, color: col.muted)),
+                        ],
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => setDlgState(() => selected = null),
+                      child: const Text('Change'),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+              Text('Grant Role', style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 13)),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: ChoiceChip(
+                      label: Text('Admin  ·  blue tick', style: GoogleFonts.dmSans(fontSize: 12, fontWeight: FontWeight.bold, color: kind == 'admin' ? AppConstants.inkColor : col.text)),
+                      selected: kind == 'admin',
+                      selectedColor: AppConstants.inkColor.withValues(alpha: 0.12),
+                      checkmarkColor: AppConstants.inkColor,
+                      avatar: const Icon(Icons.admin_panel_settings_rounded, size: 15, color: AppConstants.inkColor),
+                      onSelected: (_) => setDlgState(() => kind = 'admin'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: ChoiceChip(
+                      label: Text('Moderator  ·  green tick', style: GoogleFonts.dmSans(fontSize: 12, fontWeight: FontWeight.bold, color: kind == 'moderator' ? Colors.green.shade700 : col.text)),
+                      selected: kind == 'moderator',
+                      selectedColor: Colors.green.shade700.withValues(alpha: 0.12),
+                      checkmarkColor: Colors.green.shade700,
+                      avatar: Icon(Icons.verified_user_rounded, size: 15, color: Colors.green.shade700),
+                      onSelected: (_) => setDlgState(() => kind = 'moderator'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text('Assign Access', style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 13)),
+                  GestureDetector(
+                    onTap: () => setDlgState(() {
+                      if (selectedRoles.length == kStaffRoleLabels.length) {
+                        selectedRoles.clear();
+                      } else {
+                        selectedRoles.addAll(kStaffRoleLabels.keys);
+                      }
+                    }),
+                    child: Text(
+                      selectedRoles.length == kStaffRoleLabels.length ? 'Clear all' : 'Select all',
+                      style: GoogleFonts.dmSans(fontSize: 11.5, fontWeight: FontWeight.bold, color: accent),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              ...kStaffRoleLabels.entries.map((entry) => CheckboxListTile(
+                    dense: true,
+                    visualDensity: VisualDensity.compact,
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    activeColor: accent,
+                    value: selectedRoles.contains(entry.key),
+                    title: Text(entry.value, style: GoogleFonts.dmSans(fontSize: 13)),
+                    subtitle: Text('/${entry.key}', style: GoogleFonts.dmSans(fontSize: 10, color: col.muted)),
+                    onChanged: (v) => setDlgState(() => v! ? selectedRoles.add(entry.key) : selectedRoles.remove(entry.key)),
+                  )),
+              const SizedBox(height: 6),
+              Text(
+                'They will sign into this dashboard with Continue with Google or with their app email + password.',
+                style: GoogleFonts.dmSans(fontSize: 11, color: col.muted, height: 1.4),
+              ),
+            ],
+          );
+
+          return AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+            title: Row(
+              children: [
+                Icon(Icons.person_search_rounded, color: AppConstants.goldColor, size: 24),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    selected == null ? 'Promote Registered User' : 'Grant Staff Access',
+                    style: GoogleFonts.playfairDisplay(fontWeight: FontWeight.bold, fontSize: 18),
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 420,
+              child: SingleChildScrollView(
+                child: selected == null ? searchStep() : assignStep(),
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+              if (selected != null)
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: accent,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  onPressed: promoting ? null : () async {
+                    setDlgState(() => promoting = true);
+                    final user = selected!;
+                    try {
+                      await _supabaseService.createStaffAdmin(
+                        name: user.name.trim().isNotEmpty ? user.name.trim() : user.username.trim(),
+                        email: user.email.trim(),
+                        password: _generateStaffPassword(),
+                        roles: selectedRoles.toList(),
+                        kind: kind,
+                      );
+                      if (ctx.mounted) Navigator.pop(ctx);
+                      _snack(kind == 'moderator'
+                          ? '${user.name.isNotEmpty ? user.name : user.username} is now a moderator — green tick applied, they log in with Google or their app password.'
+                          : '${user.name.isNotEmpty ? user.name : user.username} is now an admin — blue tick applied, they log in with Google or their app password.');
+                    } catch (e) {
+                      setDlgState(() => promoting = false);
+                      if (!ctx.mounted) return;
+                      _snack('Could not promote: ${e.toString().split('Exception:').last.trim()}');
+                    }
+                  },
+                  child: promoting
+                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                      : Text(kind == 'moderator' ? 'Promote as Moderator' : 'Promote as Admin', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                ),
+            ],
+          );
+        },
+      ),
+    ).whenComplete(() {
+      debounce?.cancel();
+      searchCtrl.dispose();
+    });
   }
 
   void _showEditRolesDialog(Map<String, dynamic> admin) {
