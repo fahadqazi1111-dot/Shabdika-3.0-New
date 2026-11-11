@@ -47,11 +47,16 @@ android {
             storeFile = keyProperties["storeFile"]?.let { file(it as String) }
             storePassword = keyProperties["storePassword"] as String?
         }
-        // FIXED testing keystore committed to the (private) repo so every
-        // CI testing build signs with the SAME certificate — required for
-        // Google Sign-In (the SHA-1 below is registered in Firebase):
+        // OFFICIAL signing keystore — committed to the (private) repo so ALL
+        // builds (testing APK, Play Store AAB + APK) sign with the SAME
+        // certificate — required for Google Sign-In (the SHA-1 below is
+        // registered in Firebase):
         // SHA-1  3F:5F:7C:0A:45:93:37:4B:6A:D7:74:0A:73:FA:75:A3:E9:92:71:DB
-        // NEVER put the real release keystore in the repo.
+        // Task 70: this is also the upload key for Google Play. If Play ever
+        // rejects an upload, use "Request upload key reset" in Play Console
+        // (Setup → App signing); after the reset this same keystore works.
+        // A real externally-held keystore can still be used via
+        // android/key.properties without touching this file.
         create("testing") {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
