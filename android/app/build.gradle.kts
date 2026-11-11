@@ -71,11 +71,15 @@ android {
             // exists; otherwise fall back to the COMMITTED fixed testing
             // keystore so a testing APK can be built without the private
             // keystore (which is never committed to the repo). Play Store
-            // builds MUST provide key.properties + the keystore file.
-            signingConfig = if (keyPropertiesFile.exists())
+            // builds MUST provide key.properties + the keystore file
+            // (see codemagic.yaml + SIGNING_FIX.md).
+            signingConfig = if (keyPropertiesFile.exists()) {
+                println("Shabdika signing: using EXTERNAL keystore from android/key.properties (storeFile=${keyProperties["storeFile"]})")
                 signingConfigs.getByName("release")
-            else
+            } else {
+                println("Shabdika signing: NO key.properties — falling back to committed TESTING keystore (SHA-1 3F:5F:7C:0A:...). Play Console will REJECT this AAB unless an upload key reset has been performed. See SIGNING_FIX.md.")
                 signingConfigs.getByName("testing")
+            }
             // R8/minify DISABLED for CI testing builds — R8 with the zego +
             // ffmpeg-kit native SDKs is a common CI failure and a testing
             // APK does not need shrinking. Re-enable (with the kept

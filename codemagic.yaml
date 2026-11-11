@@ -75,20 +75,29 @@ workflows:
           success: true
           failure: true
 
-  # ── Task 70 — PLAY STORE release: builds BOTH the .aab (what Google Play
-  # requires) and the .apk (backup), signed automatically with the keystore
-  # COMMITTED in this repo (android/app/shabdika-testing.keystore).
+  # ── Task 70 / Play Store release ─────────────────────────────────────────
+  # Builds BOTH the .aab (what Google Play requires) and the .apk (backup).
   #
-  # ZERO CONFIG — no Codemagic environment variables, no local keystore.
-  # build.gradle.kts falls back to the committed keystore whenever
-  # android/key.properties does not exist, and that keystore's SHA-1
-  # (3F:5F:7C:0A:45:93:37:4B:6A:D7:74:0A:73:FA:75:A3:E9:92:71:DB) is the one
-  # registered in Firebase, so Google Sign-In works in release builds.
+  # SIGNING (two supported paths — see SIGNING_FIX.md for full details):
   #
-  # If the Play Console ever rejects an upload with a signature/key error,
-  # do "Request upload key reset" in Play Console → Setup → App signing
-  # (free, ~1-2 days). After the reset, uploads signed with THIS keystore
-  # are accepted — no code change needed.
+  #   PATH A — original upload keystore (preferred if you still have it):
+  #     Upload it once in Codemagic → App settings → Code signing →
+  #     Android keystore. Codemagic then exposes CM_KEYSTORE_PATH,
+  #     CM_KEY_ALIAS, CM_KEY_PASSWORD, CM_KEYSTORE_PASSWORD at build time.
+  #     The "Configure Android signing" script below writes
+  #     android/key.properties from those vars, and build.gradle.kts picks
+  #     it up automatically → the AAB is signed with the SAME key Google
+  #     Play has on record (SHA-1 96:64:B2:3F:...).
+  #
+  #   PATH B — upload key reset in Play Console (if you lost the original
+  #     keystore): Play Console → Setup → App integrity → "Request upload
+  #     key reset", submit the committed testing keystore's PEM
+  #     (3F:5F:7C:0A:45:93:37:4B:6A:D7:74:0A:73:FA:75:A3:E9:92:71:DB).
+  #     After Google resets (~1–2 business days), AABs signed with the
+  #     committed testing keystore are accepted — no code change needed.
+  #
+  # If NEITHER path is set up, the build still succeeds but Play Console
+  # will reject the upload with the "signed with the wrong key" error.
   android-release:
     name: Shabdika Android Play Store (AAB + APK)
     max_build_duration: 120
@@ -98,6 +107,34 @@ workflows:
     scripts:
       - name: Get Flutter packages
         script: flutter pub get
+      - name: Configure Android signing from Codemagic keystore (optional)
+        script: |
+          set -e
+          # When a keystore is uploaded via Codemagic → Code signing →
+          # Android keystore, Codemagic injects these env vars. If present,
+          # we materialise android/key.properties so build.gradle.kts signs
+          # the release with THAT keystore instead of the committed testing
+          # keystore. If absent, we fall back to the testing keystore
+          # (which Play Console will reject unless an upload key reset has
+          # been performed — see SIGNING_FIX.md, Path B).
+          if [ -n "$CM_KEYSTORE_PATH" ] && [ -f "$CM_KEYSTORE_PATH" ]; then
+            echo "Codemagic keystore found at $CM_KEYSTORE_PATH — using it for release signing."
+            # key.properties storeFile is resolved relative to
+            # android/app/, so we place the keystore there too.
+            cp -f "$CM_KEYSTORE_PATH" android/app/upload.keystore
+            cat > android/key.properties <<EOF
+          storeFile=upload.keystore
+          storePassword=$CM_KEYSTORE_PASSWORD
+          keyAlias=$CM_KEY_ALIAS
+          keyPassword=$CM_KEY_PASSWORD
+          EOF
+            echo "android/key.properties written (keystore alias: $CM_KEY_ALIAS)."
+          else
+            echo "No Codemagic keystore configured."
+            echo "Release will be signed with the committed TESTING keystore"
+            echo "(SHA-1 3F:5F:7C:0A:...). Play Console accepts this ONLY after"
+            echo "an 'upload key reset' — see SIGNING_FIX.md (Path B)."
+          fi
       - name: Build release AAB (Play Store upload)
         script: flutter build appbundle --release
       - name: Build release APK (backup / direct install)
