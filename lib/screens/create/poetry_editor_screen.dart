@@ -303,7 +303,7 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
           _authorUsername = profile.username.isNotEmpty ? profile.username : null;
           _isVerified = profile.isVerified;
           _isAdmin = profile.role == 'admin';
-          _isModerator = profile.role == 'moderator';
+          _isModerator = profile.isModerator; // Task 71 fix — role OR badge
         });
       }
     } catch (_) {}
@@ -631,10 +631,15 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
                               children: [
                                 UserAvatar(name: finalPost.authorName, imageUrl: finalPost.authorImage, radius: 20),
                                 if (finalPost.authorIsVerified)
-                                  const Positioned(
+                                  Positioned(
                                     right: 0,
                                     bottom: 0,
-                                    child: Icon(Icons.verified, color: Colors.blue, size: 14),
+                                    child: Icon(Icons.verified,
+                                        // Task 71 fix — moderator preview wears green
+                                        color: finalPost.authorIsModerator
+                                            ? Colors.green.shade600
+                                            : Colors.blue,
+                                        size: 14),
                                   ),
                               ],
                             ),
@@ -647,7 +652,12 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
                                     Text(finalPost.authorName, style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 14)),
                                     if (finalPost.authorIsVerified) ...[
                                       const SizedBox(width: 4),
-                                      const Icon(Icons.verified, color: Colors.blue, size: 14),
+                                      Icon(Icons.verified,
+                                          // Task 71 fix — moderator preview wears green
+                                          color: finalPost.authorIsModerator
+                                              ? Colors.green.shade600
+                                              : Colors.blue,
+                                          size: 14),
                                     ],
                                   ],
                                 ),

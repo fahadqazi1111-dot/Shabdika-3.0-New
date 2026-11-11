@@ -1361,7 +1361,13 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
                           ),
                         ),
                       ),
-                      if (story.sharedPostAuthorVerified) ...[
+                      // Task 71 fix — embedded post author who is a moderator
+                      // wears the GREEN tick; verified writers stay blue.
+                      if (story.sharedPostAuthorIsModerator) ...[
+                        const SizedBox(width: 4),
+                        const Icon(Icons.verified_rounded,
+                            size: 15, color: Colors.green),
+                      ] else if (story.sharedPostAuthorVerified) ...[
                         const SizedBox(width: 4),
                         const Icon(Icons.verified_rounded,
                             size: 15, color: Color(0xFF1D9BF0)),

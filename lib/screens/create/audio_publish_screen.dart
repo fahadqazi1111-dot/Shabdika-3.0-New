@@ -117,7 +117,7 @@ class _AudioPublishScreenState extends State<AudioPublishScreen> {
           _authorUsername = profile.username.isNotEmpty ? profile.username : null;
           _authorIsVerified = profile.isVerified;
           _authorIsAdmin = profile.role == 'admin';
-          _authorIsModerator = profile.role == 'moderator';
+          _authorIsModerator = profile.isModerator; // Task 71 fix — role OR badge
         });
       }
     } catch (_) {}

@@ -181,6 +181,12 @@ class UserModel {
     return false;
   }
 
+  /// Task 71 fix — a writer is a MODERATOR when their role OR their badges
+  /// mark them as one. The "Promote Registered User" flow syncs the badge
+  /// (sync_admin_status), not the role, so both sources must be honoured or
+  /// promoted moderators keep showing a blue tick in search / contact info.
+  bool get isModerator => role == 'moderator' || badges.contains('moderator');
+
   String get formattedUsername => username.startsWith('@') ? username : "@$username";
 
   Map<String, dynamic> toMap() {

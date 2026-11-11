@@ -268,6 +268,8 @@ class StoryModel {
   final String? sharedPostAuthorImage;
   final String? sharedPostAuthorUsername;
   final bool sharedPostAuthorVerified;
+  // Task 71 fix — embedded post author may be a MODERATOR (green tick).
+  final bool sharedPostAuthorIsModerator;
 
   // Task 63 — tagged people (Instagram-style mentions).
   final List<StoryMention> mentions;
@@ -303,6 +305,7 @@ class StoryModel {
     this.sharedPostAuthorImage,
     this.sharedPostAuthorUsername,
     this.sharedPostAuthorVerified = false,
+    this.sharedPostAuthorIsModerator = false,
     this.mentions = const [],
     this.sharedStoryId,
     this.sharedStoryAuthorUid,
@@ -354,6 +357,7 @@ class StoryModel {
       sharedPostAuthorImage: map['sp_author_image']?.toString(),
       sharedPostAuthorUsername: map['sp_author_username']?.toString(),
       sharedPostAuthorVerified: map['sp_author_verified'] == true,
+      sharedPostAuthorIsModerator: map['sp_author_moderator'] == true,
       mentions: _mentionsOf(map['mentions']),
       sharedStoryId: map['ss_id']?.toString(),
       sharedStoryAuthorUid: map['ss_author_uid']?.toString(),

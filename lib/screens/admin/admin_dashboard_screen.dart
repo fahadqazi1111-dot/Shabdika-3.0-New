@@ -3621,7 +3621,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                                   Row(
                                     children: [
                                       Text(user.name, style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 14, color: AppColors.of(ctx).text)),
-                                      if (user.isVerified) ...[
+                                      // Task 71 fix — moderators wear the GREEN
+                                      // tick everywhere; blue stays for writers.
+                                      if (user.isModerator) ...[
+                                        const SizedBox(width: 4),
+                                        const Icon(Icons.verified, color: Colors.green, size: 14),
+                                      ] else if (user.isVerified) ...[
                                         const SizedBox(width: 4),
                                         const Icon(Icons.verified, color: Colors.blue, size: 14),
                                       ],

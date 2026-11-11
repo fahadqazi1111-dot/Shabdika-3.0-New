@@ -134,7 +134,14 @@ class _UserSearchScreenState extends State<UserSearchScreen> {
               overflow: TextOverflow.ellipsis,
             ),
           ),
-          if (user.isVerified)
+          // Task 71 fix — moderators wear the GREEN tick everywhere
+          // (matches their profile); blue stays for verified writers.
+          if (user.isModerator)
+            const Padding(
+              padding: EdgeInsets.only(left: 4),
+              child: BadgeIcon(badgeId: 'moderator', size: 14),
+            )
+          else if (user.isVerified)
             const Padding(
               padding: EdgeInsets.only(left: 4),
               child: Icon(Icons.verified, color: Colors.blue, size: 14),

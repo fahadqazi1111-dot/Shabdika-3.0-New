@@ -7,6 +7,7 @@ import '../../utils/app_theme.dart';
 import '../../utils/constants.dart';
 import '../../utils/time_util.dart';
 import '../../utils/image_util.dart' show UserAvatar;
+import '../../widgets/badge_icon.dart';
 import '../profile_screen.dart'; // ProfileScreen (exported from home_screen)
 
 /// Task 61 — WhatsApp-style "Contact info" page.
@@ -135,7 +136,12 @@ class _ContactInfoScreenState extends State<ContactInfoScreen> {
                             fontSize: 21, fontWeight: FontWeight.w800, color: col.text),
                       ),
                     ),
-                    if (user?.isVerified ?? false) ...[
+                    // Task 71 fix — moderators wear the GREEN tick everywhere
+                    // (matches their profile); blue stays for verified writers.
+                    if (user?.isModerator ?? false) ...[
+                      const SizedBox(width: 6),
+                      const BadgeIcon(badgeId: 'moderator', size: 20),
+                    ] else if (user?.isVerified ?? false) ...[
                       const SizedBox(width: 6),
                       // Task 67 — verified tick is blue (was gold).
                       const Icon(Icons.verified_rounded,
