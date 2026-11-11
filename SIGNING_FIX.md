@@ -73,20 +73,27 @@ If the original keystore is gone, you cannot recreate it. Instead, ask
 Google Play to reset your upload key to the committed testing keystore.
 Free, takes ~1–2 business days.
 
-**Step 1 — export the testing keystore's public certificate as PEM:**
+**Step 1 — use the pre-generated PEM certificate (already in the repo):**
+
+The file `android/app/shabdika-upload-key.pem` is already committed — it
+is the public certificate of the testing keystore (SHA-1
+`3F:5F:7C:0A:45:93:37:4B:6A:D7:74:0A:73:FA:75:A3:E9:92:71:DB`).
+Use it directly as the file you send to Google — no need to generate
+anything yourself.
+
+If for some reason you need to regenerate it (e.g. the keystore changed):
 
 ```bash
-# Run this once locally (Java keytool ships with the JDK / Android Studio).
 keytool -export -rfc \
   -keystore android/app/shabdika-testing.keystore \
   -storepass android \
   -alias androiddebugkey \
-  -file shabdika-upload-key.pem
+  -file android/app/shabdika-upload-key.pem
 ```
 
-The generated `shabdika-upload-key.pem` is the file you'll send to Google.
-(This PEM contains only the **public** certificate — it is safe to send
-by email; it cannot be used to sign anything.)
+The PEM contains only the **public** certificate — it is safe to send
+by email or attach to a Play Console support request; it cannot be used
+to sign anything.
 
 **Step 2 — submit the reset request in Play Console:**
 
