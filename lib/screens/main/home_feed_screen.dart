@@ -1293,8 +1293,16 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
                             onTap: () => Navigator.push(context, MaterialPageRoute(builder: (context) => ProfileScreen(uid: post.authorUid))),
                             child: Text(post.authorName, style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 14, color: AppColors.of(context).text)),
                           ),
+                          // Task 71 — moderators wear the GREEN tick in the
+                          // feed too (matches their profile), verified stays blue.
                           if (post.authorIsVerified || post.authorIsAdmin)
-                            const Padding(padding: EdgeInsets.only(left: 3), child: Icon(Icons.verified, color: Colors.blue, size: 13)),
+                            Padding(
+                                padding: const EdgeInsets.only(left: 3),
+                                child: Icon(Icons.verified,
+                                    color: post.authorIsModerator
+                                        ? Colors.green.shade600
+                                        : Colors.blue,
+                                    size: 13)),
                           if (post.authorIsAdmin)
                             const Padding(padding: EdgeInsets.only(left: 4), child: BadgeIcon(badgeId: 'admin', size: 14)),
                           if (showSuggestedBadge) ...[

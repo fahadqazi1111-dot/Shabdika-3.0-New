@@ -59,6 +59,7 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
   String? _authorUsername;
   bool _isVerified = false;
   bool _isAdmin = false;
+  bool _isModerator = false; // Task 71 — green tick on the author's posts
   String _backgroundColor = '#000000';
   double _fontSize = 18.0;
   File? _customBgImageFile;
@@ -302,6 +303,7 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
           _authorUsername = profile.username.isNotEmpty ? profile.username : null;
           _isVerified = profile.isVerified;
           _isAdmin = profile.role == 'admin';
+          _isModerator = profile.role == 'moderator';
         });
       }
     } catch (_) {}
@@ -516,6 +518,7 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
       createdAt: DateTime.now(),
       authorIsVerified: _isVerified,
       authorIsAdmin: _isAdmin,
+      authorIsModerator: _isModerator,
     );
 
     if (!mounted) return;

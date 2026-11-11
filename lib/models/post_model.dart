@@ -40,6 +40,10 @@ class PostModel {
   final int? videoDurationSeconds; // Shabdika 2.0: reels
   final bool authorIsVerified;
   final bool authorIsAdmin;
+  // Task 71 — moderators wear the GREEN tick everywhere; posts carry the
+  // author's moderator flag (DB trigger + backfill keep it true for
+  // moderators' posts) so feed/reels/detail render green instead of blue.
+  final bool authorIsModerator;
   final String? caption;
   final List<String> mentions;
   final String? challengeId;
@@ -96,6 +100,7 @@ class PostModel {
     this.videoDurationSeconds,
     this.authorIsVerified = false,
     this.authorIsAdmin = false,
+    this.authorIsModerator = false,
     this.mentions = const [],
     this.caption,
     this.challengeId,
@@ -146,6 +151,7 @@ class PostModel {
     int? videoDurationSeconds,
     bool? authorIsVerified,
     bool? authorIsAdmin,
+    bool? authorIsModerator,
     List<String>? mentions,
     String? caption,
     String? challengeId,
@@ -195,6 +201,7 @@ class PostModel {
       videoDurationSeconds: videoDurationSeconds ?? this.videoDurationSeconds,
       authorIsVerified: authorIsVerified ?? this.authorIsVerified,
       authorIsAdmin: authorIsAdmin ?? this.authorIsAdmin,
+      authorIsModerator: authorIsModerator ?? this.authorIsModerator,
       mentions: mentions ?? this.mentions,
       caption: caption ?? this.caption,
       challengeId: challengeId ?? this.challengeId,
@@ -249,6 +256,7 @@ class PostModel {
       videoDurationSeconds: data['video_duration_seconds'] as int?,
       authorIsVerified: data['author_is_verified'] ?? false,
       authorIsAdmin: data['author_is_admin'] ?? false,
+      authorIsModerator: data['author_is_moderator'] ?? false,
       mentions: List<String>.from(data['mentions'] ?? []),
       caption: data['caption'],
       challengeId: data['challenge_id']?.toString(),
@@ -291,6 +299,7 @@ class PostModel {
       'video_duration_seconds': videoDurationSeconds,
       'author_is_verified': authorIsVerified,
       'author_is_admin': authorIsAdmin,
+      'author_is_moderator': authorIsModerator,
       'mentions': mentions,
       'caption': caption,
       'challenge_id': challengeId,
@@ -344,6 +353,7 @@ class PostModel {
       'video_duration_seconds': videoDurationSeconds,
       'author_is_verified': authorIsVerified,
       'author_is_admin': authorIsAdmin,
+      'author_is_moderator': authorIsModerator,
       'mentions': mentions,
       'caption': caption,
       'challenge_id': challengeId,

@@ -395,6 +395,7 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
         createdAt: DateTime.now(),
         authorIsVerified: profile?.isVerified ?? false,
         authorIsAdmin: profile?.role == 'admin',
+        authorIsModerator: profile?.role == 'moderator',
         soundId: _bgm?.soundId,
         // Task 60 — transient: lets the finalize screen re-mix + re-upload
         // when the user picks a different audio there.

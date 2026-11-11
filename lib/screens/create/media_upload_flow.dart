@@ -127,6 +127,7 @@ Future<PostModel?> _buildBasePost(
       createdAt: DateTime.now(),
       authorIsVerified: profile?.isVerified ?? false,
       authorIsAdmin: profile?.role == 'admin',
+      authorIsModerator: profile?.role == 'moderator',
     );
   } catch (e) {
     debugPrint('_buildBasePost: $e');

@@ -46,6 +46,7 @@ class _AudioPublishScreenState extends State<AudioPublishScreen> {
   String? _authorUsername;
   bool _authorIsVerified = false;
   bool _authorIsAdmin = false;
+  bool _authorIsModerator = false; // Task 71 — green tick on the author's posts
   int? _audioDurationSeconds;
 
   // Background music (BGM)
@@ -116,6 +117,7 @@ class _AudioPublishScreenState extends State<AudioPublishScreen> {
           _authorUsername = profile.username.isNotEmpty ? profile.username : null;
           _authorIsVerified = profile.isVerified;
           _authorIsAdmin = profile.role == 'admin';
+          _authorIsModerator = profile.role == 'moderator';
         });
       }
     } catch (_) {}
@@ -275,6 +277,7 @@ class _AudioPublishScreenState extends State<AudioPublishScreen> {
         audioDurationSeconds: _audioDurationSeconds,
         authorIsVerified: _authorIsVerified,
         authorIsAdmin: _authorIsAdmin,
+        authorIsModerator: _authorIsModerator,
         challengeId: status == 'draft' ? null : _selectedChallengeId,
       );
 

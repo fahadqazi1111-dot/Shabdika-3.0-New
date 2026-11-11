@@ -1156,6 +1156,9 @@ class _DmChatScreenState extends State<DmChatScreen> {
           onLongPress: onMsgLongPress,
           vanish: msg.vanish,
           // Task 68 — Instagram-style quoted story above story replies.
+          // Task 71 — card keyed on the story id so it renders even for
+          // stories without text.
+          quotedStoryId: msg.hasStory ? msg.storyId : null,
           quotedStoryText: msg.hasStory ? msg.storyContent : null,
           quotedStoryBackgroundKey:
               msg.hasStory ? msg.storyBackgroundKey : null,

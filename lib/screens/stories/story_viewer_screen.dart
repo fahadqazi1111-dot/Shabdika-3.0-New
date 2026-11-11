@@ -504,32 +504,60 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
 
   // ── Task 63 — mention chips + repost attribution ──────────
 
-  Widget _buildRepostBadge(StoryModel story) {
+  /// Task 71 — Instagram-style attribution header for story reposts: the
+  /// ORIGINAL author's avatar + name + 'Original story' label, rendered
+  /// above the embedded story content (and above the embedded post/reel
+  /// card for reshares of linked-post stories). The reshare row already
+  /// carries the original's content + background, so together this shows
+  /// the other writer's story fully — not just a 'shared by' note.
+  Widget _buildRepostHeader(StoryModel story) {
     return Container(
-      margin: const EdgeInsets.only(bottom: 18),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      margin: const EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(26),
         border: Border.all(color: Colors.white.withValues(alpha: 0.3)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.repeat_rounded, size: 14, color: Colors.white),
-          const SizedBox(width: 6),
+          UserAvatar(
+            name: story.sharedStoryAuthorName ?? 'Writer',
+            imageUrl: story.sharedStoryAuthorImage,
+            radius: 12,
+          ),
+          const SizedBox(width: 8),
           Flexible(
-            child: Text(
-              'Shared from ${story.sharedStoryAuthorName ?? 'a writer'}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: GoogleFonts.dmSans(
-                fontSize: 12,
-                fontWeight: FontWeight.bold,
-                color: Colors.white,
-              ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Original story',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.dmSans(
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white70,
+                  ),
+                ),
+                Text(
+                  story.sharedStoryAuthorName ?? 'Writer',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.dmSans(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white,
+                  ),
+                ),
+              ],
             ),
           ),
+          const SizedBox(width: 8),
+          const Icon(Icons.repeat_rounded, size: 14, color: Colors.white),
         ],
       ),
     );
@@ -778,9 +806,10 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            // Task 63 — attribution pill on story reposts.
+                            // Task 71 — Instagram-style attribution header on
+                            // story reposts (original author avatar + name).
                             if (story.hasSharedStory)
-                              _buildRepostBadge(story),
+                              _buildRepostHeader(story),
                             Text(
                               story.content,
                               textAlign: TextAlign.center,
@@ -1057,37 +1086,47 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
     return Center(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(20, 84, 20, 132),
-        child: GestureDetector(
-          onTap: _openLinkedPost,
-          child: Container(
-            width: cardWidth,
-            clipBehavior: Clip.antiAlias,
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(22),
-              border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.35), width: 1),
-              boxShadow: const [
-                BoxShadow(
-                  color: Colors.black38,
-                  blurRadius: 24,
-                  offset: Offset(0, 10),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // Task 71 — reshares of linked-post stories keep the original
+            // author attribution above the playable embed.
+            if (story.hasSharedStory) _buildRepostHeader(story),
+            Flexible(
+              child: GestureDetector(
+                onTap: _openLinkedPost,
+                child: Container(
+                  width: cardWidth,
+                  clipBehavior: Clip.antiAlias,
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.35), width: 1),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Colors.black38,
+                        blurRadius: 24,
+                        offset: Offset(0, 10),
+                      ),
+                    ],
+                  ),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxHeight: maxCardHeight),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        // Media shrinks to fit; the author strip below is measured
+                        // first (inflexible) so it can never be pushed off-screen.
+                        Flexible(child: _buildSharedMedia(story, type)),
+                        _buildSharedAuthorStrip(story),
+                      ],
+                    ),
+                  ),
                 ),
-              ],
-            ),
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: maxCardHeight),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  // Media shrinks to fit; the author strip below is measured
-                  // first (inflexible) so it can never be pushed off-screen.
-                  Flexible(child: _buildSharedMedia(story, type)),
-                  _buildSharedAuthorStrip(story),
-                ],
               ),
             ),
-          ),
+          ],
         ),
       ),
     );

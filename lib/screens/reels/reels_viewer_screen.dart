@@ -532,12 +532,16 @@ class _ReelPageState extends State<_ReelPage> {
                                     color: Colors.white),
                               ),
                             ),
+                            // Task 71 — moderators wear the GREEN tick here
+                            // (profile rule), everyone else verified stays blue.
                             if (post.authorIsVerified || post.authorIsAdmin)
-                              const Padding(
-                                  padding: EdgeInsets.only(left: 4),
-                                  // Task 67 — verified tick is blue, not white70.
+                              Padding(
+                                  padding: const EdgeInsets.only(left: 4),
                                   child: Icon(Icons.verified,
-                                      color: Color(0xFF1D9BF0), size: 14)),
+                                      color: post.authorIsModerator
+                                          ? Colors.green.shade600
+                                          : const Color(0xFF1D9BF0),
+                                      size: 14)),
                           ],
                         ),
                       ),

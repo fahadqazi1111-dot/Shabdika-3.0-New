@@ -679,10 +679,16 @@ class _PostDetailBodyState extends State<_PostDetailBody> {
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
+                          // Task 71 — moderator authors wear the GREEN tick
+                          // here as well (same rule as their profile).
                           if (isVerified || _post.authorIsAdmin)
-                            const Padding(
-                              padding: EdgeInsets.only(left: 4),
-                              child: Icon(Icons.verified, color: Colors.blue, size: 14),
+                            Padding(
+                              padding: const EdgeInsets.only(left: 4),
+                              child: Icon(Icons.verified,
+                                  color: _post.authorIsModerator
+                                      ? Colors.green.shade600
+                                      : Colors.blue,
+                                  size: 14),
                             ),
                           if (_post.authorIsAdmin)
                             const Padding(

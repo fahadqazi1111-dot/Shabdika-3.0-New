@@ -29,6 +29,9 @@ class ChatBubble extends StatelessWidget {
   final String? quotedStoryBackgroundKey;
   final String? quotedStoryAuthorName;
   final String? quotedStoryAuthorImage;
+  // Task 71 — the card is keyed on the story id so it renders even when the
+  // quoted story has no text (author header still shows, Instagram-like).
+  final String? quotedStoryId;
   final VoidCallback? onQuotedStoryTap;
 
   const ChatBubble({
@@ -47,12 +50,14 @@ class ChatBubble extends StatelessWidget {
     this.quotedStoryBackgroundKey,
     this.quotedStoryAuthorName,
     this.quotedStoryAuthorImage,
+    this.quotedStoryId,
     this.onQuotedStoryTap,
   });
 
   bool get hasQuotedStory =>
       !deleted &&
-      (quotedStoryText ?? '').trim().isNotEmpty;
+      ((quotedStoryId ?? '').isNotEmpty ||
+          (quotedStoryText ?? '').trim().isNotEmpty);
 
   String _stamp(DateTime t) {
     final local = t.toLocal();
@@ -294,17 +299,26 @@ class _QuotedStoryCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 6),
-            Text(
-              storyText.trim(),
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-              style: GoogleFonts.playfairDisplay(
-                fontSize: 12,
-                height: 1.45,
-                fontWeight: FontWeight.w600,
-                color: Colors.white,
+            if (storyText.trim().isNotEmpty)
+              Text(
+                storyText.trim(),
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.playfairDisplay(
+                  fontSize: 12,
+                  height: 1.45,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white,
+                ),
               ),
-            ),
+            if (storyText.trim().isEmpty)
+              Text(
+                'Tap to view the story',
+                style: GoogleFonts.dmSans(
+                  fontSize: 10.5,
+                  color: Colors.white70,
+                ),
+              ),
           ],
         ),
       ),
