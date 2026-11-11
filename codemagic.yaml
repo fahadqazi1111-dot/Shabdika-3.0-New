@@ -59,7 +59,8 @@ workflows:
         script: flutter pub get
       - name: Build release APK
         # Without android/key.properties the gradle fallback signs the APK
-        # with the debug key — perfect for direct-install testing builds.
+        # with the committed testing keystore — perfect for direct-install
+        # testing builds (SHA-1 registered in Firebase for Google Sign-In).
         script: flutter build apk --release
       - name: List APK output (diagnostics)
         script: find build/app/outputs -name "*.apk" -exec ls -lh {} \; || true
@@ -67,6 +68,73 @@ workflows:
       - build/app/outputs/flutter-apk/*.apk
     publishing:
       # Build success/failure email with a direct link to the full log.
+      email:
+        recipients:
+          - fahadqazi1111@gmail.com
+        notify:
+          success: true
+          failure: true
+
+  # ── Task 70 — PLAY STORE release: builds BOTH the .aab (required by
+  # Google Play) and the .apk (backup / direct sharing) signed with the REAL
+  # release keystore. The keystore never lives in the repo — it is decoded
+  # from a secure Codemagic environment variable at build time.
+  #
+  # ONE-TIME SETUP (Codemagic → Applications → Shabdika-2.0 → Environment
+  # variables — mark every one as SECURE):
+  #   ANDROID_KEYSTORE_BASE64   base64 of your release keystore
+  #                             (create with: base64 -w0 shabdika-release.jks)
+  #   ANDROID_KEY_ALIAS         the alias inside that keystore
+  #   ANDROID_KEY_PASSWORD      the key password
+  #   ANDROID_STORE_PASSWORD    the keystore password
+  # Without them this workflow stops immediately with a clear message —
+  # it will never upload a wrong-signed bundle to the Play Console.
+  android-release:
+    name: Shabdika Android Play Store (AAB + APK)
+    max_build_duration: 120
+    environment:
+      flutter: 3.38.1
+      java: 17
+    scripts:
+      - name: Check Play Store signing secrets
+        script: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ] || [ -z "$ANDROID_STORE_PASSWORD" ]; then
+            echo "================================================================"
+            echo " MISSING PLAY STORE SIGNING SECRETS"
+            echo " Add these 4 variables in Codemagic → Environment variables"
+            echo " (mark each one as SECURE):"
+            echo "   ANDROID_KEYSTORE_BASE64  — base64 of your release keystore"
+            echo "   ANDROID_KEY_ALIAS        — key alias inside the keystore"
+            echo "   ANDROID_KEY_PASSWORD     — key password"
+            echo "   ANDROID_STORE_PASSWORD   — keystore password"
+            echo " Then re-run this workflow."
+            echo "================================================================"
+            exit 1
+          fi
+      - name: Restore release keystore + key.properties
+        script: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/shabdika-release.keystore
+          cat > android/key.properties <<EOF
+          storeFile=shabdika-release.keystore
+          storePassword=$ANDROID_STORE_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          keyPassword=$ANDROID_KEY_PASSWORD
+          EOF
+          echo "key.properties written; keystore restored."
+      - name: Get Flutter packages
+        script: flutter pub get
+      - name: Build release AAB (Play Store upload)
+        script: flutter build appbundle --release
+      - name: Build release APK (backup / direct install)
+        script: flutter build apk --release
+      - name: List outputs (diagnostics)
+        script: |
+          find build/app/outputs -name "*.aab" -exec ls -lh {} \; || true
+          find build/app/outputs -name "*.apk" -exec ls -lh {} \; || true
+    artifacts:
+      - build/app/outputs/bundle/release/*.aab
+      - build/app/outputs/flutter-apk/*.apk
+    publishing:
       email:
         recipients:
           - fahadqazi1111@gmail.com
