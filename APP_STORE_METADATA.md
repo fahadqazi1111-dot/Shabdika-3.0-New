@@ -62,26 +62,42 @@ FIXED
 ## Description
 
 ```
-Shabdika is a live audio and poetry community built for Urdu and Hindi writers, poets, and literature lovers. Whether you write shayari, ghazals, nazms, or prose — Shabdika is your stage.
-
-WHAT YOU CAN DO:
-
-• Write and share your poetry, shayari, and stories
-• Join live audio rooms and perform your words in real time
-• Watch and share Reels — short poetry performances from the community
-• Listen to poets from across South Asia
-• Record and publish your voice notes and audio pieces
-• Chat 1:1 with voice messages, voice calls, and vanish mode
-• Build your poet profile and grow your following
-• Discover trending poetry and emerging voices
-• Comment, react, and connect with fellow writers
-• Compete in competitions and earn rewards
-
-FOR LOVERS OF URDU & HINDI LITERATURE:
-
-Shabdika is designed for the South Asian literary community — from classical shayars to modern spoken word artists. Express grief, love, longing, and joy through the power of language.
-
 जहाँ शब्द बनते हैं एहसास — Where words become feelings.
 
-Note: Shabdika is intended for users 18 years and older. User-generated content is monitored but may include mature literary themes.
+Shabdika is the home of Urdu and Hindi poetry — a live audio and writing community where poets, writers, and literature lovers come together to share, perform, and grow.
+
+Whether you write shayari, ghazals, nazms, or spoken word — whether you love listening or performing — Shabdika is your stage.
+
+WHY SHABDIKA?
+
+LIVE AUDIO ROOMS
+Take the mic in real time. Join live rooms, listen to poets from across South Asia, or host your own mehfil and let the community join you.
+
+REELS
+Watch short poetry videos from creators everywhere. Like, share, and save your favourites — downloads carry the Shabdika watermark.
+
+WRITE & SHARE
+Publish your poetry, shayari, nazms, and stories. Your words deserve readers — build a following and see your work travel.
+
+YOUR VOICE
+Record voice notes and audio pieces, send voice messages in chats, and talk 1:1 with voice calls. Poetry was always meant to be heard.
+
+STORIES
+Share your day in words with beautiful story wallpapers, and reply to the stories of writers you love.
+
+PRIVATE MEHFIL
+Chat 1:1 with message requests, read receipts, vanish mode, and unsend — messaging built with respect.
+
+REWARDS & COMPETITIONS
+Compete in community competitions and earn monthly awards for your words.
+
+DISCOVER
+Find trending poetry and emerging voices. Follow your favourites and grow your own circle.
+
+FOR LOVERS OF URDU & HINDI LITERATURE
+From classical shayars to modern spoken word artists — Shabdika is made for the South Asian literary community. Express grief, love, longing, and joy through the power of language.
+
+Download Shabdika and let the world hear your words.
+
+NOTE: Shabdika is intended for users 18 years and older. User-generated content is monitored but may include mature literary themes.
 ```
