@@ -15,21 +15,52 @@ workflows:
         script: |
           set -e
           mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
-          openssl genrsa -out /tmp/cert_key.pem 2048
-          # First try to REUSE existing signing files (cert + profile) for
-          # com.shabdika.app without forcing a new cert. If a Distribution
-          # cert already exists for this bundle ID (from a previous build),
-          # Codemagic will download + reuse it.
+
+          # === ROOT CAUSE OF 409 ERROR =========================================
+          # Codemagic's 'openssl genrsa' generates a NEW private key on EVERY
+          # build. fetch-signing-files uses that key to match existing certs
+          # in the Apple Developer account. Since the key changes every build,
+          # the match ALWAYS fails. Then --create tries to make a new cert,
+          # which fails with HTTP 409 once Apple's 2-cert-per-team limit is
+          # reached (after the first successful build).
           #
-          # Only if NO cert exists at all, retry with --create to make a
-          # new one. This avoids the 409 "you already have a current
-          # Distribution certificate or a pending certificate request"
-          # error that happens on the SECOND+ build (Apple's hard limit:
-          # 2 active + 1 pending distribution cert per team).
+          # FIX: store a persistent private key as a Codemagic secret env var
+          # (CODESIGN_KEY_B64). Generate it ONCE locally:
+          #   openssl genrsa -out codesign_key.pem 2048
+          #   base64 -w0 codesign_key.pem  # paste this output as CODESIGN_KEY_B64
+          # Then in Codemagic > App settings > Environment variables:
+          #   Name: CODESIGN_KEY_B64
+          #   Value: <base64 output from above>
+          #   Secure: YES
+          #
+          # On every build, this script decodes that env var to /tmp/cert_key.pem
+          # so the SAME key is reused. The Distribution cert created by the
+          # first build (with --create) then matches on every subsequent build,
+          # so fetch-signing-files downloads + reuses it (no --create, no 409).
+          # ====================================================================
+
+          KEY_PATH="/tmp/cert_key.pem"
+          if [ -n "$CODESIGN_KEY_B64" ]; then
+            echo "Using persistent code-signing private key from CODESIGN_KEY_B64"
+            echo "$CODESIGN_KEY_B64" | base64 -d > "$KEY_PATH"
+            chmod 600 "$KEY_PATH"
+          else
+            echo "WARNING: CODESIGN_KEY_B64 not set. Generating a NEW private key."
+            echo "This will FAIL on the 2nd+ build with HTTP 409 if a cert"
+            echo "already exists. To fix permanently, generate a persistent key"
+            echo "locally and store it as CODESIGN_KEY_B64 in Codemagic."
+            echo "See SIGNING_IOS.md for one-time setup steps."
+            openssl genrsa -out "$KEY_PATH" 2048
+          fi
+
+          # First try to REUSE existing signing files (no --create). If a
+          # Distribution cert exists for THIS private key (created by an
+          # earlier build that used the same key), Codemagic downloads +
+          # reuses it. Otherwise, retry with --create to make a new one.
           if app-store-connect fetch-signing-files \
             com.shabdika.app \
             --type IOS_APP_STORE \
-            --certificate-key "@file:/tmp/cert_key.pem" \
+            --certificate-key "@file:$KEY_PATH" \
             --profiles-dir ~/Library/MobileDevice/Provisioning\ Profiles; then
             echo "Reused existing signing files (no new cert created)."
           else
@@ -37,7 +68,7 @@ workflows:
             app-store-connect fetch-signing-files \
               com.shabdika.app \
               --type IOS_APP_STORE \
-              --certificate-key "@file:/tmp/cert_key.pem" \
+              --certificate-key "@file:$KEY_PATH" \
               --profiles-dir ~/Library/MobileDevice/Provisioning\ Profiles \
               --create
           fi
