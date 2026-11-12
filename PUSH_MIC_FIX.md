@@ -39,6 +39,16 @@
    Apple app configuration → **APNs Authentication Key** → upload the
    `.p8`, enter Key ID + Team ID.
 
+Shabdika values (2026-11-12):
+
+- APNs key file: `AuthKey_93737U9PWQ.p8`
+- Key ID: `93737U9PWQ`
+- Team ID: `6TCG2W745L`
+- Upload the SAME .p8 to BOTH rows (development AND production).
+  TestFlight/App Store builds use the PRODUCTION APNs environment.
+
+NOTE: the .p8 file itself is a secret — never commit it to the repo.
+
 Without this, Firebase cannot forward messages to APNs and iOS push will
 stay silent even with everything above fixed. (Android was never affected.)
 
