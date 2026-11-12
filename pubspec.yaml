@@ -69,7 +69,7 @@ dependencies:
   # Utils
   path_provider: ^2.1.5
   gal: 2.3.3
-  font_awesome_flutter: 10.7.0
+  font_awesome_flutter: 10.12.0
   intl: ^0.20.2
   connectivity_plus: ^6.1.0
   file_picker: ^10.3.8
