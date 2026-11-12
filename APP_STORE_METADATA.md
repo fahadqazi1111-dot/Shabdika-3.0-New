@@ -1,4 +1,4 @@
-# App Store Connect Metadata — v1.2.3 (27)
+# App Store Connect Metadata — v1.2.3 (29)
 
 Copy-paste ready text for App Store Connect submission.
 
@@ -7,25 +7,30 @@ Copy-paste ready text for App Store Connect submission.
 ## App Review Notes
 
 ```
-Shabdika is a Hindi/Urdu poetry and live audio community app.
+Shabdika is a Hindi and Urdu poetry and voice community with live audio rooms, posts, Reels, messaging, creator profiles, and rewards.
 
-To review:
-1. Sign in using the demo account credentials provided above.
-2. Browse the Home feed to read poetry posts (shayari, ghazals, nazms).
-3. Tap the mic icon to enter a Live Audio Room — listen as an audience member or tap a seat to join as a speaker.
-4. Open any user profile and tap the message icon to test 1:1 chat, voice messages, and vanish mode. Tap the call button to test voice calls.
-5. Use the Profile tab to view user profiles and followers.
+To review the app:
+
+1. Sign in using the review credentials provided in App Store Connect.
+2. Browse the Home feed and open a poetry or voice post.
+3. Open Reels to view short-form videos. Try the save/download control; saved Reels include the Shabdika watermark.
+4. Open the Audio section and join an available live room. You can listen as an audience member or tap a seat to join as a speaker.
+5. Open the Community section to review Chat/Messages. From any profile, try 1:1 chat, voice messages, and the call button.
+6. Explore Search/Discover, user profiles, followers, and the Rewards section.
 
 Permissions the app will request and why:
 - Microphone: required for live audio rooms, voice messages, and voice calls. Please allow when prompted.
 - Notifications: required for message and call alerts. Please allow when prompted.
+- Photo Library: used only when you save a Reel or choose a profile picture.
 
-Note: Live audio rooms require at least one active host. If no rooms are live during review, please create a room using the provided test account to experience the feature.
+Live audio rooms require an active host. If no room is live during review, please create a room using the provided test account to experience the feature — the account can host immediately.
 
-The app contains user-generated poetry content and is intended for users 18 and above, as stated in the privacy policy. Content is monitored and users can report abusive content from within the app.
+Shabdika is intended for users aged 18 and older. User-generated content may include mature literary themes.
 ```
 
-Note: Demo account username/password is filled in the "Sign-In Information" fields in App Store Connect, not in these notes.
+Note: Demo account username/password is filled in the "Sign-In Information" fields in App Store Connect, not in these notes. Make sure the demo account is a normal active user that can host a room.
+
+IMPORTANT: Never write "please contact us to arrange access" in review notes — Apple Guideline 2.1 requires reviewers to be able to test everything themselves.
 
 ---
 
@@ -53,12 +58,14 @@ WHAT YOU CAN DO:
 
 • Write and share your poetry, shayari, and stories
 • Join live audio rooms and perform your words in real time
+• Watch and share Reels — short poetry performances from the community
 • Listen to poets from across South Asia
 • Record and publish your voice notes and audio pieces
 • Chat 1:1 with voice messages, voice calls, and vanish mode
 • Build your poet profile and grow your following
 • Discover trending poetry and emerging voices
 • Comment, react, and connect with fellow writers
+• Compete in competitions and earn rewards
 
 FOR LOVERS OF URDU & HINDI LITERATURE:
 
