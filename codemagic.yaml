@@ -11,6 +11,58 @@ workflows:
     scripts:
       - name: Set up keychain
         script: keychain initialize
+      - name: Enable Push Notifications capability + refresh profiles
+        script: |
+          set -e
+          # ── ROOT CAUSE OF MISSING PUSH NOTIFICATIONS ─────────────────────
+          # iOS push only works when:
+          #   1. Runner.entitlements has aps-environment (fixed in repo), AND
+          #   2. the App ID (com.shabdika.app) has "Push Notifications"
+          #      capability enabled, AND
+          #   3. the provisioning profile was GENERATED AFTER the capability
+          #      was enabled (old profiles never gain new capabilities).
+          # This step guarantees all three on every build — idempotent.
+          # =================================================================
+          BID_JSON=$(app-store-connect --json bundle-ids list \
+            --bundle-id-identifier com.shabdika.app || true)
+          RESOURCE_ID=$(echo "$BID_JSON" | python3 -c '
+          import json,sys
+          try:
+              d = json.load(sys.stdin)
+              rows = d if isinstance(d, list) else d.get("data", [])
+              if rows: print(rows[0]["id"])
+          except Exception:
+              pass' || true)
+
+          if [ -z "$RESOURCE_ID" ]; then
+            echo "Bundle ID com.shabdika.app not found yet — it will be created by fetch-signing-files --create."
+          else
+            echo "Enabling Push Notifications + Sign In with Apple on App ID ($RESOURCE_ID)..."
+            # Idempotent: re-enabling an existing capability is a no-op.
+            app-store-connect bundle-ids enable-capabilities "$RESOURCE_ID" \
+              --capability "Push Notifications" \
+              --capability "Sign In with Apple" || true
+
+            # Delete existing App Store profiles so a FRESH one is created
+            # that includes aps-environment=production. Without this,
+            # fetch-signing-files silently reuses the OLD profile (minted
+            # before push was enabled) and push stays broken.
+            echo "Deleting stale App Store profiles (they will be regenerated)..."
+            PROFILES_JSON=$(app-store-connect --json bundle-ids profiles \
+              "$RESOURCE_ID" --type IOS_APP_STORE --state ACTIVE || true)
+            PROFILE_IDS=$(echo "$PROFILES_JSON" | python3 -c '
+          import json,sys
+          try:
+              d = json.load(sys.stdin)
+              rows = d if isinstance(d, list) else d.get("data", d.get("profiles", []))
+              for p in rows: print(p["id"])
+          except Exception:
+              pass')
+            for PID in $PROFILE_IDS; do
+              echo "  deleting profile $PID"
+              app-store-connect profiles delete "$PID" --ignore-not-found || true
+            done
+          fi
       - name: Fetch App Store signing files
         script: |
           set -e

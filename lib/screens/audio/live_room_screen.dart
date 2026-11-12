@@ -2,8 +2,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:permission_handler/permission_handler.dart';
 import 'package:share_plus/share_plus.dart';
+import '../../utils/mic_permission.dart'; // Shabdika 2.0: iOS-safe mic gate
 import 'package:zego_uikit_prebuilt_live_audio_room/zego_uikit_prebuilt_live_audio_room.dart';
 import 'package:zego_uikit/zego_uikit.dart';
 import 'package:zego_uikit_signaling_plugin/zego_uikit_signaling_plugin.dart';
@@ -316,15 +316,14 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   }
 
   Future<void> _checkPermissions() async {
-    final status = await Permission.microphone.request();
-    if (!status.isGranted) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-              content: Text(
-                  "Microphone permission is required for live rooms.")),
-        );
-      }
+    // Shabdika 2.0: iOS-safe mic gate (see utils/mic_permission.dart).
+    final ok = await ensureMicPermission(context: context, feature: 'live rooms');
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content: Text(
+                "Microphone permission is required for live rooms.")),
+      );
     }
   }
 

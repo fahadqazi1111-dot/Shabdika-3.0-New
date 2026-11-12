@@ -236,11 +236,25 @@ class NotificationService {
       importance: Importance.max,
       priority: Priority.high,
     );
+    // Shabdika 2.0 FIX: iOS details were missing — on iOS,
+    // flutter_local_notifications shows NOTHING when the Darwin details are
+    // null, so foreground pushes never appeared on TestFlight builds.
+    const DarwinNotificationDetails iosDetails = DarwinNotificationDetails(
+      presentAlert: true,
+      presentBanner: true,
+      presentList: true,
+      presentSound: true,
+      presentBadge: true,
+      interruptionLevel: InterruptionLevel.active,
+    );
     await _localNotifications.show(
       id: id ?? DateTime.now().millisecondsSinceEpoch.remainder(100000),
       title: title,
       body: body,
-      notificationDetails: const NotificationDetails(android: androidDetails),
+      notificationDetails: const NotificationDetails(
+        android: androidDetails,
+        iOS: iosDetails,
+      ),
       payload: payload,
     );
   }

@@ -6,8 +6,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:permission_handler/permission_handler.dart'; // Shabdika 2.0: mic permission
 import 'package:record/record.dart'; // Shabdika 2.0: voice messages
+import '../../utils/mic_permission.dart'; // Shabdika 2.0: iOS-safe mic gate
 import '../../services/chat_service.dart';
 import '../../services/supabase_service.dart';
 import '../../services/voice_call_service.dart';
@@ -453,16 +453,9 @@ class _DmChatScreenState extends State<DmChatScreen> {
   // ── Shabdika 2.0: voice messages ─────────────────────────────────────────
   Future<void> _startRecording() async {
     if (_recording || _sendingVoice || !_canSend) return;
-    try {
-      final mic = await Permission.microphone.request();
-      if (!mic.isGranted) {
-        _toast('Microphone permission is needed for voice messages',
-            error: true);
-        return;
-      }
-    } catch (e) {
-      debugPrint('mic permission: $e');
-    }
+    // Shabdika 2.0: iOS-safe mic gate (see utils/mic_permission.dart).
+    final micOk = await ensureMicPermission(context: context, feature: 'voice messages');
+    if (!micOk) return;
     try {
       final rec = AudioRecorder();
       if (!await rec.hasPermission()) {
@@ -751,16 +744,9 @@ class _DmChatScreenState extends State<DmChatScreen> {
 
     // Shabdika 2.0: mic permission BEFORE the call screen opens — Android
     // never prompts on its own, and without it the call connects silently
-    // with no audio.
-    try {
-      final mic = await Permission.microphone.request();
-      if (!mic.isGranted) {
-        _toast('Microphone permission is needed for calls', error: true);
-        return;
-      }
-    } catch (e) {
-      debugPrint('mic permission: $e');
-    }
+    // with no audio. Uses the iOS-safe gate (see utils/mic_permission.dart).
+    final micOk = await ensureMicPermission(context: context, feature: 'calls');
+    if (!micOk) return;
 
     // Small loading dialog while the RPCs run.
     showDialog(

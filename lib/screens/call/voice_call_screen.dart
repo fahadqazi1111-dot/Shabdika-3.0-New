@@ -5,10 +5,10 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:permission_handler/permission_handler.dart'; // Shabdika 2.0: mic runtime permission
 import 'package:supabase_flutter/supabase_flutter.dart' show RealtimeChannel;
 import 'package:zego_express_engine/zego_express_engine.dart';
 
+import '../../utils/mic_permission.dart'; // Shabdika 2.0: iOS-safe mic gate
 import '../../services/voice_call_service.dart';
 import '../../services/call_keep_alive.dart'; // Task 54 hotfix: FGS keeps call audio alive on lock
 import '../../services/notification_service.dart'; // Shabdika 2.0: stop ring loop
@@ -370,9 +370,10 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
     // Shabdika 2.0: RECORD_AUDIO runtime permission — Android only prompts
     // when explicitly requested, and this call flow never did, so Zego's
     // startPublishingStream failed silently ("connected" call, no audio).
+    // iOS-safe gate: see utils/mic_permission.dart (Podfile macros fix).
     try {
-      final mic = await Permission.microphone.request();
-      if (!mic.isGranted) {
+      final micOk = await ensureMicPermission();
+      if (!micOk) {
         throw Exception('Microphone permission is required for calls.');
       }
     } catch (e) {
