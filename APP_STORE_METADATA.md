@@ -37,14 +37,24 @@ IMPORTANT: Never write "please contact us to arrange access" in review notes —
 ## What's New (Release Notes, v1.2.3)
 
 ```
-This update fixes key issues reported by our community:
+Our biggest update yet — Reels, voice calls, stories, and much more:
 
+NEW
+• Reels: watch and share short poetry videos, and save your favourites with the Shabdika watermark
+• Voice calls: talk 1:1 with friends, right from their profile or chat
+• Voice messages: record and send voice notes in chats and live rooms
+• Stories: share your words with beautiful wallpapers and reply to friends' stories
+• Vanish mode: disappearing messages in 1:1 chats
+• Rewards: compete in competitions and earn monthly awards
+• Messaging upgrades: message requests, read receipts, unsend, and delete chat
+
+IMPROVED
 • Push notifications now arrive reliably on iOS
-• Fixed the microphone permission error affecting voice messages and calls
-• Fixed the error shown when turning off vanish mode
-• Fixed an issue where deleted chats could not be restarted from a user's profile
+• Smoother, more stable live audio rooms
+
+FIXED
+• Microphone permission error on calls and voice messages
 • Deleted chats now start empty instead of showing old messages again
-• General stability and performance improvements
 ```
 
 ---
