@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:font_awesome_flutter/font_awesome_flutter.dart'; // Task 47: real brand logos
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:share_plus/share_plus.dart';
@@ -11,6 +10,43 @@ import '../services/supabase_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/constants.dart';
 import '../screens/chat/share_target_picker_screen.dart';
+
+// Task 47: real brand logos.
+//
+// We previously used `font_awesome_flutter` for these 4 brand icons
+// (WhatsApp, X, Facebook, Instagram). However, font_awesome_flutter's
+// 10.x line `extends IconData`, which Flutter 3.38+ marks as `final` +
+// `@RecordUse`, breaking the build with:
+//   Error: The class 'IconData' can't be extended outside of its
+//   library because it's a final class.
+// font_awesome_flutter 11.0.0 fixes this but introduces a breaking API
+// change (`FaIconData` wrapper, no longer an `IconData`). Rather than
+// chase the moving target, we now construct the `IconData` directly
+// using the same code points + font family that font_awesome_flutter
+// used under the hood. The font files remain bundled with the app via
+// the `font_awesome_flutter` package's font assets — the package stays
+// listed as a dependency ONLY for its bundled font files, NOT for any
+// Dart code. This avoids the `extends IconData` compile error while
+// keeping the exact same icon glyphs.
+//
+// Code points (from font_awesome_flutter 10.x source):
+//   WhatsApp    0xf232  (FontAwesomeBrands)
+//   X (Twitter) 0xe61b  (FontAwesomeBrands)
+//   Facebook F  0xf39e  (FontAwesomeBrands)
+//   Instagram   0xf16d  (FontAwesomeBrands)
+class _BrandIcons {
+  static const _fontFamily = 'FontAwesomeBrands';
+  static const _fontPackage = 'font_awesome_flutter';
+
+  static const IconData whatsapp =
+      IconData(0xf232, fontFamily: _fontFamily, fontPackage: _fontPackage);
+  static const IconData xTwitter =
+      IconData(0xe61b, fontFamily: _fontFamily, fontPackage: _fontPackage);
+  static const IconData facebookF =
+      IconData(0xf39e, fontFamily: _fontFamily, fontPackage: _fontPackage);
+  static const IconData instagram =
+      IconData(0xf16d, fontFamily: _fontFamily, fontPackage: _fontPackage);
+}
 
 /// Task 46 — Instagram-style share sheet for any post.
 ///
@@ -177,7 +213,7 @@ class PostShareSheet {
                   _PlatformButton(
                     label: 'WhatsApp',
                     color: const Color(0xFF25D366),
-                    icon: FontAwesomeIcons.whatsapp,
+                    icon: _BrandIcons.whatsapp,
                     onTap: () => _launch(
                       context,
                       'https://wa.me/?text=${Uri.encodeComponent('${_shareText(post)}\n${postUrl(targetId)}')}',
@@ -187,7 +223,7 @@ class PostShareSheet {
                   _PlatformButton(
                     label: 'X',
                     color: Colors.black,
-                    icon: FontAwesomeIcons.xTwitter,
+                    icon: _BrandIcons.xTwitter,
                     onTap: () => _launch(
                       context,
                       'https://twitter.com/intent/tweet?text=${Uri.encodeComponent(_shareText(post))}&url=${Uri.encodeComponent(postUrl(targetId))}',
@@ -197,7 +233,7 @@ class PostShareSheet {
                   _PlatformButton(
                     label: 'Facebook',
                     color: const Color(0xFF1877F2),
-                    icon: FontAwesomeIcons.facebookF,
+                    icon: _BrandIcons.facebookF,
                     onTap: () => _launch(
                       context,
                       'https://www.facebook.com/sharer/sharer.php?u=${Uri.encodeComponent(postUrl(targetId))}',
@@ -213,7 +249,7 @@ class PostShareSheet {
                         Color(0xFFFCB045),
                       ],
                     ),
-                    icon: FontAwesomeIcons.instagram,
+                    icon: _BrandIcons.instagram,
                     onTap: () => _shareInstagram(context, targetId),
                   ),
                   _PlatformButton(
