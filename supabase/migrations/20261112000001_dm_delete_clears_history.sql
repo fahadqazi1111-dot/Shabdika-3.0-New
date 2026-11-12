@@ -95,8 +95,9 @@ as $$
 $$;
 
 -- ── get_dm_conversations — unread count also respects MY cleared timestamp ─
+-- NOTE: keeps the LIVE 14-column row type (vanish_mode + other_last_seen).
 create or replace function public.get_dm_conversations()
-returns table(id uuid, status text, requested_by text, created_at timestamp with time zone, last_message_at timestamp with time zone, last_message_preview text, last_sender_uid text, other_uid text, other_name text, other_username text, other_photo text, unread_count bigint)
+returns table(id uuid, status text, requested_by text, created_at timestamp with time zone, last_message_at timestamp with time zone, last_message_preview text, last_sender_uid text, other_uid text, other_name text, other_username text, other_photo text, unread_count bigint, vanish_mode boolean, other_last_seen timestamp with time zone)
 language sql
 stable
 security definer
@@ -116,7 +117,9 @@ as $$
              and (
                    (c.cleared_for ->> me.uid) is null
                    or m.created_at > (c.cleared_for ->> me.uid)::timestamptz
-                 )) as unread_count
+                 )) as unread_count,
+         c.vanish_mode as vanish_mode,
+         u.last_seen_at as other_last_seen
   from public.dm_conversations c
   cross join me
   join public.users u
