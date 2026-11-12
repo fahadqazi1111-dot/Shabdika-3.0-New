@@ -415,6 +415,70 @@ class ChatService {
     }
   }
 
+  /// FIX — fetch ONE conversation by id, even when it is hidden for me.
+  ///
+  /// "Delete chat" puts my uid in dm_conversations.hidden_for and
+  /// get_dm_conversations() filters those rows out. request_dm still returns
+  /// the (existing) conversation id afterwards, so opening a deleted chat
+  /// from a profile used to find nothing and silently do nothing.
+  ///
+  /// Reads the row directly via the participant-read RLS policy
+  /// ("dm_conversations_participant_read") + a peer profile lookup, so the
+  /// chat screen can open immediately. Sending the first message unhides
+  /// the conversation for both sides (send_dm clears hidden_for).
+  Future<DmConversation?> getConversationById(String conversationId) async {
+    try {
+      final rows = await _sb
+          .from('dm_conversations')
+          .select('id, status, requested_by, created_at, last_message_at, '
+              'last_message_preview, last_sender_uid, user_a, user_b, vanish_mode')
+          .eq('id', conversationId)
+          .limit(1);
+      final list = (rows as List).cast<Map<String, dynamic>>();
+      if (list.isEmpty) return null;
+      final c = list.first;
+      final me = currentUid;
+      final userA = c['user_a']?.toString() ?? '';
+      final userB = c['user_b']?.toString() ?? '';
+      final otherUid = (me != null && userA == me) ? userB : userA;
+
+      Map<String, dynamic>? peer;
+      try {
+        final pr = await _sb
+            .from('users')
+            .select('uid, display_name, username, photo_url, last_seen_at')
+            .eq('uid', otherUid)
+            .limit(1);
+        final pl = (pr as List).cast<Map<String, dynamic>>();
+        if (pl.isNotEmpty) peer = pl.first;
+      } catch (_) {}
+
+      return DmConversation(
+        id: c['id'].toString(),
+        status: c['status']?.toString() ?? 'pending',
+        requestedBy: c['requested_by']?.toString() ?? '',
+        createdAt: DateTime.tryParse(c['created_at']?.toString() ?? '') ??
+            DateTime.now(),
+        lastMessageAt:
+            DateTime.tryParse(c['last_message_at']?.toString() ?? ''),
+        lastMessagePreview: c['last_message_preview']?.toString(),
+        lastSenderUid: c['last_sender_uid']?.toString(),
+        otherUid: otherUid,
+        otherName: peer?['display_name']?.toString(),
+        otherUsername: peer?['username']?.toString(),
+        otherPhoto: peer?['photo_url']?.toString(),
+        unreadCount: 0,
+        vanishMode: c['vanish_mode'] == true,
+        otherLastSeen: peer?['last_seen_at'] == null
+            ? null
+            : DateTime.tryParse(peer!['last_seen_at'].toString())?.toUtc(),
+      );
+    } catch (e) {
+      debugPrint('ChatService.getConversationById: $e');
+      return null;
+    }
+  }
+
   Future<List<DmMessage>> getDmMessages(
     String conversationId, {
     int limit = 50,
@@ -441,13 +505,20 @@ class ChatService {
   // ── Task 58 — vanish mode + presence ─────────────────────────────────────
 
   /// Toggles vanish mode for the conversation (both sides see it).
+  ///
+  /// FIX: the SQL function RETURNS THE NEW MODE STATE (true = on, false =
+  /// off), NOT a success flag. Turning vanish mode OFF used to return false,
+  /// which was misread here as a failure — so the UI showed "Could not
+  /// change vanish mode" even though the DB HAD updated (system bubble
+  /// appeared, state changed after reopening). A call that doesn't throw IS
+  /// a success; the new state is applied locally by the caller.
   Future<bool> setDmVanishMode(String conversationId, bool enabled) async {
     try {
-      final res = await _rpc('set_dm_vanish_mode', {
+      await _rpc('set_dm_vanish_mode', {
         'p_conversation_id': conversationId,
         'p_enabled': enabled,
       });
-      return res == true;
+      return true;
     } catch (e) {
       debugPrint('ChatService.setDmVanishMode: $e');
       return false;

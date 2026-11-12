@@ -2415,20 +2415,33 @@ class _MessageButtonState extends State<_MessageButton> {
         return;
       }
       final convId = await ChatService.instance.requestDm(widget.targetUid);
-      final convs = await ChatService.instance.getConversations();
-      final conv = convs.where((c) => c.id == convId).firstOrNull;
+      var conv = await ChatService.instance
+          .getConversations()
+          .then((c) => c.where((c) => c.id == convId).firstOrNull);
+      // FIX — after "Delete chat" the conversation is hidden for me
+      // (hidden_for) and get_dm_conversations() filters it out, so the old
+      // code found nothing and silently did nothing (spinner → back to
+      // profile, no chat). Fetch the row directly and open it; sending the
+      // first message unhides it for both sides (send_dm clears hidden_for).
+      conv ??= await ChatService.instance.getConversationById(convId);
       if (!mounted) return;
       if (conv != null) {
         await Navigator.push(
           context,
           MaterialPageRoute(
             builder: (_) => DmChatScreen(
-              conversation: conv,
+              conversation: conv!,
               peerName: conv.otherName ?? 'Writer',
               peerPhoto: conv.otherPhoto,
             ),
           ),
         );
+      } else {
+        messenger.showSnackBar(SnackBar(
+          content: Text('Could not open chat. Please try again.',
+              style: GoogleFonts.dmSans()),
+          backgroundColor: Colors.redAccent,
+        ));
       }
     } on ChatException catch (e) {
       messenger.showSnackBar(SnackBar(
