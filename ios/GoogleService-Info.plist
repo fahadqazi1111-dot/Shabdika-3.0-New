@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
 	<key>CLIENT_ID</key>
-	<string>908175592243-cup8c71bensjhpm59ldr28m2q6eq16b9.apps.googleusercontent.com</string>
+	<string>908175592243-nj8gu25hapep86anfciv7sjkbm9ommja.apps.googleusercontent.com</string>
 	<key>REVERSED_CLIENT_ID</key>
-	<string>com.googleusercontent.apps.908175592243-cup8c71bensjhpm59ldr28m2q6eq16b9</string>
+	<string>com.googleusercontent.apps.908175592243-nj8gu25hapep86anfciv7sjkbm9ommja</string>
 	<key>ANDROID_CLIENT_ID</key>
-	<string>908175592243-fahgr3cv7jnr8c6iserqifjdoj9ce8nm.apps.googleusercontent.com</string>
+	<string>908175592243-5v66e9gjtkohcpvm2ua9musgvhlja1d4.apps.googleusercontent.com</string>
 	<key>API_KEY</key>
 	<string>AIzaSyBbV-ID3v7fsqs1DBv-67rM1YhIAtP3VGw</string>
 	<key>GCM_SENDER_ID</key>
@@ -15,7 +15,7 @@
 	<key>PLIST_VERSION</key>
 	<string>1</string>
 	<key>BUNDLE_ID</key>
-	<string>com.example.shabdkaApp</string>
+	<string>com.shabdika.app</string>
 	<key>PROJECT_ID</key>
 	<string>shabkda-4a767</string>
 	<key>STORAGE_BUCKET</key>
@@ -31,7 +31,7 @@
 	<key>IS_SIGNIN_ENABLED</key>
 	<true></true>
 	<key>GOOGLE_APP_ID</key>
-	<string>1:908175592243:ios:2cc65b00f15d409f940c46</string>
+	<string>1:908175592243:ios:7876f9be97a1bb4b940c46</string>
 	<key>DATABASE_URL</key>
 	<string>https://shabkda-4a767-default-rtdb.firebaseio.com</string>
 </dict>

@@ -32,7 +32,11 @@ class DefaultFirebaseOptions {
 
   static const FirebaseOptions ios = FirebaseOptions(
     apiKey: 'AIzaSyBbV-ID3v7fsqs1DBv-67rM1YhIAtP3VGw',
-    appId: '1:908175592243:ios:2cc65b00f15d409f940c46',
+    // 2026-11-12: re-registered iOS app in Firebase with the CORRECT bundle
+    // id (com.shabdika.app). The old appId pointed to a placeholder app
+    // (com.example.shabdkaApp) — FCM routed APNs to the wrong bundle id, so
+    // push never reached TestFlight builds.
+    appId: '1:908175592243:ios:7876f9be97a1bb4b940c46',
     messagingSenderId: '908175592243',
     projectId: 'shabkda-4a767',
     databaseURL: 'https://shabkda-4a767-default-rtdb.firebaseio.com',
