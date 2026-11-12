@@ -13,14 +13,34 @@ workflows:
         script: keychain initialize
       - name: Fetch App Store signing files
         script: |
+          set -e
           mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
           openssl genrsa -out /tmp/cert_key.pem 2048
-          app-store-connect fetch-signing-files \
+          # First try to REUSE existing signing files (cert + profile) for
+          # com.shabdika.app without forcing a new cert. If a Distribution
+          # cert already exists for this bundle ID (from a previous build),
+          # Codemagic will download + reuse it.
+          #
+          # Only if NO cert exists at all, retry with --create to make a
+          # new one. This avoids the 409 "you already have a current
+          # Distribution certificate or a pending certificate request"
+          # error that happens on the SECOND+ build (Apple's hard limit:
+          # 2 active + 1 pending distribution cert per team).
+          if app-store-connect fetch-signing-files \
             com.shabdika.app \
             --type IOS_APP_STORE \
             --certificate-key "@file:/tmp/cert_key.pem" \
-            --profiles-dir ~/Library/MobileDevice/Provisioning\ Profiles \
-            --create
+            --profiles-dir ~/Library/MobileDevice/Provisioning\ Profiles; then
+            echo "Reused existing signing files (no new cert created)."
+          else
+            echo "No existing signing files found — creating new cert + profile."
+            app-store-connect fetch-signing-files \
+              com.shabdika.app \
+              --type IOS_APP_STORE \
+              --certificate-key "@file:/tmp/cert_key.pem" \
+              --profiles-dir ~/Library/MobileDevice/Provisioning\ Profiles \
+              --create
+          fi
       - name: Add certificates to keychain
         script: keychain add-certificates
       - name: Get Flutter packages
