@@ -126,7 +126,11 @@ workflows:
     publishing:
       app_store_connect:
         auth: integration
-        submit_to_testflight: true
+        # Upload + process only. Beta App Review submission is done manually
+        # in App Store Connect — auto-submitting here fails with 422
+        # "Another build is in review" when a previous build of the same
+        # version train is still in beta review.
+        submit_to_testflight: false
         submit_to_app_store: false
 
   android-apk:
