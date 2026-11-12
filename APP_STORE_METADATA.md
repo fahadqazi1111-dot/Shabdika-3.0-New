@@ -38,6 +38,7 @@ This update fixes key issues reported by our community:
 • Fixed the microphone permission error affecting voice messages and calls
 • Fixed the error shown when turning off vanish mode
 • Fixed an issue where deleted chats could not be restarted from a user's profile
+• Deleted chats now start empty instead of showing old messages again
 • General stability and performance improvements
 ```
 

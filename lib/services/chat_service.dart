@@ -553,10 +553,47 @@ class ChatService {
   Future<void> deleteDmMessageForMe(String messageId) =>
       _rpc('delete_dm_message_for_me', {'p_message_id': messageId});
 
-  /// Hide a whole conversation from MY chat list. It reappears for both
-  /// sides when either person sends a new message.
-  Future<void> deleteDmConversationForMe(String conversationId) =>
-      _rpc('delete_dm_conversation_for_me', {'p_conversation_id': conversationId});
+  /// Hide a whole conversation from MY chat list AND clear its history from
+  /// my view. It reappears for both sides when either person sends a new
+  /// message — but whoever deleted it only sees what arrives AFTER the
+  /// delete, never the old history.
+  ///
+  /// FIX: "Delete chat" used to only add my uid to hidden_for; the messages
+  /// stayed in the database, so reopening the chat from the peer's profile
+  /// brought ALL old messages back. Two-layer fix:
+  ///   1. Server-side (migration 20261112000001): the RPC stamps
+  ///      dm_conversations.cleared_for[uid] = now() and get_dm_messages hides
+  ///      everything at/before that timestamp.
+  ///   2. Client-side (below): after hiding, mark every still-visible
+  ///      message as deleted_for me in the background — so the history stays
+  ///      empty even if the SQL migration has not been applied yet.
+  /// The peer's copy is untouched (WhatsApp-style "delete for me").
+  Future<void> deleteDmConversationForMe(String conversationId) async {
+    await _rpc('delete_dm_conversation_for_me',
+        {'p_conversation_id': conversationId});
+    // Background best-effort purge — never blocks or breaks the delete UX.
+    unawaited(_purgeDmHistoryForMe(conversationId));
+  }
+
+  /// Marks every message still visible to me as deleted_for me so a
+  /// deleted-then-reopened chat comes back EMPTY. The RPC caps batches at
+  /// 100; each batch leaves my view once marked, so re-fetching returns the
+  /// next-older batch until nothing is left. When the SQL migration IS
+  /// applied, the cleared_for filter already hides everything and this
+  /// becomes an instant no-op.
+  Future<void> _purgeDmHistoryForMe(String conversationId) async {
+    try {
+      for (var round = 0; round < 200; round++) {
+        final batch = await getDmMessages(conversationId, limit: 100);
+        if (batch.isEmpty) return;
+        for (final m in batch) {
+          await deleteDmMessageForMe(m.id);
+        }
+      }
+    } catch (e) {
+      debugPrint('ChatService._purgeDmHistoryForMe: $e');
+    }
+  }
 
   Future<int> pendingDmRequestCount() async {
     try {
