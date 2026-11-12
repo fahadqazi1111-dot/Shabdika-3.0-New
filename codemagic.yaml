@@ -24,34 +24,19 @@ workflows:
           # which fails with HTTP 409 once Apple's 2-cert-per-team limit is
           # reached (after the first successful build).
           #
-          # FIX: store a persistent private key as a Codemagic secret env var
-          # (CODESIGN_KEY_B64). Generate it ONCE locally:
-          #   openssl genrsa -out codesign_key.pem 2048
-          #   base64 -w0 codesign_key.pem  # paste this output as CODESIGN_KEY_B64
-          # Then in Codemagic > App settings > Environment variables:
-          #   Name: CODESIGN_KEY_B64
-          #   Value: <base64 output from above>
-          #   Secure: YES
+          # FIX: use a PERSISTENT private key stored (encrypted with a fixed
+          # passphrase) at scripts/shabdika_codesign_key.enc.pem — committed
+          # to the repo. Every build decodes it to /tmp/cert_key.pem with the
+          # SAME key. The Distribution cert created by the first build (with
+          # --create) then matches on every subsequent build — fetch-signing-
+          # files downloads + reuses it (no --create, no 409).
           #
-          # On every build, this script decodes that env var to /tmp/cert_key.pem
-          # so the SAME key is reused. The Distribution cert created by the
-          # first build (with --create) then matches on every subsequent build,
-          # so fetch-signing-files downloads + reuses it (no --create, no 409).
+          # If Codemagic admin sets CODESIGN_KEY_B64 env var, that takes
+          # precedence over the embedded file (see SIGNING_IOS.md).
           # ====================================================================
 
+          bash scripts/get_codesign_key.sh /tmp/cert_key.pem
           KEY_PATH="/tmp/cert_key.pem"
-          if [ -n "$CODESIGN_KEY_B64" ]; then
-            echo "Using persistent code-signing private key from CODESIGN_KEY_B64"
-            echo "$CODESIGN_KEY_B64" | base64 -d > "$KEY_PATH"
-            chmod 600 "$KEY_PATH"
-          else
-            echo "WARNING: CODESIGN_KEY_B64 not set. Generating a NEW private key."
-            echo "This will FAIL on the 2nd+ build with HTTP 409 if a cert"
-            echo "already exists. To fix permanently, generate a persistent key"
-            echo "locally and store it as CODESIGN_KEY_B64 in Codemagic."
-            echo "See SIGNING_IOS.md for one-time setup steps."
-            openssl genrsa -out "$KEY_PATH" 2048
-          fi
 
           # First try to REUSE existing signing files (no --create). If a
           # Distribution cert exists for THIS private key (created by an
