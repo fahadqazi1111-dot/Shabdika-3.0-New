@@ -25,6 +25,8 @@ Permissions the app will request and why:
 
 Live audio rooms require an active host. If no room is live during review, please create a room using the provided test account to experience the feature — the account can host immediately.
 
+Note: Posts marked 18+ by their authors are always blurred with an "Age restricted" overlay and only become visible after a one-time in-app age verification (date of birth). You may see this gate when opening an age-restricted post.
+
 Shabdika is intended for users aged 18 and older. User-generated content may include mature literary themes.
 ```
 
