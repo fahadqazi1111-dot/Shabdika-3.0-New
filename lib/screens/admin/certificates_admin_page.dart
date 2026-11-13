@@ -39,6 +39,7 @@ class _CertificatesAdminPageState extends State<CertificatesAdminPage>
   List<IssuedCertificateInfo> _issued = [];
   bool _loading = true;
   bool _busy = false;
+  String? _loadError;
 
   @override
   void initState() {
@@ -80,14 +81,20 @@ class _CertificatesAdminPageState extends State<CertificatesAdminPage>
     // so the lists keep their element types (Future.wait would erase them).
     final templatesFuture = _rewards.adminListCertificateTemplates();
     final issuedFuture = _rewards.adminListAwardCertificates(limit: 200);
-    final templates = await templatesFuture;
-    final issued = await issuedFuture;
+    final (templates, terr) = await templatesFuture;
+    final (issued, ierr) = await issuedFuture;
     if (!mounted) return;
     setState(() {
-      _templates = templates;
-      _issued = issued;
+      // Keep previously loaded data on a failed refresh so a transient error
+      // never wipes the view or fakes an empty state.
+      if (templates != null) _templates = templates;
+      if (issued != null) _issued = issued;
+      _loadError = terr ?? ierr;
       _loading = false;
     });
+    if (_loadError != null) {
+      _snack("Couldn't load certificates data — ${_loadError!}", error: true);
+    }
   }
 
   /// Sample certificate used for the template preview thumbnails.
@@ -361,8 +368,25 @@ class _CertificatesAdminPageState extends State<CertificatesAdminPage>
             Padding(
               padding: const EdgeInsets.only(top: 40),
               child: Center(
-                child: Text('No templates yet.',
-                    style: GoogleFonts.dmSans(color: col.muted)),
+                child: Column(
+                  children: [
+                    Icon(Icons.report_problem_rounded, size: 40, color: col.muted),
+                    const SizedBox(height: 10),
+                    Text(
+                      _loadError == null
+                          ? 'No templates yet.'
+                          : "Couldn't load templates:\n$_loadError",
+                      textAlign: TextAlign.center,
+                      style: GoogleFonts.dmSans(color: col.muted),
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: _load,
+                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                      label: const Text('Retry'),
+                    ),
+                  ],
+                ),
               ),
             )
           else

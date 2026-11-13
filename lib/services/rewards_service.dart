@@ -455,14 +455,19 @@ class RewardsService {
 
   // ── Admin: certificate templates & issued certificates ─────────────────
 
-  Future<List<CertificateTemplateInfo>> adminListCertificateTemplates() async {
+  /// Returns (templates, error). Sessionless calls fail as anon and would
+  /// otherwise be swallowed into an empty list ("No templates yet").
+  Future<(List<CertificateTemplateInfo>?, String?)> adminListCertificateTemplates() async {
+    if (_sb.auth.currentSession == null) {
+      return (null, 'Session expired — please log in again with your admin account');
+    }
     try {
       final res = await _sb.rpc('admin_list_certificate_templates');
       final rows = (res as List).cast<Map<String, dynamic>>();
-      return rows.map(CertificateTemplateInfo.fromMap).toList();
+      return (rows.map(CertificateTemplateInfo.fromMap).toList(), null);
     } catch (e) {
       debugPrint('RewardsService.adminListCertificateTemplates: $e');
-      return [];
+      return (null, _shortError(e));
     }
   }
 
@@ -510,15 +515,18 @@ class RewardsService {
     }
   }
 
-  Future<List<IssuedCertificateInfo>> adminListAwardCertificates({int limit = 100}) async {
+  Future<(List<IssuedCertificateInfo>?, String?)> adminListAwardCertificates({int limit = 100}) async {
+    if (_sb.auth.currentSession == null) {
+      return (null, 'Session expired — please log in again with your admin account');
+    }
     try {
       final res =
           await _sb.rpc('admin_list_award_certificates', params: {'p_limit': limit});
       final rows = (res as List).cast<Map<String, dynamic>>();
-      return rows.map(IssuedCertificateInfo.fromMap).toList();
+      return (rows.map(IssuedCertificateInfo.fromMap).toList(), null);
     } catch (e) {
       debugPrint('RewardsService.adminListAwardCertificates: $e');
-      return [];
+      return (null, _shortError(e));
     }
   }
 
