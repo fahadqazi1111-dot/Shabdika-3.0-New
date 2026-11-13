@@ -3,6 +3,8 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../models/award_certificate.dart';
+
 /// ─────────────────────────────────────────────────────────────────────────
 /// SHABDIKA 2.0 — Rewards & Certificates service.
 ///
@@ -373,22 +375,24 @@ class RewardsService {
   }
 
   /// Admin: all awards of one month (with profile info joined server-side).
-  /// null = the load itself failed (RPC missing / not an admin / network).
-  Future<List<MonthlyAward>?> adminListMonthlyAwards(int year, int month) async {
+  /// Returns (null, errorText) when the load itself failed (RPC missing /
+  /// not an admin / network) so the UI can surface the REAL reason.
+  Future<(List<MonthlyAward>?, String?)> adminListMonthlyAwards(int year, int month) async {
     try {
       final res = await _sb.rpc('admin_list_monthly_awards',
           params: {'p_year': year, 'p_month': month});
       final rows = (res as List).cast<Map<String, dynamic>>();
-      return rows.map(MonthlyAward.fromMap).toList();
+      return (rows.map(MonthlyAward.fromMap).toList(), null);
     } catch (e) {
       debugPrint('RewardsService.adminListMonthlyAwards: $e');
-      return null;
+      return (null, _shortError(e));
     }
   }
 
   /// Admin: give a user a monthly award. The RPC is idempotent per
-  /// (user, category, year, month) and publishes the award immediately.
-  Future<bool> awardMonthlyAward({
+  /// (user, category, year, month), publishes the award immediately and
+  /// AUTO-ISSUES a certificate with the default template.
+  Future<(bool, String?)> awardMonthlyAward({
     required String userUid,
     required String category,
     required int year,
@@ -405,10 +409,116 @@ class RewardsService {
         'p_points': points,
         'p_note': note,
       });
-      return true;
+      return (true, null);
     } catch (e) {
       debugPrint('RewardsService.awardMonthlyAward: $e');
-      return false;
+      return (false, _shortError(e));
+    }
+  }
+
+  static String _shortError(Object e) {
+    var s = e.toString().replaceFirst(RegExp(r'^\w+\(?'), '').replaceAll(RegExp(r'\)?$'), '');
+    s = s.replaceFirst('Failure code: ', '').trim();
+    if (s.length > 140) s = '${s.substring(0, 140)}…';
+    return s;
+  }
+
+  // ── Award certificates (auto-issued on monthly awards) ─────────────────
+
+  /// The signed-in user's award certificates (rendered in-app from the
+  /// default or per-certificate template).
+  Future<List<AwardCertificate>> getMyAwardCertificates(String uid) async {
+    try {
+      final res = await _sb
+          .from('award_certificates')
+          .select('*, certificate_templates(id, slug, name, config)')
+          .eq('user_uid', uid)
+          .order('created_at', ascending: false);
+      final rows = (res as List).cast<Map<String, dynamic>>();
+      return rows.map(AwardCertificate.fromMap).toList();
+    } catch (e) {
+      debugPrint('RewardsService.getMyAwardCertificates: $e');
+      return [];
+    }
+  }
+
+  // ── Admin: certificate templates & issued certificates ─────────────────
+
+  Future<List<CertificateTemplateInfo>> adminListCertificateTemplates() async {
+    try {
+      final res = await _sb.rpc('admin_list_certificate_templates');
+      final rows = (res as List).cast<Map<String, dynamic>>();
+      return rows.map(CertificateTemplateInfo.fromMap).toList();
+    } catch (e) {
+      debugPrint('RewardsService.adminListCertificateTemplates: $e');
+      return [];
+    }
+  }
+
+  Future<(bool, String?)> adminUpsertCertificateTemplate({
+    String? id,
+    required String name,
+    String? description,
+    Map<String, dynamic>? config,
+    bool? isActive,
+  }) async {
+    try {
+      await _sb.rpc('admin_upsert_certificate_template', params: {
+        'p_id': id,
+        'p_name': name,
+        'p_description': description,
+        'p_config': config,
+        'p_is_active': isActive,
+      });
+      return (true, null);
+    } catch (e) {
+      debugPrint('RewardsService.adminUpsertCertificateTemplate: $e');
+      return (false, _shortError(e));
+    }
+  }
+
+  Future<(bool, String?)> adminSetDefaultCertificateTemplate(String templateId) async {
+    try {
+      await _sb.rpc('admin_set_default_certificate_template',
+          params: {'p_template_id': templateId});
+      return (true, null);
+    } catch (e) {
+      debugPrint('RewardsService.adminSetDefaultCertificateTemplate: $e');
+      return (false, _shortError(e));
+    }
+  }
+
+  Future<(bool, String?)> adminDeleteCertificateTemplate(String templateId) async {
+    try {
+      await _sb.rpc('admin_delete_certificate_template',
+          params: {'p_template_id': templateId});
+      return (true, null);
+    } catch (e) {
+      debugPrint('RewardsService.adminDeleteCertificateTemplate: $e');
+      return (false, _shortError(e));
+    }
+  }
+
+  Future<List<IssuedCertificateInfo>> adminListAwardCertificates({int limit = 100}) async {
+    try {
+      final res =
+          await _sb.rpc('admin_list_award_certificates', params: {'p_limit': limit});
+      final rows = (res as List).cast<Map<String, dynamic>>();
+      return rows.map(IssuedCertificateInfo.fromMap).toList();
+    } catch (e) {
+      debugPrint('RewardsService.adminListAwardCertificates: $e');
+      return [];
+    }
+  }
+
+  Future<(bool, String?)> adminRevokeAwardCertificate(String certificateId) async {
+    try {
+      await _sb.rpc('admin_revoke_award_certificate',
+          params: {'p_certificate_id': certificateId});
+      return (true, null);
+    } catch (e) {
+      debugPrint('RewardsService.adminRevokeAwardCertificate: $e');
+      return (false, _shortError(e));
     }
   }
 }
@@ -737,4 +847,106 @@ class MyCertificate {
     required this.competitionTitle,
     this.competitionDate,
   });
+}
+
+/// A certificate template as returned by admin_list_certificate_templates.
+class CertificateTemplateInfo {
+  final String id;
+  final String slug;
+  final String name;
+  final String? description;
+  final CertificateTemplateConfig config;
+
+  /// The raw config jsonb — sent back verbatim on update/duplicate.
+  final Map<String, dynamic> configMap;
+  final bool isPremium;
+  final bool isActive;
+  final bool isDefault;
+  final int sortOrder;
+  final int issuedCount;
+
+  const CertificateTemplateInfo({
+    required this.id,
+    required this.slug,
+    required this.name,
+    required this.description,
+    required this.config,
+    required this.configMap,
+    required this.isPremium,
+    required this.isActive,
+    required this.isDefault,
+    required this.sortOrder,
+    required this.issuedCount,
+  });
+
+  factory CertificateTemplateInfo.fromMap(Map<String, dynamic> map) {
+    final rawConfig = map['config'];
+    final configMap = rawConfig is Map ? Map<String, dynamic>.from(rawConfig) : <String, dynamic>{};
+    final config = configMap.isNotEmpty
+        ? CertificateTemplateConfig.fromMap(configMap)
+        : CertificateTemplateConfig.fallback;
+    return CertificateTemplateInfo(
+      id: (map['id'] as String?) ?? '',
+      slug: (map['slug'] as String?) ?? '',
+      name: (map['name'] as String?) ?? 'Template',
+      description: map['description'] as String?,
+      config: config,
+      configMap: configMap,
+      isPremium: (map['is_premium'] as bool?) ?? true,
+      isActive: (map['is_active'] as bool?) ?? true,
+      isDefault: (map['is_default'] as bool?) ?? false,
+      sortOrder: (map['sort_order'] as num?)?.toInt() ?? 0,
+      issuedCount: (map['issued_count'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+/// One issued award certificate as returned by admin_list_award_certificates.
+class IssuedCertificateInfo {
+  final String id;
+  final String certificateCode;
+  final String userUid;
+  final String winnerName;
+  final String? username;
+  final String category;
+  final String categoryLabel;
+  final DateTime? month;
+  final int? points;
+  final String? note;
+  final String? templateId;
+  final String? templateName;
+  final DateTime? createdAt;
+
+  const IssuedCertificateInfo({
+    required this.id,
+    required this.certificateCode,
+    required this.userUid,
+    required this.winnerName,
+    required this.category,
+    required this.categoryLabel,
+    required this.month,
+    required this.createdAt,
+    this.username,
+    this.points,
+    this.note,
+    this.templateId,
+    this.templateName,
+  });
+
+  factory IssuedCertificateInfo.fromMap(Map<String, dynamic> map) => IssuedCertificateInfo(
+        id: (map['id'] as String?) ?? '',
+        certificateCode: (map['certificate_code'] as String?) ?? '',
+        userUid: (map['user_uid'] as String?) ?? '',
+        winnerName: (map['winner_name'] as String?) ?? '',
+        username: map['username'] as String?,
+        category: (map['category'] as String?) ?? '',
+        categoryLabel: (map['category_label'] as String?) ?? '',
+        month: map['month'] == null ? null : DateTime.tryParse(map['month'].toString()),
+        points: (map['points'] as num?)?.toInt(),
+        note: map['note'] as String?,
+        templateId: map['template_id'] as String?,
+        templateName: map['template_name'] as String?,
+        createdAt:
+            map['created_at'] == null ? null : DateTime.tryParse(map['created_at'].toString()),
+      );
 }

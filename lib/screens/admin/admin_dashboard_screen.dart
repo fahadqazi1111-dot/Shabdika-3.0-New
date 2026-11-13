@@ -19,6 +19,7 @@ import '../../utils/image_util.dart';
 import '../../screens/post_detail_screen.dart';
 import '../../screens/admin/competitions_admin_page.dart';
 import '../../screens/admin/monthly_awards_admin_page.dart';
+import '../../screens/admin/certificates_admin_page.dart';
 import '../../screens/admin/age_review_admin_page.dart'; // Task 54
 import '../../screens/admin/bgm_admin_page.dart'; // Task 55 — admin-managed BGM
 
@@ -44,7 +45,7 @@ class AdminDashboardScreen extends StatefulWidget {
   State<AdminDashboardScreen> createState() => _AdminDashboardScreenState();
 }
 
-enum AdminPage { overview, reports, users, challenges, adminManagement, evergreen, content, announcements, sendNotification, topUsers, competitions, monthlyAwards, ageReview, bgm, wallpapers }
+enum AdminPage { overview, reports, users, challenges, adminManagement, evergreen, content, announcements, sendNotification, topUsers, competitions, monthlyAwards, certificates, ageReview, bgm, wallpapers }
 
 /// Task 64 — human-readable labels for the staff access grid. Whatever is
 /// ticked is exactly what that admin/moderator can open in the dashboard.
@@ -265,6 +266,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       case AdminPage.topUsers: return "Top Users";
       case AdminPage.competitions: return "Competitions & Certificates";
       case AdminPage.monthlyAwards: return "Monthly Awards";
+      case AdminPage.certificates: return "Certificates";
       case AdminPage.ageReview: return "Age-Restricted Review";
       case AdminPage.bgm: return "Background Music";
       case AdminPage.wallpapers: return "Mood Wallpapers";
@@ -335,6 +337,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                     _buildDrawerItem(AdminPage.topUsers, Icons.leaderboard_rounded, "Top Users"),
                     _buildDrawerItem(AdminPage.competitions, Icons.workspace_premium_rounded, "Competitions & Certificates"),
                     _buildDrawerItem(AdminPage.monthlyAwards, Icons.emoji_events_rounded, "Monthly Awards"),
+                    _buildDrawerItem(AdminPage.certificates, Icons.card_membership_rounded, "Certificates"),
                     // Task 54 — age-restricted post review queue (all admins)
                     _buildDrawerItem(AdminPage.ageReview, Icons.no_adult_content_outlined, "Age-Restricted Review"),
                     // Task 55 — admin-managed background music library
@@ -435,6 +438,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         return const CompetitionsAdminPage();
       case AdminPage.monthlyAwards:
         return const MonthlyAwardsAdminPage();
+      case AdminPage.certificates:
+        return const CertificatesAdminPage();
       case AdminPage.ageReview:
         return const AgeReviewAdminPage();
       case AdminPage.bgm:

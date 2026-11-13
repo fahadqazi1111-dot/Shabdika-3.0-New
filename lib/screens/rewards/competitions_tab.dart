@@ -8,8 +8,10 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../models/award_certificate.dart';
 import '../../services/auth_service.dart';
 import '../../services/rewards_service.dart';
+import '../../screens/certificate/award_certificate_viewer_screen.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/constants.dart';
 import '../../widgets/skeleton_loading.dart';
@@ -40,6 +42,7 @@ class _CompetitionsTabState extends State<CompetitionsTab>
   List<Competition> _competitions = [];
   List<Competition> _filtered = [];
   List<MyCertificate> _myCertificates = [];
+  List<AwardCertificate> _myAwardCertificates = [];
   bool _loading = true;
   String _query = '';
 
@@ -62,11 +65,13 @@ class _CompetitionsTabState extends State<CompetitionsTab>
     final results = await Future.wait([
       _rewards.getCompetitions(publishedOnly: true),
       _loadMyCertificates(),
+      _loadMyAwardCertificates(),
     ]);
     if (!mounted) return;
     setState(() {
       _competitions = results[0] as List<Competition>;
       _myCertificates = results[1] as List<MyCertificate>;
+      _myAwardCertificates = results[2] as List<AwardCertificate>;
       _loading = false;
       _applyFilter();
     });
@@ -76,6 +81,13 @@ class _CompetitionsTabState extends State<CompetitionsTab>
     final uid = AuthService.instance.currentUid;
     if (uid == null) return [];
     return _rewards.getMyCertificates(uid);
+  }
+
+  /// Certificates auto-issued when an admin gives a monthly award.
+  Future<List<AwardCertificate>> _loadMyAwardCertificates() async {
+    final uid = AuthService.instance.currentUid;
+    if (uid == null) return [];
+    return _rewards.getMyAwardCertificates(uid);
   }
 
   void _applyFilter() {
@@ -202,6 +214,7 @@ class _CompetitionsTabState extends State<CompetitionsTab>
   }
 
   Widget _buildMyCertificatesSection(AppColors col) {
+    final total = _myCertificates.length + _myAwardCertificates.length;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -218,25 +231,33 @@ class _CompetitionsTabState extends State<CompetitionsTab>
                 color: AppConstants.goldColor.withValues(alpha: 0.15),
                 borderRadius: BorderRadius.circular(10),
               ),
-              child: Text('${_myCertificates.length}',
+              child: Text('$total',
                   style: GoogleFonts.dmSans(fontSize: 12, fontWeight: FontWeight.w800, color: const Color(0xFF8A6D1B))),
             ),
           ],
         ),
         const SizedBox(height: 10),
+        // Monthly-award certificates (auto-issued, rendered in-app).
+        ..._myAwardCertificates.take(4).map((ac) => Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: _AwardCertificateTile(certificate: ac),
+            )),
         ..._myCertificates.take(4).map((mc) => Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: _CertificateTile(myCertificate: mc),
             )),
-        if (_myCertificates.length > 4)
+        if (total > 4)
           TextButton(
             onPressed: () => Navigator.push(
               context,
               MaterialPageRoute(
-                builder: (_) => MyCertificatesAllScreen(certificates: _myCertificates),
+                builder: (_) => MyCertificatesAllScreen(
+                  certificates: _myCertificates,
+                  awardCertificates: _myAwardCertificates,
+                ),
               ),
             ),
-            child: Text('View all (${_myCertificates.length})',
+            child: Text('View all ($total)',
                 style: GoogleFonts.dmSans(fontWeight: FontWeight.w700, color: AppConstants.inkColor)),
           ),
       ],
@@ -643,7 +664,6 @@ class _CertificateTile extends StatelessWidget {
   final MyCertificate myCertificate;
 
   const _CertificateTile({required this.myCertificate});
-
   @override
   Widget build(BuildContext context) {
     final col = AppColors.of(context);
@@ -900,32 +920,68 @@ class SupabaseStorageBridge {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// All certificates screen
+// Monthly-award certificate tile (rendered in-app, template-driven)
 // ═══════════════════════════════════════════════════════════════════════════
 
-class MyCertificatesAllScreen extends StatelessWidget {
-  final List<MyCertificate> certificates;
+class _AwardCertificateTile extends StatelessWidget {
+  final AwardCertificate certificate;
 
-  const MyCertificatesAllScreen({super.key, required this.certificates});
+  const _AwardCertificateTile({required this.certificate});
 
   @override
   Widget build(BuildContext context) {
     final col = AppColors.of(context);
-    return Scaffold(
-      backgroundColor: col.bg,
-      appBar: AppBar(
-        backgroundColor: AppConstants.inkColor,
-        foregroundColor: Colors.white,
-        elevation: 0,
-        title: Text('My Certificates',
-            style: GoogleFonts.playfairDisplay(fontWeight: FontWeight.bold, color: Colors.white)),
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: certificates.map((mc) => Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: _CertificateTile(myCertificate: mc),
-        )).toList(),
+    return Material(
+      color: col.card,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => AwardCertificateViewerScreen(certificate: certificate),
+          ),
+        ),
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AppConstants.goldColor.withValues(alpha: 0.35)),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 40, height: 40,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      certificate.templateConfig.headerTop,
+                      certificate.templateConfig.headerBottom,
+                    ],
+                  ),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.workspace_premium_rounded, color: Colors.white, size: 20),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(certificate.categoryLabel,
+                        maxLines: 1, overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.dmSans(fontSize: 14, fontWeight: FontWeight.w800, color: col.text)),
+                    Text('Monthly Award • ${certificate.monthLabel}',
+                        style: GoogleFonts.dmSans(fontSize: 11.5, color: col.muted)),
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_right_rounded, color: AppConstants.goldColor),
+            ],
+          ),
+        ),
       ),
     );
   }

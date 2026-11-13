@@ -77,10 +77,14 @@ class _MonthlyAwardsAdminPageState extends State<MonthlyAwardsAdminPage> {
     super.dispose();
   }
 
-  void _snack(String msg) {
+  void _snack(String msg, {bool error = false}) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), backgroundColor: AppConstants.inkColor, behavior: SnackBarBehavior.floating),
+      SnackBar(
+        content: Text(msg),
+        backgroundColor: error ? Colors.red.shade700 : AppConstants.inkColor,
+        behavior: SnackBarBehavior.floating,
+      ),
     );
   }
 
@@ -88,10 +92,12 @@ class _MonthlyAwardsAdminPageState extends State<MonthlyAwardsAdminPage> {
 
   Future<void> _loadAwards() async {
     setState(() => _loadingAwards = true);
-    final list = await _rewards.adminListMonthlyAwards(_selectedMonth.year, _selectedMonth.month);
+    final (list, err) =
+        await _rewards.adminListMonthlyAwards(_selectedMonth.year, _selectedMonth.month);
     if (!mounted) return;
     if (list == null) {
-      _snack('Couldn\'t load awards — check your admin access or network');
+      _snack("Couldn't load awards" + (err == null || err.isEmpty ? '' : ' — $err'),
+          error: true);
     }
     setState(() {
       _awards = list ?? _awards;
@@ -155,7 +161,7 @@ class _MonthlyAwardsAdminPageState extends State<MonthlyAwardsAdminPage> {
       builder: (ctx) => AlertDialog(
         title: Text('Give this award?', style: GoogleFonts.dmSans(fontWeight: FontWeight.w800)),
         content: Text(
-          '"$label" for ${user.name} — ${_monthLabel(_selectedMonth)} • +$points points.\n\nThe award will go public instantly, points will be added to the ledger, and the user will get a notification.',
+          '"$label" for ${user.name} — ${_monthLabel(_selectedMonth)} • +$points points.\n\nThe award goes public instantly, points are added to the ledger, the user is notified, and a certificate is auto-issued with the default template.',
           style: GoogleFonts.dmSans(fontSize: 13, height: 1.4),
         ),
         actions: [
@@ -171,7 +177,7 @@ class _MonthlyAwardsAdminPageState extends State<MonthlyAwardsAdminPage> {
     if (ok != true) return;
 
     setState(() => _awarding = true);
-    final done = await _rewards.awardMonthlyAward(
+    final (done, err) = await _rewards.awardMonthlyAward(
       userUid: user.uid,
       category: _category,
       year: _selectedMonth.year,
@@ -182,7 +188,7 @@ class _MonthlyAwardsAdminPageState extends State<MonthlyAwardsAdminPage> {
     if (!mounted) return;
     setState(() => _awarding = false);
     if (done) {
-      _snack('Monthly award granted ✅');
+      _snack('Monthly award granted ✅ — certificate auto-issued');
       setState(() {
         _selectedUser = null;
         _results = [];
@@ -191,7 +197,7 @@ class _MonthlyAwardsAdminPageState extends State<MonthlyAwardsAdminPage> {
         _noteCtrl.clear();
       });
     } else {
-      _snack('Award failed — check your admin access or network');
+      _snack('Award failed' + (err == null || err.isEmpty ? '' : ' — $err'), error: true);
     }
     _loadAwards();
   }

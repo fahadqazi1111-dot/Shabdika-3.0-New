@@ -2,7 +2,7 @@ name: shabdka_app
 description: "जहाँ शब्द बनते हैं एहसास - Audio Writing App"
 publish_to: 'none'
 
-version: 1.2.3+29
+version: 1.2.4+30
 
 environment:
   sdk: ">=3.0.0 <4.0.0"
