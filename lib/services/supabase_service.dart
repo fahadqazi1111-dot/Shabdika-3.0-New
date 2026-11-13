@@ -2530,19 +2530,38 @@ class SupabaseService {
 
   Future<void> syncUserCounts(String uid) async {
     try {
-      final data = await _sb.from('posts').select('id')
+      // EXACT server-side counts (via the Content-Range header). Fetching rows
+      // and counting them in the client capped the profile counter at
+      // PostgREST's 1000-row response limit, so heavy writers were stuck at
+      // "1,000 posts" forever. CountOption.exact has no such cap.
+      final publicRes = await _sb.from('posts').select('id')
           .eq('author_uid', uid)
           .eq('status', 'published')
           .filter('original_post_id', 'is', 'null')  // exclude reposts
-          .not('is_public', 'eq', false);       // include true + NULL (treated as public)
-      final publicCount = (data as List).length;
-      await _sb.from('users').update({'public_posts_count': publicCount}).eq('uid', uid);
-      
+          .not('is_public', 'eq', false)             // include true + NULL (treated as public)
+          .count(CountOption.exact);
+      final publicCount = publicRes.count ?? 0;
+
+      // Total published posts (reposts excluded) — drives the 100+ posts
+      // verified-badge policy in UserModel.
+      final totalRes = await _sb.from('posts').select('id')
+          .eq('author_uid', uid)
+          .eq('status', 'published')
+          .filter('original_post_id', 'is', 'null')  // exclude reposts
+          .count(CountOption.exact);
+      final totalCount = totalRes.count ?? 0;
+
+      await _sb.from('users').update({
+        'public_posts_count': publicCount,
+        'posts_count': totalCount,
+      }).eq('uid', uid);
+
       // Update cache and notify UI listeners instantly
       final userKey = 'user|$uid';
       final cachedUser = _cache[userKey];
       if (cachedUser is UserModel) {
-        final updated = cachedUser.copyWith(publicPostsCount: publicCount);
+        final updated = cachedUser.copyWith(
+            publicPostsCount: publicCount, postsCount: totalCount);
         _cache[userKey] = updated;
         _notifyPollStreams(userKey, updated);
       } else {
