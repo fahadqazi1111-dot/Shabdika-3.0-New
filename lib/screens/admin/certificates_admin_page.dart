@@ -65,14 +65,16 @@ class _CertificatesAdminPageState extends State<CertificatesAdminPage>
 
   Future<void> _load() async {
     setState(() => _loading = true);
-    final results = await Future.wait([
-      _rewards.adminListCertificateTemplates(),
-      _rewards.adminListAwardCertificates(limit: 200),
-    ]);
+    // Kick both calls off in parallel, then await each typed future directly
+    // so the lists keep their element types (Future.wait would erase them).
+    final templatesFuture = _rewards.adminListCertificateTemplates();
+    final issuedFuture = _rewards.adminListAwardCertificates(limit: 200);
+    final templates = await templatesFuture;
+    final issued = await issuedFuture;
     if (!mounted) return;
     setState(() {
-      _templates = results[0];
-      _issued = results[1];
+      _templates = templates;
+      _issued = issued;
       _loading = false;
     });
   }

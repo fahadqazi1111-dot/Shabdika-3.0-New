@@ -986,3 +986,88 @@ class _AwardCertificateTile extends StatelessWidget {
     );
   }
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// "View all" — every certificate the signed-in user owns, grouped by type.
+// ═══════════════════════════════════════════════════════════════════════════
+
+class MyCertificatesAllScreen extends StatelessWidget {
+  final List<MyCertificate> certificates;
+  final List<AwardCertificate> awardCertificates;
+
+  const MyCertificatesAllScreen({
+    super.key,
+    required this.certificates,
+    required this.awardCertificates,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final col = AppColors.of(context);
+    final hasAwards = awardCertificates.isNotEmpty;
+    final hasComps = certificates.isNotEmpty;
+
+    return Scaffold(
+      backgroundColor: col.bg,
+      appBar: AppBar(
+        backgroundColor: AppConstants.inkColor,
+        foregroundColor: Colors.white,
+        elevation: 0,
+        title: Text('My Certificates',
+            style: GoogleFonts.playfairDisplay(fontWeight: FontWeight.bold, color: Colors.white)),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+        children: [
+          if (hasAwards) ...[
+            _sectionHeader(col, Icons.workspace_premium_rounded, 'Monthly Awards'),
+            ...awardCertificates.map((ac) => Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: _AwardCertificateTile(certificate: ac),
+                )),
+          ],
+          if (hasComps) ...[
+            if (hasAwards) const SizedBox(height: 16),
+            _sectionHeader(col, Icons.emoji_events_rounded, 'Competition Certificates'),
+            ...certificates.map((mc) => Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: _CertificateTile(myCertificate: mc),
+                )),
+          ],
+          if (!hasAwards && !hasComps)
+            Padding(
+              padding: const EdgeInsets.only(top: 80),
+              child: Column(
+                children: [
+                  Icon(Icons.workspace_premium_outlined,
+                      size: 48, color: col.muted.withValues(alpha: 0.4)),
+                  const SizedBox(height: 12),
+                  Text('No certificates yet.',
+                      style: GoogleFonts.dmSans(fontSize: 14, color: col.muted)),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Win a monthly award or a competition and your certificates will appear here.',
+                    textAlign: TextAlign.center,
+                    style: GoogleFonts.dmSans(fontSize: 12, color: col.muted, height: 1.5),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _sectionHeader(AppColors col, IconData icon, String label) => Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: Row(
+          children: [
+            Icon(icon, size: 18, color: AppConstants.goldColor),
+            const SizedBox(width: 8),
+            Text(label,
+                style: GoogleFonts.dmSans(
+                    fontSize: 16, fontWeight: FontWeight.w800, color: col.text)),
+          ],
+        ),
+      );
+}
