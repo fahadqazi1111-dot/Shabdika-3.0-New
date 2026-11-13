@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../models/award_certificate.dart';
 import '../../services/rewards_service.dart';
@@ -64,6 +65,16 @@ class _CertificatesAdminPageState extends State<CertificatesAdminPage>
   }
 
   Future<void> _load() async {
+    // Admin RPCs need the caller's JWT — without a live session they fail
+    // with "Only platform admins..." and the silent catch would show
+    // "No templates yet", which is misleading.
+    if (Supabase.instance.client.auth.currentSession == null) {
+      if (!mounted) return;
+      setState(() => _loading = false);
+      _snack('Your session expired. Please log out and sign in again with your admin account.',
+          error: true);
+      return;
+    }
     setState(() => _loading = true);
     // Kick both calls off in parallel, then await each typed future directly
     // so the lists keep their element types (Future.wait would erase them).
