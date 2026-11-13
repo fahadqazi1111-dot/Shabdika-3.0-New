@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../services/auth_service.dart';
 import '../../services/rewards_service.dart';
@@ -49,14 +50,29 @@ class _CompetitionsAdminPageState extends State<CompetitionsAdminPage> {
     super.dispose();
   }
 
-  void _snack(String msg) {
+  void _snack(String msg, {bool error = false}) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), backgroundColor: AppConstants.inkColor, behavior: SnackBarBehavior.floating),
+      SnackBar(
+        content: Text(msg),
+        backgroundColor: error ? Colors.red.shade700 : AppConstants.inkColor,
+        behavior: SnackBarBehavior.floating,
+      ),
     );
   }
 
+  /// True when the device has a live Supabase session. Without it every
+  /// admin write runs as anon and fails with a confusing RLS error.
+  bool get _hasSession => Supabase.instance.client.auth.currentSession != null;
+
   Future<void> _load() async {
+    if (!_hasSession) {
+      if (!mounted) return;
+      setState(() => _loading = false);
+      _snack('Your session expired. Please log out and sign in again with your admin account.',
+          error: true);
+      return;
+    }
     setState(() => _loading = true);
     final list = await _rewards.getCompetitions(publishedOnly: false);
     if (!mounted) return;
@@ -160,8 +176,11 @@ class _CompetitionsAdminPageState extends State<CompetitionsAdminPage> {
       ),
     );
     if (ok != true) return;
-    final done = await _rewards.deleteCompetition(c.id);
-    _snack(done ? 'Competition deleted' : 'Delete failed — check RLS policy or network');
+    final (done, err) = await _rewards.deleteCompetition(c.id);
+    _snack(
+      done ? 'Competition deleted' : 'Delete failed' + (err == null || err.isEmpty ? '' : ' — $err'),
+      error: !done,
+    );
     _load();
   }
 
@@ -355,9 +374,13 @@ class _CompetitionEditorSheetState extends State<_CompetitionEditorSheet> {
     super.dispose();
   }
 
-  void _snack(String msg) {
+  void _snack(String msg, {bool error = false}) {
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), backgroundColor: AppConstants.inkColor, behavior: SnackBarBehavior.floating),
+      SnackBar(
+        content: Text(msg),
+        backgroundColor: error ? Colors.red.shade700 : AppConstants.inkColor,
+        behavior: SnackBarBehavior.floating,
+      ),
     );
   }
 
@@ -399,15 +422,22 @@ class _CompetitionEditorSheetState extends State<_CompetitionEditorSheet> {
       'status': _status,
     };
     bool ok;
+    String? err;
     if (widget.existing != null) {
-      ok = await RewardsService.instance.updateCompetition(widget.existing!.id, data);
+      (ok, err) = await RewardsService.instance.updateCompetition(widget.existing!.id, data);
     } else {
-      final id = await RewardsService.instance.createCompetition(data);
+      final (id, e) = await RewardsService.instance.createCompetition(data);
       ok = id != null;
+      err = e;
     }
     if (!mounted) return;
     Navigator.pop(context, ok);
-    if (!ok) _snack('Save failed — check RLS policy or network');
+    if (!ok) {
+      _snack(
+        'Save failed' + (err == null || err.isEmpty ? '' : ' — $err'),
+        error: true,
+      );
+    }
   }
 
   @override

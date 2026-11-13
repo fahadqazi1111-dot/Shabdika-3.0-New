@@ -6,6 +6,8 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'wallpapers_admin_page.dart';
 import '../../models/user_model.dart';
 import '../../services/auth_service.dart';
@@ -61,6 +63,10 @@ const Map<String, String> kStaffRoleLabels = {
 
 class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   final _supabaseService = SupabaseService.instance;
+  // Session guard — without a live Supabase session every admin RPC/RLS call
+  // runs as anon and fails with misleading "Not authenticated" /
+  // "Only platform admins" / RLS errors. Show a clear recovery screen instead.
+  bool _sessionMissing = false;
   AdminPage _currentPage = AdminPage.overview;
   // Task 67 — back button must go BACK through opened pages, never exit the
   // app. Every page opened from the drawer/quick-actions lands here.
@@ -105,6 +111,14 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   @override
   void initState() {
     super.initState();
+    if (Supabase.instance.client.auth.currentSession == null) {
+      // Task 68 — zombie-admin protection: the boot flow can keep the UI
+      // reachable even when the stored session died (e.g. a refresh failure
+      // on an older build). Block the dashboard instead of letting every
+      // admin action fail as anon.
+      _sessionMissing = true;
+      return;
+    }
     _subs.add(_supabaseService.getAdminStatsStream().listen((d) { if (mounted) setState(() => _stats = d); }));
     _subs.add(_supabaseService.getPendingReportsStream().listen((d) { if (mounted) setState(() => _reports = d); }));
     _subs.add(_supabaseService.getStaffAdminsStream().listen((d) { if (mounted) setState(() => _staffAdmins = d); }));
@@ -179,8 +193,67 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     });
   }
 
+  Future<void> _relogin() async {
+    // Clean any dead state, then land the user on the login screen.
+    try { await AuthService.instance.signOut(); } catch (_) {}
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('isLoggedIn', false);
+    } catch (_) {}
+    if (!mounted) return;
+    Navigator.of(context).pushNamedAndRemoveUntil('/auth', (route) => false);
+  }
+
+  Widget _sessionExpiredScreen() {
+    final col = AppColors.of(context);
+    return Scaffold(
+      backgroundColor: col.bg,
+      body: SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(28),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Icons.lock_clock_rounded, size: 72, color: AppConstants.goldColor),
+                const SizedBox(height: 20),
+                Text(
+                  'Session expired',
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.playfairDisplay(fontSize: 22, fontWeight: FontWeight.bold, color: col.text),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  'Your login session is no longer active, so admin actions cannot be verified.\n\nPlease log in again with your admin account to continue.',
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.dmSans(fontSize: 14.5, height: 1.5, color: col.subtext),
+                ),
+                const SizedBox(height: 28),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    onPressed: _relogin,
+                    icon: const Icon(Icons.login_rounded, size: 20),
+                    label: Text('Log in again', style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppConstants.inkColor,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 15),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (_sessionMissing) return _sessionExpiredScreen();
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {

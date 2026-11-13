@@ -189,37 +189,48 @@ class RewardsService {
 
   // ── Admin: competition CRUD ──────────────────────────────────────────────
 
-  Future<String?> createCompetition(Map<String, dynamic> data) async {
+  /// Returns (id, error). When no live session exists the insert would run
+  /// as anon and fail with a confusing RLS error — surface the real reason.
+  Future<(String?, String?)> createCompetition(Map<String, dynamic> data) async {
+    if (_sb.auth.currentSession == null) {
+      return (null, 'Session expired — please log in again with your admin account');
+    }
     try {
       final res = await _sb
           .from('competitions')
           .insert({...data, 'created_by': currentUid})
           .select('id')
           .single();
-      return res['id'] as String?;
+      return (res['id'] as String?, null);
     } catch (e) {
       debugPrint('RewardsService.createCompetition: $e');
-      return null;
+      return (null, _shortError(e));
     }
   }
 
-  Future<bool> updateCompetition(String id, Map<String, dynamic> data) async {
+  Future<(bool, String?)> updateCompetition(String id, Map<String, dynamic> data) async {
+    if (_sb.auth.currentSession == null) {
+      return (false, 'Session expired — please log in again with your admin account');
+    }
     try {
       await _sb.from('competitions').update({...data, 'updated_at': DateTime.now().toUtc().toIso8601String()}).eq('id', id);
-      return true;
+      return (true, null);
     } catch (e) {
       debugPrint('RewardsService.updateCompetition: $e');
-      return false;
+      return (false, _shortError(e));
     }
   }
 
-  Future<bool> deleteCompetition(String id) async {
+  Future<(bool, String?)> deleteCompetition(String id) async {
+    if (_sb.auth.currentSession == null) {
+      return (false, 'Session expired — please log in again with your admin account');
+    }
     try {
       await _sb.from('competitions').delete().eq('id', id);
-      return true;
+      return (true, null);
     } catch (e) {
       debugPrint('RewardsService.deleteCompetition: $e');
-      return false;
+      return (false, _shortError(e));
     }
   }
 

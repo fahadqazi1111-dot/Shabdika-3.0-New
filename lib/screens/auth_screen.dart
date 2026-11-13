@@ -540,6 +540,19 @@ class _AuthScreenState extends State<AuthScreen> {
     );
   }
 
+  /// Task 68 — true only when the device holds a live Supabase session whose
+  /// user passes the server-side admin check (users.is_admin / staff_admins).
+  Future<bool> _hasLiveAdminSession() async {
+    try {
+      final sb = Supabase.instance.client;
+      if (sb.auth.currentSession == null) return false;
+      final ok = await sb.rpc('is_shabdika_admin');
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   void _showSuperAdminPinGate() {
     final pinController = TextEditingController();
     bool loading = false;
@@ -558,9 +571,27 @@ class _AuthScreenState extends State<AuthScreen> {
               if (!dialogCtx.mounted) return;
               if (pinController.text.trim() == correctPin) {
                 Navigator.pop(dialogCtx);
-                if (mounted) {
+                // Task 68 — a correct PIN alone must NOT open the dashboard:
+                // every admin RPC/RLS check runs with the caller's JWT, so a
+                // sessionless dashboard fails as anon ("Not authenticated" /
+                // "Only platform admins" / RLS errors). Only open it when the
+                // device holds a REAL admin session; otherwise send the user
+                // through the staff login (email + password) once.
+                final hasAdminSession = await _hasLiveAdminSession();
+                if (!mounted) return;
+                if (hasAdminSession) {
                   Navigator.push(context, MaterialPageRoute(
                     builder: (_) => const AdminDashboardScreen(isSuperAdmin: true),
+                  ));
+                } else {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                    content: const Text(
+                        'PIN verified. For security, please sign in with your admin account to open the dashboard.'),
+                    backgroundColor: AppConstants.inkColor,
+                    behavior: SnackBarBehavior.floating,
+                  ));
+                  Navigator.push(context, MaterialPageRoute(
+                    builder: (_) => const StaffLoginScreen(),
                   ));
                 }
               } else {

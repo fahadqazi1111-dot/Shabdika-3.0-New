@@ -86,6 +86,40 @@ void main() async {
   runApp(_AppLoader());
 }
 
+/// True only when the stored refresh token is definitively unusable and the
+/// session can never recover. Everything else (offline, timeouts, server
+/// hiccups) keeps the session alive — autoRefresh will retry transparently.
+bool _isFatalRefreshError(Object e) {
+  final s = e.toString().toLowerCase();
+  // Transient / network failures are NEVER fatal.
+  const transient = [
+    'socketexception', 'clientexception', 'timeoutexception',
+    'failed host lookup', 'connection refused', 'connection closed',
+    'connection errored', 'network is unreachable', 'handshake',
+    'software caused connection abort', 'timed out',
+  ];
+  if (transient.any(s.contains)) return false;
+  // Auth-level rejections ARE fatal.
+  const fatal = [
+    'refresh_token_not_found', 'refresh token not found',
+    'invalid refresh token', 'invalid_refresh_token',
+    'invalid_grant', 'session_not_found', 'session not found',
+    'revoked', 'invalid credentials',
+  ];
+  if (fatal.any(s.contains)) return true;
+  // GotrueException / AuthApiException often carry an HTTP status code in the
+  // message. 400/401/403 = the server examined the token and rejected it;
+  // 5xx/429 = server trouble, keep the session.
+  for (final m in RegExp(r'status\s*code\D{0,4}(\d{3})').allMatches(s)) {
+    final code = int.parse(m.group(1)!);
+    if (code == 400 || code == 401 || code == 403) return true;
+    if (code >= 500 || code == 429) return false;
+  }
+  // Unclassifiable — keep the session (safe default; the next authenticated
+  // request will surface a clear error instead of silently logging out).
+  return false;
+}
+
 class _AppLoader extends StatefulWidget {
   @override
   State<_AppLoader> createState() => _AppLoaderState();
@@ -154,13 +188,27 @@ class _AppLoaderState extends State<_AppLoader> {
         try {
           await Supabase.instance.client.auth.refreshSession();
         } catch (e) {
-          debugPrint('Session refresh failed — signing out cleanly: $e');
-          try { await Supabase.instance.client.auth.signOut(); } catch (_) {}
-          session = null;
-          try {
-            final sp = await SharedPreferences.getInstance();
-            await sp.setBool('isLoggedIn', false);
-          } catch (_) {}
+          // Task 68 — ONLY discard the session when the refresh token itself
+          // is dead (revoked / not found / bad grant). A transient network
+          // failure (offline at launch, flaky mobile data, captive portal,
+          // 5xx) must NOT sign the user out: supabase autoRefresh retries in
+          // the background and the next request transparently succeeds.
+          // Signing out on any failure previously created a "zombie" state —
+          // the UI (isLoggedIn pref) still showed the app incl. the admin
+          // dashboard, but every authenticated/RPC call ran as anon and
+          // failed with misleading "Not authenticated" / "Only platform
+          // admins" errors.
+          if (_isFatalRefreshError(e)) {
+            debugPrint('Refresh token dead — signing out cleanly: $e');
+            try { await Supabase.instance.client.auth.signOut(); } catch (_) {}
+            session = null;
+            try {
+              final sp = await SharedPreferences.getInstance();
+              await sp.setBool('isLoggedIn', false);
+            } catch (_) {}
+          } else {
+            debugPrint('Transient refresh failure — keeping session: $e');
+          }
         }
       }
       if (session != null) {
