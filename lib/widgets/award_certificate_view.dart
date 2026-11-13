@@ -30,7 +30,7 @@ class AwardCertificateView extends StatelessWidget {
     return RepaintBoundary(
       key: captureKey,
       child: AspectRatio(
-        aspectRatio: 1.27 / 1,
+        aspectRatio: 1.22 / 1,
         child: LayoutBuilder(builder: (context, box) {
           final u = box.maxWidth / 100;
           return Container(
@@ -47,6 +47,7 @@ class AwardCertificateView extends StatelessWidget {
                 _FrameLayer(config: c, u: u),
                 _CornerOrnaments(config: c, u: u),
                 Center(child: _Watermark(config: c, u: u)),
+                _PaperFinish(config: c, u: u),
                 Column(
                   children: [
                     _HeaderBand(config: c, u: u),
@@ -82,7 +83,7 @@ class _HeaderBand extends StatelessWidget {
     final c = config;
     return Container(
       width: double.infinity,
-      padding: EdgeInsets.fromLTRB(4 * u, 2.6 * u, 4 * u, 1.6 * u),
+      padding: EdgeInsets.fromLTRB(4 * u, 1.6 * u, 4 * u, 1.2 * u),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
@@ -91,52 +92,156 @@ class _HeaderBand extends StatelessWidget {
         ),
         border: Border(bottom: BorderSide(color: c.accent, width: math.max(1.4, 0.4 * u))),
       ),
-      child: Column(
+      child: Stack(
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(Icons.auto_stories_rounded, size: 1.6 * u, color: c.accent),
-              SizedBox(width: 1.2 * u),
-              Text('SHABDIKA',
-                  style: GoogleFonts.cinzel(
-                      fontSize: 1.9 * u,
-                      letterSpacing: 3.4 * u * 0.35,
-                      fontWeight: FontWeight.w700,
-                      color: c.accent)),
-              SizedBox(width: 1.2 * u),
-              Icon(Icons.auto_stories_rounded, size: 1.6 * u, color: c.accent),
-            ],
-          ),
-          SizedBox(height: 0.8 * u),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.baseline,
-              textBaseline: TextBaseline.alphabetic,
-              children: [
-                Text('CERTIFICATE',
-                    style: GoogleFonts.playfairDisplay(
-                        fontSize: 4.6 * u,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1.1 * u,
-                        color: Colors.white)),
-                SizedBox(width: 1.4 * u),
-                Text('of',
-                    style: GoogleFonts.playfairDisplay(
-                        fontSize: 2.4 * u, fontStyle: FontStyle.italic, color: Colors.white70)),
-                SizedBox(width: 1.4 * u),
-                Text('AWARD',
-                    style: GoogleFonts.cinzel(
-                        fontSize: 3.9 * u,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 1.2 * u,
-                        color: c.accent)),
-              ],
+          // diagonal metallic sheen over the header band
+          Positioned.fill(
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      Colors.white.withValues(alpha: .10),
+                      Colors.transparent,
+                      Colors.white.withValues(alpha: .05),
+                    ],
+                    stops: const [0, .55, 1],
+                  ),
+                ),
+              ),
             ),
           ),
+          Column(
+            children: [
+              Center(child: _LogoMedallion(size: 5.3 * u, accent: c.accent)),
+              SizedBox(height: 0.8 * u),
+              Text('SHABDIKA',
+                  style: GoogleFonts.cinzel(
+                      fontSize: 1.8 * u,
+                      letterSpacing: 3.2 * u * 0.35,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white)),
+              SizedBox(height: 0.6 * u),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  children: [
+                    Text('CERTIFICATE',
+                        style: GoogleFonts.playfairDisplay(
+                            fontSize: 4.0 * u,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 1.1 * u,
+                            color: Colors.white)),
+                    SizedBox(width: 1.4 * u),
+                    Text('of',
+                        style: GoogleFonts.playfairDisplay(
+                            fontSize: 2.2 * u, fontStyle: FontStyle.italic, color: Colors.white70)),
+                    SizedBox(width: 1.4 * u),
+                    Text('AWARD',
+                        style: GoogleFonts.cinzel(
+                            fontSize: 3.5 * u,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 1.2 * u,
+                            color: c.accent)),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ],
+      ),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// Real app-logo medallion + paper finishing
+// ═══════════════════════════════════════════════════════════════════
+
+/// The real Shabdika app logo (assets/images/logo.jpeg) inside a
+/// gold-ringed medallion with a soft glow — used in the header band.
+class _LogoMedallion extends StatelessWidget {
+  final double size;
+  final Color accent;
+  const _LogoMedallion({required this.size, required this.accent});
+
+  @override
+  Widget build(BuildContext context) {
+    final ring = size * 0.075;
+    final gap = size * 0.075;
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: .94),
+        borderRadius: BorderRadius.circular(size * 0.30),
+        border: Border.all(color: accent, width: ring),
+        boxShadow: [
+          BoxShadow(color: accent.withValues(alpha: .38), blurRadius: size * 0.38),
+          BoxShadow(
+              color: Colors.black.withValues(alpha: .22),
+              blurRadius: size * 0.18,
+              offset: Offset(0, size * 0.06)),
+        ],
+      ),
+      padding: EdgeInsets.all(ring + gap),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(size * 0.16),
+        child: Image.asset('assets/images/logo.jpeg', fit: BoxFit.cover),
+      ),
+    );
+  }
+}
+
+/// Premium paper finishing: soft edge vignette + top-left light sheen.
+class _PaperFinish extends StatelessWidget {
+  final CertificateTemplateConfig config;
+  final double u;
+  const _PaperFinish({required this.config, required this.u});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = config;
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: RadialGradient(
+                    radius: 1.15,
+                    center: const Alignment(0, -0.1),
+                    colors: [
+                      Colors.transparent,
+                      Colors.black.withValues(alpha: c.dark ? .30 : .07),
+                    ],
+                    stops: const [0.60, 1],
+                  ),
+                ),
+              ),
+            ),
+            Positioned.fill(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.center,
+                    colors: [
+                      Colors.white.withValues(alpha: c.dark ? .06 : .22),
+                      Colors.transparent,
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -164,16 +269,16 @@ class _BodySection extends StatelessWidget {
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         Text('This certificate is proudly presented to',
-            style: GoogleFonts.dmSans(fontSize: 2.75 * u, letterSpacing: .3, color: c.textColor)),
-        SizedBox(height: 1.4 * u),
+            style: GoogleFonts.dmSans(fontSize: 2.5 * u, letterSpacing: .3, color: c.textColor)),
+        SizedBox(height: 1.0 * u),
         Text(
           winner,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           textAlign: TextAlign.center,
-          style: GoogleFonts.greatVibes(fontSize: 5.6 * u, height: 1.25, color: c.nameColor),
+          style: GoogleFonts.greatVibes(fontSize: 5.0 * u, height: 1.25, color: c.nameColor),
         ),
-        SizedBox(height: 1.2 * u),
+        SizedBox(height: 0.7 * u),
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
@@ -185,9 +290,9 @@ class _BodySection extends StatelessWidget {
             _Line(color: c.accent, width: 9 * u),
           ],
         ),
-        SizedBox(height: 2.1 * u),
+        SizedBox(height: 1.0 * u),
         Container(
-          padding: EdgeInsets.symmetric(horizontal: 3.4 * u, vertical: 1.15 * u),
+          padding: EdgeInsets.symmetric(horizontal: 3.4 * u, vertical: 1.05 * u),
           decoration: BoxDecoration(
             color: c.pillBg,
             borderRadius: BorderRadius.circular(99),
@@ -198,25 +303,25 @@ class _BodySection extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: GoogleFonts.cinzel(
-                fontSize: 2.9 * u,
+                fontSize: 2.6 * u,
                 letterSpacing: 1.4,
                 fontWeight: FontWeight.w700,
                 color: c.titleColor),
           ),
         ),
-        SizedBox(height: 1.8 * u),
+        SizedBox(height: 1.0 * u),
         Text('for outstanding contribution to the Shabdika community',
             textAlign: TextAlign.center,
-            style: GoogleFonts.dmSans(fontSize: 2.7 * u, height: 1.35, color: c.textColor)),
+            style: GoogleFonts.dmSans(fontSize: 2.45 * u, height: 1.35, color: c.textColor)),
         SizedBox(height: 0.7 * u),
         Text(certificate.monthLabel,
             style: GoogleFonts.playfairDisplay(
-                fontSize: 2.9 * u,
+                fontSize: 2.6 * u,
                 fontWeight: FontWeight.w700,
                 fontStyle: FontStyle.italic,
                 color: c.titleColor)),
         if (certificate.points != null) ...[
-          SizedBox(height: 1.15 * u),
+          SizedBox(height: 0.9 * u),
           Container(
             padding: EdgeInsets.symmetric(horizontal: 2.6 * u, vertical: 0.7 * u),
             decoration: BoxDecoration(
@@ -225,11 +330,11 @@ class _BodySection extends StatelessWidget {
             ),
             child: Text('+${certificate.points} Points',
                 style: GoogleFonts.dmSans(
-                    fontSize: 2.5 * u, fontWeight: FontWeight.w800, color: c.titleColor)),
+                    fontSize: 2.3 * u, fontWeight: FontWeight.w800, color: c.titleColor)),
           ),
         ],
         if (certificate.note != null && certificate.note!.isNotEmpty) ...[
-          SizedBox(height: 1.5 * u),
+          SizedBox(height: 1.1 * u),
           Padding(
             padding: EdgeInsets.symmetric(horizontal: 3 * u),
             child: Text('"${certificate.note!}"',
@@ -238,7 +343,7 @@ class _BodySection extends StatelessWidget {
                 textAlign: TextAlign.center,
                 style: GoogleFonts.playfairDisplay(
                     fontStyle: FontStyle.italic,
-                    fontSize: 2.55 * u,
+                    fontSize: 2.2 * u,
                     height: 1.35,
                     color: c.textColor)),
           ),
@@ -282,7 +387,7 @@ class _FooterSection extends StatelessWidget {
     final dateLabel = '${two(issued.day)} ${shortMonths[issued.month - 1]} ${issued.year}';
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(6.5 * u, 0, 6.5 * u, 3.2 * u),
+      padding: EdgeInsets.fromLTRB(6.5 * u, 0, 6.5 * u, 2.6 * u),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
@@ -521,8 +626,8 @@ class _FrameLayer extends StatelessWidget {
     const m = 9;
     for (var i = 1; i < m; i++) {
       final t = i / m;
-      final top = 2.2 * u + t * (100 / 1.27 - 4.4) * u;
-      final maxTop = 100 / 1.27 * u - d;
+      final top = 2.2 * u + t * (100 / 1.22 - 4.4) * u;
+      final maxTop = 100 / 1.22 * u - d;
       dots.add(Positioned(left: 2.2 * u - d / 2, top: math.min(top, maxTop), child: dot));
       dots.add(Positioned(
           right: 2.2 * u - d / 2,
@@ -626,24 +731,6 @@ class _Seal extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = config;
-    IconData icon;
-    switch (c.seal) {
-      case 'laurel':
-        icon = Icons.emoji_events_rounded;
-        break;
-      case 'medal':
-        icon = Icons.military_tech_rounded;
-        break;
-      case 'star':
-        icon = Icons.star_rounded;
-        break;
-      case 'wax':
-        icon = Icons.favorite_rounded;
-        break;
-      case 'gold':
-      default:
-        icon = Icons.workspace_premium_rounded;
-    }
 
     return SizedBox(
       width: size,
@@ -672,19 +759,24 @@ class _Seal extends StatelessWidget {
             height: size * 0.82,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: c.dark ? Colors.white.withValues(alpha: .06) : Colors.white.withValues(alpha: .65),
+              color: c.dark ? Colors.white.withValues(alpha: .10) : Colors.white.withValues(alpha: .75),
               border: Border.all(color: c.accent, width: math.max(1.2, size * 0.055)),
               boxShadow: [BoxShadow(color: c.accent.withValues(alpha: .35), blurRadius: size * 0.12)],
             ),
             child: Center(
+              // the REAL Shabdika app logo as the official seal mark
               child: Container(
-                width: size * 0.62,
-                height: size * 0.62,
+                width: size * 0.56,
+                height: size * 0.56,
                 decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(color: c.accent.withValues(alpha: .65), width: 1),
+                  borderRadius: BorderRadius.circular(size * 0.56 * 0.26),
+                  border: Border.all(color: c.accent.withValues(alpha: .55), width: 1),
                 ),
-                child: Icon(icon, size: size * 0.34, color: c.accent),
+                padding: EdgeInsets.all(size * 0.03),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(size * 0.56 * 0.18),
+                  child: Image.asset('assets/images/logo.jpeg', fit: BoxFit.cover),
+                ),
               ),
             ),
           ),
