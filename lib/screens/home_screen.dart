@@ -1913,7 +1913,8 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
   /// Opens a grid tile that carries an age/review badge. Own posts open
   /// directly (status banners live in the detail/pager); other people's
   /// approved age-restricted posts require the one-time 18+ verification.
-  Future<void> _handleAgeGatedGridTap(PostModel post) async {
+  /// [authorUid] — the profile grid's owner: reels stay locked to their reels.
+  Future<void> _handleAgeGatedGridTap(PostModel post, String? authorUid) async {
     final isOwn = post.authorUid == SupabaseService.instance.currentUid;
     if (!isOwn && post.isAgeGated) {
       final ok = await ensureAgeVerified(context);
@@ -1921,7 +1922,7 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     }
     if (!mounted) return;
     if (post.type == 'reel') {
-      Navigator.push(context, MaterialPageRoute(builder: (_) => ReelsViewerScreen(initialPostId: post.id)));
+      Navigator.push(context, MaterialPageRoute(builder: (_) => ReelsViewerScreen(initialPostId: post.id, authorUid: authorUid)));
       return;
     }
     Navigator.push(context, MaterialPageRoute(builder: (_) => PostDetailScreen(post: post)));
@@ -1969,10 +1970,12 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
           });
         } else {
           // Shabdika 2.0: reels open in the Instagram-style reels viewer.
+          // Profile grids pass their owner via pagerAuthorUid — the scroll
+          // then contains ONLY that user's reels (no global feed mixing).
           if (isReel) {
             Navigator.push(
               context,
-              MaterialPageRoute(builder: (_) => ReelsViewerScreen(initialPostId: post.id)),
+              MaterialPageRoute(builder: (_) => ReelsViewerScreen(initialPostId: post.id, authorUid: pagerAuthorUid)),
             );
             return;
           }
@@ -2017,7 +2020,7 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                 subtitle: ageBadge.subtitle,
                 accent: ageBadge.accent,
                 icon: ageBadge.icon,
-                onTap: () => _handleAgeGatedGridTap(post),
+                onTap: () => _handleAgeGatedGridTap(post, pagerAuthorUid),
               ),
             ),
           Container(

@@ -1160,18 +1160,29 @@ class SupabaseService {
   /// Every successful fetch is mirrored into the in-memory 'reels' cache so
   /// the viewer OPENS INSTANTLY on repeat visits (stale-while-revalidate —
   /// the fresh list replaces it behind the scenes).
-  Future<List<PostModel>> getReelsPosts({int limit = 50, int offset = 0}) async {
+  ///
+  /// [authorUid] — profile entry point: when set, ONLY that author's reels
+  /// come back (profile Reels tab taps must not scroll into other people's
+  /// reels). Author results live under their own cache key so the global
+  /// feed cache can never leak into a profile viewer.
+  Future<List<PostModel>> getReelsPosts({int limit = 50, int offset = 0, String? authorUid}) async {
     try {
-      final data = await _sb.from('posts').select()
+      var query = _sb.from('posts').select()
           .eq('type', 'reel')
           .eq('status', 'published')
           .eq('is_public', true)
           .eq('is_original', true)
-          .eq('is_deleted', false)
+          .eq('is_deleted', false);
+      if (authorUid != null && authorUid.isNotEmpty) {
+        query = query.eq('author_uid', authorUid);
+      }
+      final data = await query
           .order('created_at', ascending: false)
           .range(offset, offset + limit - 1);
       final reels = await _filterFeedPosts(data);
-      if (offset == 0) _cache['reels'] = reels;
+      if (offset == 0) {
+        _cache[authorUid == null || authorUid.isEmpty ? 'reels' : 'reels:$authorUid'] = reels;
+      }
       return reels;
     } catch (e) {
       print('SupabaseService.getReelsPosts: $e');
@@ -1180,9 +1191,11 @@ class SupabaseService {
   }
 
   /// Last fetched reels list (sync) — lets ReelsViewerScreen paint the feed
-  /// on frame one instead of a full-screen loader.
-  List<PostModel>? getCachedReels() {
-    final v = _cache['reels'];
+  /// on frame one instead of a full-screen loader. Pass the same [authorUid]
+  /// the fetch used, otherwise the GLOBAL cached feed would be painted for a
+  /// profile-scoped viewer.
+  List<PostModel>? getCachedReels({String? authorUid}) {
+    final v = _cache[authorUid == null || authorUid.isEmpty ? 'reels' : 'reels:$authorUid'];
     return v is List<PostModel> ? v : null;
   }
 

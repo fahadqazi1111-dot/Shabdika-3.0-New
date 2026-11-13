@@ -26,12 +26,19 @@ import '../create/sound_page_screen.dart'; // Task 58: sound page
 ///   • Video plays on the ACTIVE page only (loop, tap = play/pause,
 ///     double-tap = like); neighbours stay on their thumbnail
 ///   • Reuses the whole posts social graph: like / comments / share
+///   • [authorUid] — when opened from a PROFILE grid, the pager is locked
+///     to that author's reels only (no other users' reels in the scroll).
 /// ─────────────────────────────────────────────────────────────────────────
 
 class ReelsViewerScreen extends StatefulWidget {
   /// Optional: scroll to this reel when the viewer opens (profile-grid taps).
   final String? initialPostId;
-  const ReelsViewerScreen({super.key, this.initialPostId});
+
+  /// Optional: profile entry point — restrict the scroll to this author's
+  /// reels. Null (home feed, notifications, sound page) keeps the global feed.
+  final String? authorUid;
+
+  const ReelsViewerScreen({super.key, this.initialPostId, this.authorUid});
 
   @override
   State<ReelsViewerScreen> createState() => _ReelsViewerScreenState();
@@ -58,9 +65,11 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
     final uid = AuthService.instance.currentUid;
     // Task 41 — stale-while-revalidate: paint the cached list on frame ONE
     // (no full-screen loader), then refresh in the background.
-    final cached = _supabaseService.getCachedReels();
+    // Author-scoped viewers read the author cache — never the global feed —
+    // so a profile reel never starts inside someone else's scroll.
+    final cached = _supabaseService.getCachedReels(authorUid: widget.authorUid);
     if (cached != null && cached.isNotEmpty) _reels = List<PostModel>.from(cached);
-    _future = _supabaseService.getReelsPosts();
+    _future = _supabaseService.getReelsPosts(authorUid: widget.authorUid);
     _future.then((reels) async {
       if (!mounted) return;
       setState(() => _reels = reels);
