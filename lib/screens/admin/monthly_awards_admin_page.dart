@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../models/user_model.dart';
 import '../../services/rewards_service.dart';
@@ -90,7 +91,19 @@ class _MonthlyAwardsAdminPageState extends State<MonthlyAwardsAdminPage> {
 
   // ── Data ─────────────────────────────────────────────────────────────────
 
+  /// True when the device has a live Supabase session. Admin RPCs run with
+  /// the caller's JWT — without a session they fail with misleading
+  /// "Not authenticated" / "Only platform admins" errors.
+  bool get _hasSession => Supabase.instance.client.auth.currentSession != null;
+
   Future<void> _loadAwards() async {
+    if (!_hasSession) {
+      if (!mounted) return;
+      setState(() => _loadingAwards = false);
+      _snack('Your session expired. Please log out and sign in again with your admin account.',
+          error: true);
+      return;
+    }
     setState(() => _loadingAwards = true);
     final (list, err) =
         await _rewards.adminListMonthlyAwards(_selectedMonth.year, _selectedMonth.month);
@@ -138,6 +151,11 @@ class _MonthlyAwardsAdminPageState extends State<MonthlyAwardsAdminPage> {
   List<DateTime> get _recentMonths => List.generate(7, (i) => DateTime(_now.year, _now.month - (6 - i)));
 
   Future<void> _award() async {
+    if (!_hasSession) {
+      _snack('Your session expired. Please log out and sign in again with your admin account.',
+          error: true);
+      return;
+    }
     final user = _selectedUser;
     if (user == null) {
       _snack('Select a writer first');
