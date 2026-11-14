@@ -39,8 +39,12 @@ class ClickableCaption extends StatelessWidget {
       ));
     }
 
-    // Use regex to split but keep delimiters
-    final RegExp tagMentionRegex = RegExp(r'(#\w+|@\w+)');
+    // Use regex to split but keep delimiters.
+    // Unicode-aware: legacy usernames may be Hindi/Urdu or contain dots
+    // ('बदनाम आशिक़', '@fahad.q') — the old ASCII-only `\w+` cut them off, so
+    // the tap resolved to a truncated name and the profile said "User not
+    // found". Trailing dots/hyphens are stripped (sentence punctuation).
+    final RegExp tagMentionRegex = RegExp(r'([#@][\p{L}\p{N}_.\-]+)', unicode: true);
     
     // Process text by finding all tags and mentions
     final Iterable<Match> matches = tagMentionRegex.allMatches(text);
@@ -55,9 +59,21 @@ class ClickableCaption extends StatelessWidget {
         ));
       }
 
-      final String word = match.group(0)!;
+      final String raw = match.group(0)!;
+      // Strip trailing punctuation that is not part of the name/hashtag
+      // ("@user." at the end of a sentence → "@user").
+      final String word = raw.replaceAll(RegExp(r'[._\-]+$'), '');
+      if (word.length < 2) {
+        // Nothing usable left after stripping — render as plain text.
+        spans.add(TextSpan(
+          text: raw,
+          style: style ?? GoogleFonts.dmSans(fontSize: 14, color: AppColors.of(context).text),
+        ));
+        lastMatchEnd = match.end;
+        continue;
+      }
       final bool isTag = word.startsWith('#');
-      
+
       spans.add(TextSpan(
         text: word,
         style: (style ?? GoogleFonts.dmSans(fontSize: 14)).copyWith(
@@ -69,7 +85,10 @@ class ClickableCaption extends StatelessWidget {
             final tag = word.substring(1).toLowerCase();
             Navigator.push(context, MaterialPageRoute(builder: (_) => HashtagPostsScreen(hashtag: tag)));
           } else {
-            final username = word.substring(1).toLowerCase();
+            // Pass the name EXACTLY as typed — getUidByUsername handles the
+            // '@' prefix and casing. Lowercasing here broke mixed-case
+            // usernames like '@AbhishekVishwakarma'.
+            final username = word.substring(1);
             Navigator.push(context, MaterialPageRoute(builder: (_) => ProfileScreen(username: username)));
           }
         },

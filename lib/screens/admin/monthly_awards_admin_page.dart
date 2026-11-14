@@ -135,6 +135,54 @@ class _MonthlyAwardsAdminPageState extends State<MonthlyAwardsAdminPage> {
     });
   }
 
+  // ── Remove award ───────────────────────────────────────────────────────
+
+  Future<void> _removeAward(MonthlyAward a) async {
+    if (!_hasSession) {
+      _snack('Your session expired. Please log out and sign in again with your admin account.',
+          error: true);
+      return;
+    }
+    final id = a.id;
+    if (id == null || id.isEmpty) {
+      _snack('Award id missing — cannot remove.', error: true);
+      return;
+    }
+    // Confirm — this reverses the points and deletes the certificate too.
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Remove award?', style: GoogleFonts.dmSans(fontWeight: FontWeight.w800)),
+        content: Text(
+          'This removes ${a.bestName}\u2019s "${a.categoryLabel}" award completely \u2014 '
+          'the award, its certificate, the +${a.points} points and the notification.',
+          style: GoogleFonts.dmSans(fontSize: 13.5, height: 1.45),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final (done, err) = await _rewards.adminDeleteMonthlyAward(id);
+    if (!mounted) return;
+    if (done) {
+      _snack('Award removed — points and certificate reversed too.');
+      await _loadAwards();
+    } else {
+      _snack("Couldn't remove award" + (err == null || err.isEmpty ? '' : ' — $err'),
+          error: true);
+    }
+  }
+
   void _pickUser(UserModel u) {
     _searchDebounce?.cancel();
     setState(() {
@@ -484,7 +532,7 @@ class _MonthlyAwardsAdminPageState extends State<MonthlyAwardsAdminPage> {
         shrinkWrap: true,
         padding: const EdgeInsets.only(bottom: 4),
         itemCount: _awards.length,
-        itemBuilder: (_, i) => _AwardCard(award: _awards[i]),
+        itemBuilder: (_, i) => _AwardCard(award: _awards[i], onRemove: _removeAward),
       ),
     );
   }
@@ -496,8 +544,9 @@ class _MonthlyAwardsAdminPageState extends State<MonthlyAwardsAdminPage> {
 
 class _AwardCard extends StatelessWidget {
   final MonthlyAward award;
+  final void Function(MonthlyAward)? onRemove;
 
-  const _AwardCard({required this.award});
+  const _AwardCard({required this.award, this.onRemove});
 
   String _fmtDate(DateTime? d) {
     if (d == null) return '—';
@@ -557,8 +606,20 @@ class _AwardCard extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          Text('+${a.points} pts',
-              style: GoogleFonts.dmSans(fontSize: 13, fontWeight: FontWeight.w800, color: const Color(0xFF2E7D32))),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text('+${a.points} pts',
+                  style: GoogleFonts.dmSans(fontSize: 13, fontWeight: FontWeight.w800, color: const Color(0xFF2E7D32))),
+              if (onRemove != null)
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: 'Remove award',
+                  onPressed: () => onRemove!(a),
+                  icon: const Icon(Icons.delete_outline_rounded, size: 20, color: Colors.red),
+                ),
+            ],
+          ),
         ],
       ),
     );

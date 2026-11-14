@@ -125,6 +125,10 @@ class _PointsTabState extends State<_PointsTab> with AutomaticKeepAliveClientMix
   }
 
   Future<void> _refresh() async {
+    // Re-fetch the Monthly Awards badge too — it used to be cached forever,
+    // so a removed award kept showing until a full app restart.
+    final uid = AuthService.instance.currentUid;
+    if (uid != null) _monthlyAwardsFuture = _rewards.getMonthlyAwards(uid);
     await _load();
   }
 

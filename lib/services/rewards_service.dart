@@ -427,6 +427,19 @@ class RewardsService {
     }
   }
 
+  /// Admin: remove a monthly award COMPLETELY — the award row, its
+  /// auto-issued certificate, the +points ledger entry (points are reversed)
+  /// and the notification. Server-side cascade via admin_delete_monthly_award.
+  Future<(bool, String?)> adminDeleteMonthlyAward(String awardId) async {
+    try {
+      await _sb.rpc('admin_delete_monthly_award', params: {'p_award_id': awardId});
+      return (true, null);
+    } catch (e) {
+      debugPrint('RewardsService.adminDeleteMonthlyAward: $e');
+      return (false, _shortError(e));
+    }
+  }
+
   static String _shortError(Object e) {
     var s = e.toString().replaceFirst(RegExp(r'^\w+\(?'), '').replaceAll(RegExp(r'\)?$'), '');
     s = s.replaceFirst('Failure code: ', '').trim();
@@ -692,6 +705,7 @@ class MonthlyAward {
   final DateTime? awardedAt;
 
   // Admin listing extras (get_monthly_awards leaves these null).
+  final String? id;
   final String? userUid;
   final String? displayName;
   final String? username;
@@ -704,6 +718,7 @@ class MonthlyAward {
     required this.points,
     this.note,
     this.awardedAt,
+    this.id,
     this.userUid,
     this.displayName,
     this.username,
@@ -717,6 +732,7 @@ class MonthlyAward {
         points: (map['points'] as num?)?.toInt() ?? 0,
         note: map['note'] as String?,
         awardedAt: DateTime.tryParse((map['awarded_at'] as String?) ?? '')?.toLocal(),
+        id: map['id'] as String?,
         userUid: map['user_uid'] as String?,
         displayName: map['display_name'] as String?,
         username: map['username'] as String?,

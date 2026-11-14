@@ -154,7 +154,10 @@ class _CompetitionsTabState extends State<CompetitionsTab>
           const SizedBox(height: 16),
 
           // ── My Certificates ──
-          if (_myCertificates.isNotEmpty) ...[
+          // Include monthly-award certificates too — the old condition only
+          // checked competition certificates, so users with award
+          // certificates (and no competitions yet) never saw the section.
+          if (_myCertificates.isNotEmpty || _myAwardCertificates.isNotEmpty) ...[
             _buildMyCertificatesSection(col),
             const SizedBox(height: 16),
           ],

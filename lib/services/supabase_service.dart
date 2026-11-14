@@ -2522,10 +2522,65 @@ class SupabaseService {
     return res == null;
   }
 
+  /// Resolves a username typed with or without '@' (any case) to a user uid.
+  ///
+  /// The users table contains legacy rows in mixed formats — some with the '@'
+  /// prefix ('@rajaji'), some without ('bilas2'), some with spaces ('Writer Ch
+  /// Bilal') and mixed casing. A bare `eq('username', '@<typed>')` therefore
+  /// failed for most of them, which is why tapping a tag showed "User not
+  /// found". Resolution order:
+  ///   1. exact match with '@'          → '@rajaji'
+  ///   2. exact match without '@'       → 'rajaji'
+  ///   3. case-insensitive with/without '@' (ilike)
+  ///   4. prefix fallback (covers usernames that contain spaces — a tag typed
+  ///      as '@Tabrez' still opens 'Tabrez Ahmad tabrez'); the alphabetically
+  ///      first match wins, keeping the result deterministic.
   Future<String?> getUidByUsername(String username) async {
-    final clean = username.startsWith('@') ? username : '@$username';
-    final data = await _sb.from('users').select('uid').eq('username', clean).maybeSingle();
-    return data?['uid'] as String?;
+    var raw = username.trim();
+    if (raw.startsWith('@')) raw = raw.substring(1);
+    raw = raw.trim();
+    if (raw.isEmpty) return null;
+
+    // '%' and '_' are wildcards inside ilike patterns — escape them.
+    String escapeLike(String s) =>
+        s.replaceAll('\\', r'\\').replaceAll('%', r'\%').replaceAll('_', r'\_');
+
+    // 1) Exact matches (with and without the '@' prefix).
+    for (final candidate in <String>['@$raw', raw]) {
+      try {
+        final data = await _sb.from('users').select('uid').eq('username', candidate).maybeSingle();
+        if (data != null) return data['uid'] as String?;
+      } catch (_) {}
+    }
+
+    // 2) Case-insensitive exact matches (with and without the '@' prefix).
+    for (final candidate in <String>['@$raw', raw]) {
+      try {
+        final data = await _sb
+            .from('users')
+            .select('uid')
+            .ilike('username', escapeLike(candidate))
+            .maybeSingle();
+        if (data != null) return data['uid'] as String?;
+      } catch (_) {}
+    }
+
+    // 3) Prefix fallback — legacy usernames may contain spaces, so a short
+    //    tag ('@Tabrez') must still resolve to 'Tabrez Ahmad tabrez'.
+    for (final candidate in <String>['@$raw', raw]) {
+      try {
+        final data = await _sb
+            .from('users')
+            .select('uid')
+            .ilike('username', '${escapeLike(candidate)}%')
+            .order('username')
+            .limit(1)
+            .maybeSingle();
+        if (data != null) return data['uid'] as String?;
+      } catch (_) {}
+    }
+
+    return null;
   }
 
   Future<void> syncUserCounts(String uid) async {

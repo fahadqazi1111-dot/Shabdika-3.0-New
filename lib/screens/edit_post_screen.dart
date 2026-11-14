@@ -118,10 +118,21 @@ class _EditPostScreenState extends State<EditPostScreen> {
   }
 
   List<String> _extractHashtags(String text) =>
-      RegExp(r'#(\w+)').allMatches(text).map((m) => m.group(1)!.toLowerCase()).toSet().toList();
+      RegExp(r'#([\p{L}\p{N}_]+)', unicode: true)
+          .allMatches(text)
+          .map((m) => m.group(1)!.replaceAll(RegExp(r'[._\-]+$'), '').toLowerCase())
+          .toSet()
+          .toList();
 
+  /// Unicode-aware so legacy Hindi/Urdu usernames are captured too. The
+  /// lookup (getUidByUsername) handles '@'-prefix, casing and spaced
+  /// usernames via its fallbacks — keep the raw capture here.
   List<String> _extractMentions(String text) =>
-      RegExp(r'@(\w+)').allMatches(text).map((m) => m.group(1)!.toLowerCase()).toSet().toList();
+      RegExp(r'@([\p{L}\p{N}_.\-]+)', unicode: true)
+          .allMatches(text)
+          .map((m) => m.group(1)!.replaceAll(RegExp(r'[._\-]+$'), '').toLowerCase())
+          .toSet()
+          .toList();
 
   @override
   Widget build(BuildContext context) {
