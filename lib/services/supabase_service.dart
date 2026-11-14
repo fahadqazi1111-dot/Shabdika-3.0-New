@@ -2585,31 +2585,21 @@ class SupabaseService {
 
   Future<void> syncUserCounts(String uid) async {
     try {
-      // EXACT server-side counts (via the Content-Range header). Fetching rows
-      // and counting them in the client capped the profile counter at
-      // PostgREST's 1000-row response limit, so heavy writers were stuck at
-      // "1,000 posts" forever. CountOption.exact has no such cap.
-      final publicRes = await _sb.from('posts').select('id')
-          .eq('author_uid', uid)
-          .eq('status', 'published')
-          .filter('original_post_id', 'is', 'null')  // exclude reposts
-          .not('is_public', 'eq', false)             // include true + NULL (treated as public)
-          .count(CountOption.exact);
-      final publicCount = publicRes.count ?? 0;
-
-      // Total published posts (reposts excluded) — drives the 100+ posts
-      // verified-badge policy in UserModel.
-      final totalRes = await _sb.from('posts').select('id')
-          .eq('author_uid', uid)
-          .eq('status', 'published')
-          .filter('original_post_id', 'is', 'null')  // exclude reposts
-          .count(CountOption.exact);
-      final totalCount = totalRes.count ?? 0;
-
-      await _sb.from('users').update({
-        'public_posts_count': publicCount,
-        'posts_count': totalCount,
-      }).eq('uid', uid);
+      // Authoritative recount via the sync_user_counts RPC (SECURITY DEFINER).
+      // ONE round trip: the function counts published non-repost posts exactly
+      // (no PostgREST 1000-row response cap — heavy writers like Rida were
+      // stuck at "1,000 posts" with client-side row counting) and writes
+      // users.public_posts_count + users.posts_count itself. The DB-side
+      // users_guard_post_counts trigger additionally re-corrects any capped
+      // counter writes still coming from old app builds.
+      final res = await _sb.rpc('sync_user_counts', params: {'p_uid': uid});
+      int publicCount = 0;
+      int totalCount = 0;
+      if (res is List && res.isNotEmpty) {
+        final row = res.first as Map<dynamic, dynamic>;
+        publicCount = (row['public_posts'] as num?)?.toInt() ?? 0;
+        totalCount = (row['total_posts'] as num?)?.toInt() ?? 0;
+      }
 
       // Update cache and notify UI listeners instantly
       final userKey = 'user|$uid';

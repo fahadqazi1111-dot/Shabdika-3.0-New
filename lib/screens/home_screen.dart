@@ -169,6 +169,12 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
       _isBlockedByMe = SupabaseService.instance.isBlockedByMe(_targetUid!);
       _isBlockedByThem = SupabaseService.instance.isBlockedByThem(_targetUid!);
       _setupTabs(currentUid);
+      // Refresh counters on UID-based opens too (tag taps, comments, search).
+      // Username-based opens already synced below — this closes the gap where
+      // a stale capped count from an old build stayed on screen.
+      _supabaseService.syncUserCounts(_targetUid!).then((_) {
+        if (mounted) setState(() => _streamRefreshCount++);
+      });
     } else if (widget.username != null) {
       setState(() {
         _isLoadingUid = true;
