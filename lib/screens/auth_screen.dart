@@ -553,6 +553,29 @@ class _AuthScreenState extends State<AuthScreen> {
     }
   }
 
+  /// Task 69 — PIN-only sign-in. The admin-pin-login Edge Function validates
+  /// the PIN server-side and mints a REAL refresh token for the dedicated
+  /// super admin account (shabdika.app@gmail.com). setSession() then behaves
+  /// exactly like a normal login: persisted, auto-refreshed, and every admin
+  /// RPC/RLS check runs with a genuine admin JWT (is_shabdika_admin = true).
+  /// Returns false when the function is unreachable/rejects — callers fall
+  /// back to the live-session check or the staff login screen.
+  Future<bool> _superAdminPinLogin(String pin) async {
+    try {
+      final res = await Supabase.instance.client.functions.invoke(
+        'admin-pin-login',
+        body: {'pin': pin},
+      );
+      final data = res.data;
+      final rt = data is Map ? data['refresh_token'] : null;
+      if (rt is! String || rt.isEmpty) return false;
+      await Supabase.instance.client.auth.setSession(rt);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   void _showSuperAdminPinGate() {
     final pinController = TextEditingController();
     bool loading = false;
@@ -571,12 +594,22 @@ class _AuthScreenState extends State<AuthScreen> {
               if (!dialogCtx.mounted) return;
               if (pinController.text.trim() == correctPin) {
                 Navigator.pop(dialogCtx);
-                // Task 68 — a correct PIN alone must NOT open the dashboard:
-                // every admin RPC/RLS check runs with the caller's JWT, so a
-                // sessionless dashboard fails as anon ("Not authenticated" /
-                // "Only platform admins" / RLS errors). Only open it when the
-                // device holds a REAL admin session; otherwise send the user
-                // through the staff login (email + password) once.
+                // Task 69 — PIN-only login: the Edge Function mints a REAL
+                // session for the dedicated super admin account, so the
+                // dashboard opens directly like before — but with a genuine
+                // admin JWT behind every action (no more anonymous failures).
+                final loggedIn =
+                    await _superAdminPinLogin(pinController.text.trim());
+                if (!mounted) return;
+                if (loggedIn) {
+                  Navigator.push(context, MaterialPageRoute(
+                    builder: (_) => const AdminDashboardScreen(isSuperAdmin: true),
+                  ));
+                  return;
+                }
+                // Fallbacks — an existing live admin session also opens the
+                // dashboard; otherwise the staff login screen (PIN alone can
+                // never satisfy the server-side admin checks without it).
                 final hasAdminSession = await _hasLiveAdminSession();
                 if (!mounted) return;
                 if (hasAdminSession) {
