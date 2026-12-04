@@ -35,6 +35,11 @@ class MainActivity : AudioServiceActivity() {
 
     private var secureChannel: MethodChannel? = null
 
+    // NOTE: Activity.ScreenCaptureCallback is an INTERFACE (API 34), so the
+    // anonymous object must NOT use constructor parentheses — that is exactly
+    // the "This type does not have a constructor" release-build failure.
+    private var screenCaptureCallback: Activity.ScreenCaptureCallback? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
@@ -91,14 +96,13 @@ class MainActivity : AudioServiceActivity() {
                 "observeScreenshots" -> {
                     try {
                         if (Build.VERSION.SDK_INT >= 34) {
-                            registerScreenCaptureCallback(
-                                mainExecutor,
-                                object : Activity.ScreenCaptureCallback() {
-                                    override fun onScreenCaptured() {
-                                        secureChannel?.invokeMethod("onScreenshotAttempt", null)
-                                    }
+                            val callback = object : Activity.ScreenCaptureCallback {
+                                override fun onScreenCaptured() {
+                                    secureChannel?.invokeMethod("onScreenshotAttempt", null)
                                 }
-                            )
+                            }
+                            screenCaptureCallback = callback
+                            registerScreenCaptureCallback(mainExecutor, callback)
                         }
                         result.success(true)
                     } catch (e: Exception) {
@@ -110,6 +114,16 @@ class MainActivity : AudioServiceActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    override fun onDestroy() {
+        // Release the screenshot-observation callback registered in
+        // configureFlutterEngine — otherwise the Activity leaks after rotation.
+        if (Build.VERSION.SDK_INT >= 34) {
+            screenCaptureCallback?.let { unregisterScreenCaptureCallback(it) }
+            screenCaptureCallback = null
+        }
+        super.onDestroy()
     }
 
     companion object {
