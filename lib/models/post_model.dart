@@ -55,6 +55,19 @@ class PostModel {
   /// read-only here (never sent in toSupabase/toMap so edits can't clobber it).
   final DateTime? pinnedAt;
 
+  /// Shabdika 3.0 — bite view counter (TikTok-style; incremented by the
+  /// record_post_view RPC with per-viewer dedupe).
+  final int viewsCount;
+
+  /// Shabdika 3.0 — boosting. boostedUntil is in the future while the post is
+  /// actively promoted; the feed sorts active boosts to the top and the card
+  /// shows a premium "Sponsored" tag.
+  final DateTime? boostedUntil;
+  final DateTime? boostStartedAt;
+  final int boostViewsTarget;
+  final int boostCoinsSpent;
+  final String? boostPlanName;
+
   /// Task 60 — transient ONLY: the compressed (pre-mix) local video file kept
   /// by ReelUploadScreen so the finalize step can mix a different audio and
   /// re-upload. Never serialized — lives for this session only.
@@ -109,7 +122,16 @@ class PostModel {
     this.soundId,
     this.pinnedAt,
     this.localVideoPath,
+    this.viewsCount = 0,
+    this.boostedUntil,
+    this.boostStartedAt,
+    this.boostViewsTarget = 0,
+    this.boostCoinsSpent = 0,
+    this.boostPlanName,
   });
+
+  /// True while this post/reel has a live boost running.
+  bool get isBoosted => boostedUntil != null && boostedUntil!.isAfter(DateTime.now());
 
   PostModel copyWith({
     String? id,
@@ -160,6 +182,12 @@ class PostModel {
     String? soundId,
     DateTime? pinnedAt,
     String? localVideoPath,
+    int? viewsCount,
+    DateTime? boostedUntil,
+    DateTime? boostStartedAt,
+    int? boostViewsTarget,
+    int? boostCoinsSpent,
+    String? boostPlanName,
   }) {
     return PostModel(
       id: id ?? this.id,
@@ -210,6 +238,12 @@ class PostModel {
       soundId: soundId ?? this.soundId,
       pinnedAt: pinnedAt ?? this.pinnedAt,
       localVideoPath: localVideoPath ?? this.localVideoPath,
+      viewsCount: viewsCount ?? this.viewsCount,
+      boostedUntil: boostedUntil ?? this.boostedUntil,
+      boostStartedAt: boostStartedAt ?? this.boostStartedAt,
+      boostViewsTarget: boostViewsTarget ?? this.boostViewsTarget,
+      boostCoinsSpent: boostCoinsSpent ?? this.boostCoinsSpent,
+      boostPlanName: boostPlanName ?? this.boostPlanName,
     );
   }
 
@@ -264,6 +298,12 @@ class PostModel {
       reviewStatus: data['review_status'],
       soundId: data['sound_id']?.toString(),
       pinnedAt: data['pinned_at'] != null ? _parseUtc(data['pinned_at']) : null,
+      viewsCount: data['views_count'] ?? 0,
+      boostedUntil: data['boosted_until'] != null ? _parseUtc(data['boosted_until']) : null,
+      boostStartedAt: data['boost_started_at'] != null ? _parseUtc(data['boost_started_at']) : null,
+      boostViewsTarget: data['boost_views_target'] ?? 0,
+      boostCoinsSpent: data['boost_coins_spent'] ?? 0,
+      boostPlanName: data['boost_plan_name'],
     );
   }
 
@@ -309,6 +349,7 @@ class PostModel {
         'review_status': reviewStatus,
         'review_requested_at': DateTime.now().toUtc().toIso8601String(),
       },
+      'views_count': viewsCount,
     };
   }
 
@@ -360,6 +401,11 @@ class PostModel {
       'age_restricted': ageRestricted,
       'review_status': reviewStatus,
       'sound_id': soundId,
+      'views_count': viewsCount,
+      'boosted_until': boostedUntil?.toIso8601String(),
+      'boost_views_target': boostViewsTarget,
+      'boost_coins_spent': boostCoinsSpent,
+      'boost_plan_name': boostPlanName,
     };
   }
 

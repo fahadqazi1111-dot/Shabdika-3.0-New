@@ -1,7 +1,9 @@
 package com.example.shabdka_app
 
+import android.app.Activity
 import android.content.Intent
 import android.os.Build
+import android.view.WindowManager
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -12,6 +14,18 @@ import io.flutter.plugin.common.MethodChannel
  * voice call is active (keeps audio alive when the screen locks / the app
  * is backgrounded on Android 11+).
  *
+ * Shabdika 3.0 — adds the "shabdika/secure_window" channel powering the
+ * disappearing-messages screenshot protection:
+ *   • setSecure(enabled)  → adds/clears WindowManager FLAG_SECURE on this
+ *     activity's window. With the flag set, the OS blocks screenshots AND
+ *     screen recording (the recents thumbnail is blanked too) — the same
+ *     mechanism banking apps use.
+ *   • observeScreenshots  → registers an Activity.ScreenCaptureCallback
+ *     (Android 14+/API 34+). Every time the user STILL manages to trigger a
+ *     capture (e.g. the flag was cleared by the OS), Flutter receives an
+ *     "onScreenshotAttempt" callback and shows
+ *     "You can't take screenshots in disappearing message mode."
+ *
  * Extends AudioServiceActivity (the official audio_service setup — it
  * extends FlutterActivity itself) so the audio_service foreground service
  * keeps working AND this activity is the real manifest launcher, which is
@@ -19,8 +33,11 @@ import io.flutter.plugin.common.MethodChannel
  */
 class MainActivity : AudioServiceActivity() {
 
+    private var secureChannel: MethodChannel? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -50,9 +67,53 @@ class MainActivity : AudioServiceActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        // ── Shabdika 3.0 — screenshot protection channel ──
+        secureChannel =
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SECURE_CHANNEL)
+        secureChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "setSecure" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    try {
+                        window?.let { w ->
+                            if (enabled) {
+                                w.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                            } else {
+                                w.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                            }
+                        }
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("SECURE_FAILED", e.message, null)
+                    }
+                }
+                "observeScreenshots" -> {
+                    try {
+                        if (Build.VERSION.SDK_INT >= 34) {
+                            registerScreenCaptureCallback(
+                                mainExecutor,
+                                object : Activity.ScreenCaptureCallback() {
+                                    override fun onScreenCaptured() {
+                                        secureChannel?.invokeMethod("onScreenshotAttempt", null)
+                                    }
+                                }
+                            )
+                        }
+                        result.success(true)
+                    } catch (e: Exception) {
+                        // Older Android versions: FLAG_SECURE already prevents
+                        // screenshots (they come out black) — no callback needed.
+                        result.success(false)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
     }
 
     companion object {
         private const val CHANNEL = "shabdika/call_keepalive"
+        private const val SECURE_CHANNEL = "shabdika/secure_window"
     }
 }

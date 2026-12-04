@@ -1,0 +1,1027 @@
+// ignore_for_file: use_build_context_synchronously
+
+import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+
+import '../../models/commerce_models.dart';
+import '../../services/coin_service.dart';
+import '../../utils/app_theme.dart';
+import '../../utils/constants.dart';
+import '../../utils/format_util.dart';
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Shabdika 3.0 — Wallet & Earnings
+//
+// Two tabs, backed by the deployed economy tables:
+//   • Wallet   — wallets.coins balance, buy coins (predefined coin_packs,
+//                USD prices), the coin_ledger history and the gifter-level
+//                card (gifter_stats + gifter_levels).
+//   • Earnings — user_earnings (USD): gifts received (gift_events), lifetime
+//                totals, available withdrawal balance, withdrawal history
+//                and the bank-transfer request form.
+// ═══════════════════════════════════════════════════════════════════════════
+
+class WalletScreen extends StatefulWidget {
+  const WalletScreen({super.key});
+
+  @override
+  State<WalletScreen> createState() => _WalletScreenState();
+}
+
+class _WalletScreenState extends State<WalletScreen>
+    with SingleTickerProviderStateMixin {
+  late final TabController _tabs = TabController(length: 2, vsync: this);
+
+  double _minWithdrawalUsd = 10; // refreshed from the finance config
+  double _creatorSharePercent = 60;
+
+  WalletSnapshot? _wallet;
+  List<CoinTransactionItem>? _coinTx;
+  List<GiftReceivedItem>? _receivedGifts;
+  List<WithdrawalRequest>? _withdrawals;
+  List<CoinPackage>? _packages;
+  List<GifterLevel> _gifterLevels = [];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    await CoinService.instance.loadFinanceConfig();
+    final results = await Future.wait([
+      CoinService.instance.loadWallet(),
+      CoinService.instance.loadCoinTransactions(),
+      CoinService.instance.loadReceivedGifts(),
+      CoinService.instance.loadMyWithdrawals(),
+      CoinService.instance.loadCoinPackages(),
+      CoinService.instance.loadGifterLevels(),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      _wallet = results[0] as WalletSnapshot?;
+      _coinTx = results[1] as List<CoinTransactionItem>;
+      _receivedGifts = results[2] as List<GiftReceivedItem>;
+      _withdrawals = results[3] as List<WithdrawalRequest>;
+      _packages = results[4] as List<CoinPackage>;
+      _gifterLevels = results[5] as List<GifterLevel>;
+      _minWithdrawalUsd = CoinService.instance.minWithdrawalUsd;
+      _creatorSharePercent = CoinService.instance.creatorSharePercent;
+      _loading = false;
+    });
+  }
+
+  void _toast(String msg, {bool error = false}) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(msg),
+      backgroundColor: error ? Colors.redAccent : AppConstants.inkColor,
+      behavior: SnackBarBehavior.floating,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    ));
+  }
+
+  // ── BUY COINS ──────────────────────────────────────────────────────────────
+
+  void _openBuySheet() {
+    if (_packages == null || _packages!.isEmpty) {
+      _toast('Coin packages are being set up — check back soon.', error: true);
+      return;
+    }
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _BuyCoinsSheet(
+        packages: _packages!,
+        onPurchased: _load,
+      ),
+    );
+  }
+
+  // ── WITHDRAW ───────────────────────────────────────────────────────────────
+
+  void _openWithdrawSheet() {
+    final available = _wallet?.earningsBalanceUsd ?? 0;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _WithdrawSheet(
+        availableUsd: available,
+        minUsd: _minWithdrawalUsd,
+        onRequested: _load,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final col = AppColors.of(context);
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        backgroundColor: col.bg,
+        appBar: AppBar(
+          backgroundColor: col.bg,
+          elevation: 0,
+          title: Text('Wallet & Earnings',
+              style: GoogleFonts.playfairDisplay(
+                  fontSize: 21, fontWeight: FontWeight.bold, color: col.text)),
+          bottom: TabBar(
+            controller: _tabs,
+            labelColor: col.text,
+            unselectedLabelColor: col.muted,
+            indicatorColor: AppConstants.goldColor,
+            labelStyle:
+                GoogleFonts.dmSans(fontSize: 13.5, fontWeight: FontWeight.bold),
+            tabs: const [Tab(text: 'Wallet'), Tab(text: 'Earnings')],
+          ),
+        ),
+        body: _loading
+            ? const Center(
+                child: CircularProgressIndicator(color: AppConstants.goldColor))
+            : RefreshIndicator(
+                color: AppConstants.goldColor,
+                onRefresh: _load,
+                child: TabBarView(
+                  controller: _tabs,
+                  children: [_buildWalletTab(col), _buildEarningsTab(col)],
+                ),
+              ),
+      ),
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // WALLET TAB
+  // ─────────────────────────────────────────────────────────────────────────
+
+  Widget _buildWalletTab(AppColors col) {
+    final w = _wallet;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+      children: [
+        // Balance card
+        Container(
+          padding: const EdgeInsets.all(22),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              colors: [Color(0xFF4A145C), Color(0xFF6A0DAD)],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+            borderRadius: BorderRadius.circular(22),
+            boxShadow: [
+              BoxShadow(
+                  color: AppConstants.inkColor.withOpacity(0.25),
+                  blurRadius: 16,
+                  offset: const Offset(0, 6)),
+            ],
+          ),
+          child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(children: [
+                  const Icon(Icons.account_balance_wallet_rounded,
+                      color: Colors.white70, size: 18),
+                  const SizedBox(width: 8),
+                  Text('SHABDIKA COINS',
+                      style: GoogleFonts.dmSans(
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white70,
+                          letterSpacing: 2)),
+                ]),
+                const SizedBox(height: 10),
+                Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                  const Icon(Icons.monetization_on_rounded,
+                      color: AppConstants.gold2Color, size: 34),
+                  const SizedBox(width: 10),
+                  Text('${w?.coinBalance ?? 0}',
+                      style: GoogleFonts.playfairDisplay(
+                          fontSize: 40,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white)),
+                  const SizedBox(width: 8),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text('coins',
+                        style: GoogleFonts.dmSans(
+                            fontSize: 14, color: Colors.white70)),
+                  ),
+                ]),
+                const SizedBox(height: 4),
+                Text(
+                    '1 coin ≈ \$${CoinService.instance.coinToUsd.toStringAsFixed(4)} — all prices shown in USD',
+                    style: GoogleFonts.dmSans(
+                        fontSize: 11, color: Colors.white60)),
+              ]),
+        ),
+        const SizedBox(height: 14),
+
+        // Buy coins CTA
+        SizedBox(
+          height: 52,
+          child: ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppConstants.goldColor,
+              foregroundColor: Colors.black,
+              elevation: 3,
+              shape:
+                  RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            ),
+            onPressed: _openBuySheet,
+            icon: const Icon(Icons.add_shopping_cart_rounded, size: 20),
+            label: Text('Buy Coins',
+                style:
+                    GoogleFonts.dmSans(fontSize: 15, fontWeight: FontWeight.bold)),
+          ),
+        ),
+        const SizedBox(height: 18),
+
+        // Gifter level card
+        _buildGifterLevelCard(col),
+        const SizedBox(height: 18),
+
+        // Transactions
+        Text('Coin Activity',
+            style: GoogleFonts.playfairDisplay(
+                fontSize: 17, fontWeight: FontWeight.bold, color: col.text)),
+        const SizedBox(height: 10),
+        if (_coinTx == null)
+          const Center(child: CircularProgressIndicator(color: AppConstants.goldColor))
+        else if (_coinTx!.isEmpty)
+          Container(
+            padding: const EdgeInsets.all(24),
+            decoration: BoxDecoration(
+                color: col.card,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: col.border)),
+            child: Center(
+                child: Text('No coin activity yet — buy coins or receive gifts to get started',
+                    textAlign: TextAlign.center,
+                    style: GoogleFonts.dmSans(fontSize: 12.5, color: col.muted))),
+          )
+        else
+          ..._coinTx!.map((tx) => _buildCoinTxRow(col, tx)),
+      ],
+    );
+  }
+
+  Widget _buildGifterLevelCard(AppColors col) {
+    final level = _wallet?.gifterLevel ?? 0;
+    final points = _wallet?.gifterPoints ?? 0;
+    GifterLevel? current;
+    GifterLevel? next;
+    for (final l in _gifterLevels) {
+      if (l.level == level) current = l;
+      if (l.level == level + 1) next = l;
+    }
+    final progress = current == null
+        ? (next == null || next.minPoints <= 0)
+            ? 0.0
+            : (points / next.minPoints).clamp(0.0, 1.0)
+        : (next == null)
+            ? 1.0
+            : (points / next.minPoints).clamp(0.0, 1.0);
+
+    final Color levelColor = () {
+      final hex = current?.colorHex.replaceAll('#', '');
+      if (hex == null || hex.length != 6) return AppConstants.goldColor;
+      try {
+        return Color(int.parse('FF$hex', radix: 16));
+      } catch (_) {
+        return AppConstants.goldColor;
+      }
+    }();
+
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: col.card,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: levelColor.withOpacity(0.55), width: 1.2),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Text(current?.emoji ?? '🎁', style: const TextStyle(fontSize: 30)),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(current?.name ?? 'New Gifter',
+                  style: GoogleFonts.playfairDisplay(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: col.text)),
+              const SizedBox(height: 2),
+              Text('$points gifter points so far',
+                  style: GoogleFonts.dmSans(fontSize: 11.5, color: col.muted)),
+            ]),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(colors: [levelColor, levelColor.withOpacity(0.75)]),
+              borderRadius: BorderRadius.circular(99),
+            ),
+            child: Text('LVL $level',
+                style: GoogleFonts.dmSans(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.black)),
+          ),
+        ]),
+        const SizedBox(height: 12),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(99),
+          child: LinearProgressIndicator(
+            value: progress,
+            minHeight: 7,
+            backgroundColor: col.border,
+            valueColor: AlwaysStoppedAnimation(levelColor),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          next == null
+              ? (current == null
+                  ? 'Send gifts to start climbing the gifter levels'
+                  : 'Maximum level reached — you are a Shabdika legend!')
+              : '${(next.minPoints - points).clamp(0, 1 << 31)} more points to ${next.emoji} ${next.name}',
+          style: GoogleFonts.dmSans(fontSize: 11, color: col.subtext),
+        ),
+      ]),
+    );
+  }
+
+  Widget _buildCoinTxRow(AppColors col, CoinTransactionItem tx) {
+    final credit = tx.amount >= 0;
+    final (icon, title) = switch (tx.kind) {
+      'purchase' => (Icons.add_shopping_cart_rounded, 'Purchased coins'),
+      'gift_sent' => (Icons.card_giftcard_rounded, 'Gift sent'),
+      'gift_received' => (Icons.redeem_rounded, 'Gift received'),
+      'boost_spent' => (Icons.rocket_launch_rounded, 'Boost'),
+      'shop_listing' => (Icons.storefront_rounded, 'Shop listing fee'),
+      'admin_grant' => (Icons.admin_panel_settings_rounded, 'Admin grant'),
+      'gold' => (Icons.workspace_premium_rounded, 'Gold membership'),
+      _ => (Icons.circle, 'Coins'),
+    };
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: col.card,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: col.border),
+      ),
+      child: Row(children: [
+        Container(
+          width: 36,
+          height: 36,
+          decoration: BoxDecoration(
+            color: credit
+                ? Colors.green.withOpacity(0.12)
+                : Colors.redAccent.withOpacity(0.10),
+            shape: BoxShape.circle,
+          ),
+          child: Icon(icon,
+              size: 17, color: credit ? Colors.green : Colors.redAccent),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(title,
+                style: GoogleFonts.dmSans(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.bold,
+                    color: col.text)),
+            if (tx.note != null && tx.note!.isNotEmpty)
+              Text(tx.note!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.dmSans(fontSize: 11, color: col.muted)),
+          ]),
+        ),
+        Text('${credit ? '+' : ''}${tx.amount}',
+            style: GoogleFonts.dmSans(
+                fontSize: 14,
+                fontWeight: FontWeight.bold,
+                color: credit ? Colors.green : Colors.redAccent)),
+      ]),
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // EARNINGS TAB
+  // ─────────────────────────────────────────────────────────────────────────
+
+  Widget _buildEarningsTab(AppColors col) {
+    final w = _wallet;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+      children: [
+        // Earnings hero
+        Container(
+          padding: const EdgeInsets.all(22),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              colors: [Color(0xFF2E7D32), Color(0xFF43A047)],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+            borderRadius: BorderRadius.circular(22),
+            boxShadow: [
+              BoxShadow(
+                  color: Colors.green.withOpacity(0.25),
+                  blurRadius: 16,
+                  offset: const Offset(0, 6)),
+            ],
+          ),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              const Icon(Icons.paid_rounded, color: Colors.white70, size: 18),
+              const SizedBox(width: 8),
+              Text('CREATOR EARNINGS',
+                  style: GoogleFonts.dmSans(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white70,
+                      letterSpacing: 2)),
+            ]),
+            const SizedBox(height: 10),
+            Text('\$${(w?.earningsBalanceUsd ?? 0).toStringAsFixed(2)}',
+                style: GoogleFonts.playfairDisplay(
+                    fontSize: 38,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white)),
+            const SizedBox(height: 2),
+            Text(
+                'available to withdraw • you keep ${_creatorSharePercent.toStringAsFixed(0)}% of every gift',
+                style: GoogleFonts.dmSans(fontSize: 12, color: Colors.white70)),
+            const SizedBox(height: 14),
+            Row(children: [
+              Expanded(child: _earnStat('Total Gifts', '${w?.totalGiftsReceived ?? 0}')),
+              const SizedBox(width: 10),
+              Expanded(
+                  child: _earnStat('Lifetime',
+                      '\$${(w?.totalEarningsUsd ?? 0).toStringAsFixed(2)}')),
+            ]),
+          ]),
+        ),
+        const SizedBox(height: 14),
+        SizedBox(
+          height: 52,
+          child: ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.green,
+              foregroundColor: Colors.white,
+              elevation: 3,
+              shape:
+                  RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            ),
+            onPressed: (w?.earningsBalanceUsd ?? 0) >= _minWithdrawalUsd
+                ? _openWithdrawSheet
+                : null,
+            icon: const Icon(Icons.request_quote_rounded, size: 20),
+            label: Text('Request Withdrawal',
+                style:
+                    GoogleFonts.dmSans(fontSize: 15, fontWeight: FontWeight.bold)),
+          ),
+        ),
+        if ((w?.earningsBalanceUsd ?? 0) < _minWithdrawalUsd)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+                'Minimum withdrawal is \$${_minWithdrawalUsd.toStringAsFixed(0)} — keep earning!',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.dmSans(fontSize: 11, color: col.muted)),
+          ),
+        const SizedBox(height: 18),
+
+        // Gifts received
+        Text('Gifts Received',
+            style: GoogleFonts.playfairDisplay(
+                fontSize: 17, fontWeight: FontWeight.bold, color: col.text)),
+        const SizedBox(height: 10),
+        if (_receivedGifts == null)
+          const Center(child: CircularProgressIndicator(color: AppConstants.goldColor))
+        else if (_receivedGifts!.isEmpty)
+          Container(
+            padding: const EdgeInsets.all(24),
+            decoration: BoxDecoration(
+                color: col.card,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: col.border)),
+            child: Center(
+                child: Text(
+                    'No gifts yet — keep publishing and your audience will shower you with love!',
+                    textAlign: TextAlign.center,
+                    style: GoogleFonts.dmSans(fontSize: 12.5, color: col.muted))),
+          )
+        else
+          ..._receivedGifts!.take(30).map((g) => _buildGiftRow(col, g)),
+        const SizedBox(height: 18),
+
+        // Withdrawal history
+        if (_withdrawals != null && _withdrawals!.isNotEmpty) ...[
+          Text('Withdrawal Requests',
+              style: GoogleFonts.playfairDisplay(
+                  fontSize: 17, fontWeight: FontWeight.bold, color: col.text)),
+          const SizedBox(height: 10),
+          ..._withdrawals!.map((wd) => _buildWithdrawalRow(col, wd)),
+          const SizedBox(height: 18),
+        ],
+      ],
+    );
+  }
+
+  Widget _earnStat(String label, String value) {
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+      decoration: BoxDecoration(
+        color: Colors.white.withOpacity(0.14),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(label,
+            style: GoogleFonts.dmSans(fontSize: 10.5, color: Colors.white70)),
+        const SizedBox(height: 2),
+        Text(value,
+            style: GoogleFonts.dmSans(
+                fontSize: 15, fontWeight: FontWeight.bold, color: Colors.white)),
+      ]),
+    );
+  }
+
+  Widget _buildGiftRow(AppColors col, GiftReceivedItem g) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: col.card,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: col.border),
+      ),
+      child: Row(children: [
+        Text(g.giftEmoji, style: const TextStyle(fontSize: 24)),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('${g.giftName} from ${g.senderName ?? 'a reader'}',
+                style: GoogleFonts.dmSans(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.bold,
+                    color: col.text)),
+            Text('${g.coinCost} coins',
+                style: GoogleFonts.dmSans(fontSize: 11, color: col.muted)),
+          ]),
+        ),
+        Text('+\$${g.creatorEarnedUsd.toStringAsFixed(2)}',
+            style: GoogleFonts.dmSans(
+                fontSize: 13, fontWeight: FontWeight.bold, color: Colors.green)),
+      ]),
+    );
+  }
+
+  Widget _buildWithdrawalRow(AppColors col, WithdrawalRequest wd) {
+    Color statusColor;
+    String statusLabel;
+    switch (wd.status) {
+      case 'pending':
+        statusColor = Colors.orange;
+        statusLabel = 'Pending review';
+      case 'paid':
+        statusColor = Colors.green;
+        statusLabel = 'Paid';
+      case 'rejected':
+        statusColor = Colors.redAccent;
+        statusLabel = 'Rejected';
+      default:
+        statusColor = Colors.blueGrey;
+        statusLabel = wd.status;
+    }
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: col.card,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: col.border),
+      ),
+      child: Row(children: [
+        Container(
+          width: 36,
+          height: 36,
+          decoration: BoxDecoration(
+            color: statusColor.withOpacity(0.12),
+            shape: BoxShape.circle,
+          ),
+          child: Icon(Icons.request_quote_rounded, size: 17, color: statusColor),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(
+                '\$${wd.amountUsd.toStringAsFixed(2)}${wd.localAmount > 0 ? ' (${wd.currency} ${wd.localAmount.toStringAsFixed(0)})' : ''}',
+                style: GoogleFonts.dmSans(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.bold,
+                    color: col.text)),
+            Text(statusLabel,
+                style: GoogleFonts.dmSans(fontSize: 11, color: statusColor)),
+            if (wd.adminNote != null && wd.adminNote!.isNotEmpty)
+              Text('Note: ${wd.adminNote}',
+                  style: GoogleFonts.dmSans(fontSize: 10.5, color: col.muted)),
+          ]),
+        ),
+      ]),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// BUY COINS SHEET — predefined packs only (USD prices)
+// ═══════════════════════════════════════════════════════════════════════════
+
+class _BuyCoinsSheet extends StatefulWidget {
+  final List<CoinPackage> packages;
+  final VoidCallback onPurchased;
+
+  const _BuyCoinsSheet({required this.packages, required this.onPurchased});
+
+  @override
+  State<_BuyCoinsSheet> createState() => _BuyCoinsSheetState();
+}
+
+class _BuyCoinsSheetState extends State<_BuyCoinsSheet> {
+  CoinPackage? _selected;
+  bool _purchasing = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _selected =
+        widget.packages.length > 1 ? widget.packages[1] : widget.packages.first;
+  }
+
+  Future<void> _purchase() async {
+    final pkg = _selected;
+    if (pkg == null || _purchasing) return;
+    setState(() {
+      _purchasing = true;
+      _error = null;
+    });
+    final (balance, error) = await CoinService.instance.purchaseCoins(pkg.id);
+    if (!mounted) return;
+    if (error != null) {
+      setState(() {
+        _purchasing = false;
+        _error = error;
+      });
+      return;
+    }
+    Navigator.of(context).pop();
+    widget.onPurchased();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(
+          '${pkg.coins} coins added to your wallet${balance != null ? ' — balance $balance' : ''}!'),
+      backgroundColor: Colors.green,
+      behavior: SnackBarBehavior.floating,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final col = AppColors.of(context);
+    return Container(
+      decoration: BoxDecoration(
+        color: col.surface,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
+      child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                      color: col.border,
+                      borderRadius: BorderRadius.circular(2))),
+            ),
+            const SizedBox(height: 14),
+            Text('Buy Coins',
+                style: GoogleFonts.playfairDisplay(
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold,
+                    color: col.text)),
+            Text(
+                'Choose a pack — coin amounts are fixed, prices shown in USD',
+                style: GoogleFonts.dmSans(fontSize: 11.5, color: col.muted)),
+            const SizedBox(height: 16),
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                  maxHeight: MediaQuery.of(context).size.height * 0.42),
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  ...widget.packages.map((p) {
+                    final sel = _selected?.id == p.id;
+                    return GestureDetector(
+                      onTap: () => setState(() => _selected = p),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 150),
+                        margin: const EdgeInsets.only(bottom: 10),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 14),
+                        decoration: BoxDecoration(
+                          color: sel
+                              ? AppConstants.goldColor.withOpacity(0.12)
+                              : col.inputFill,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(
+                              color: sel ? AppConstants.goldColor : col.border,
+                              width: sel ? 1.6 : 1),
+                        ),
+                        child: Row(children: [
+                          Container(
+                            width: 44,
+                            height: 44,
+                            decoration: const BoxDecoration(
+                              shape: BoxShape.circle,
+                              gradient: LinearGradient(colors: [
+                                AppConstants.goldColor,
+                                AppConstants.gold2Color
+                              ]),
+                            ),
+                            child: const Icon(Icons.monetization_on_rounded,
+                                color: Colors.white, size: 24),
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text('${p.coins} Coins',
+                                      style: GoogleFonts.dmSans(
+                                          fontSize: 14.5,
+                                          fontWeight: FontWeight.bold,
+                                          color: col.text)),
+                                  Text(
+                                      '≈ ${(p.coins * CoinService.instance.coinToUsd).toStringAsFixed(2)} USD value',
+                                      style: GoogleFonts.dmSans(
+                                          fontSize: 10.5, color: col.muted)),
+                                ]),
+                          ),
+                          Text('\$${p.displayPriceUsd.toStringAsFixed(2)}',
+                              style: GoogleFonts.playfairDisplay(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.bold,
+                                  color: sel
+                                      ? AppConstants.goldColor
+                                      : col.text)),
+                          const SizedBox(width: 8),
+                          Icon(
+                            sel
+                                ? Icons.check_circle_rounded
+                                : Icons.radio_button_unchecked_rounded,
+                            color: sel
+                                ? AppConstants.goldColor
+                                : col.border,
+                            size: 22,
+                          ),
+                        ]),
+                      ),
+                    );
+                  }),
+                ],
+              ),
+            ),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(_error!,
+                    style: GoogleFonts.dmSans(
+                        fontSize: 12, color: Colors.redAccent)),
+              ),
+            SizedBox(
+              width: double.infinity,
+              height: 52,
+              child: ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppConstants.goldColor,
+                  foregroundColor: Colors.black,
+                  elevation: 3,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16)),
+                ),
+                onPressed: _purchasing ? null : _purchase,
+                icon: _purchasing
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: Colors.black))
+                    : const Icon(Icons.payment_rounded, size: 20),
+                label: Text(
+                  _selected == null
+                      ? 'Select a pack'
+                      : 'Pay \$${_selected!.displayPriceUsd.toStringAsFixed(2)} — get ${_selected!.coins} coins',
+                  style: GoogleFonts.dmSans(
+                      fontWeight: FontWeight.bold, fontSize: 14),
+                ),
+              ),
+            ),
+          ]),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// WITHDRAW SHEET — bank transfer (server-validated), country-aware payout
+// ═══════════════════════════════════════════════════════════════════════════
+
+class _WithdrawSheet extends StatefulWidget {
+  final double availableUsd;
+  final double minUsd;
+  final VoidCallback onRequested;
+
+  const _WithdrawSheet(
+      {required this.availableUsd,
+      required this.minUsd,
+      required this.onRequested});
+
+  @override
+  State<_WithdrawSheet> createState() => _WithdrawSheetState();
+}
+
+class _WithdrawSheetState extends State<_WithdrawSheet> {
+  final _amountCtrl = TextEditingController();
+  final _detailsCtrl = TextEditingController();
+  String _country = 'IN'; // PK | IN | BD
+  bool _submitting = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _amountCtrl.dispose();
+    _detailsCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final amount = double.tryParse(_amountCtrl.text.trim());
+    if (amount == null || amount <= 0) {
+      setState(() => _error = 'Enter a valid amount');
+      return;
+    }
+    if (_detailsCtrl.text.trim().isEmpty) {
+      setState(() => _error = 'Enter your bank account details');
+      return;
+    }
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+    final error = await CoinService.instance.requestWithdrawal(
+        amount, 'bank_transfer', _detailsCtrl.text.trim(),
+        country: _country);
+    if (!mounted) return;
+    if (error != null) {
+      setState(() {
+        _submitting = false;
+        _error = error;
+      });
+      return;
+    }
+    Navigator.of(context).pop();
+    widget.onRequested();
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text(
+          'Withdrawal request submitted — the team will review it shortly.'),
+      backgroundColor: Colors.green,
+      behavior: SnackBarBehavior.floating,
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final col = AppColors.of(context);
+    return Padding(
+      padding:
+          EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      child: Container(
+        decoration: BoxDecoration(
+          color: col.surface,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        ),
+        padding: const EdgeInsets.fromLTRB(24, 14, 24, 28),
+        child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                        color: col.border,
+                        borderRadius: BorderRadius.circular(2))),
+              ),
+              const SizedBox(height: 14),
+              Text('Request Withdrawal',
+                  style: GoogleFonts.playfairDisplay(
+                      fontSize: 22,
+                      fontWeight: FontWeight.bold,
+                      color: col.text)),
+              Text(
+                  'Available: \$${widget.availableUsd.toStringAsFixed(2)} (minimum \$${widget.minUsd.toStringAsFixed(0)})',
+                  style: GoogleFonts.dmSans(fontSize: 12, color: col.muted)),
+              const SizedBox(height: 16),
+              TextField(
+                controller: _amountCtrl,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                style: GoogleFonts.dmSans(color: col.text),
+                decoration: InputDecoration(
+                  labelText: 'Amount (USD)',
+                  prefixText: '\$ ',
+                  labelStyle: GoogleFonts.dmSans(color: col.muted),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text('Payout country',
+                  style: GoogleFonts.dmSans(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.bold,
+                      color: col.subtext)),
+              const SizedBox(height: 4),
+              Row(children: [
+                for (final c in const [('IN', 'India ₹'), ('PK', 'Pakistan ₨'), ('BD', 'Bangladesh ৳')])
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(c.$2),
+                      selected: _country == c.$1,
+                      onSelected: (_) => setState(() => _country = c.$1),
+                    ),
+                  ),
+              ]),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _detailsCtrl,
+                maxLines: 2,
+                style: GoogleFonts.dmSans(color: col.text),
+                decoration: InputDecoration(
+                  labelText: 'Bank account details',
+                  hintText: 'Account holder, account number, bank, IFSC/IBAN',
+                  labelStyle: GoogleFonts.dmSans(color: col.muted),
+                ),
+              ),
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(_error!,
+                      style: GoogleFonts.dmSans(
+                          fontSize: 12, color: Colors.redAccent)),
+                ),
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                height: 50,
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.green,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16)),
+                  ),
+                  onPressed: _submitting ? null : _submit,
+                  icon: _submitting
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: Colors.white))
+                      : const Icon(Icons.send_rounded, size: 18),
+                  label: Text('Submit Request',
+                      style:
+                          GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Payouts are made via bank transfer. Your balance moves to "pending" while the team processes the request and is refunded automatically if rejected.',
+                style: GoogleFonts.dmSans(fontSize: 10.5, color: col.muted),
+              ),
+            ]),
+      ),
+    );
+  }
+}

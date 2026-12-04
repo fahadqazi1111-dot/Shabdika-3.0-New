@@ -24,6 +24,11 @@ import '../../screens/admin/monthly_awards_admin_page.dart';
 import '../../screens/admin/certificates_admin_page.dart';
 import '../../screens/admin/age_review_admin_page.dart'; // Task 54
 import '../../screens/admin/bgm_admin_page.dart'; // Task 55 — admin-managed BGM
+// Shabdika 3.0 — coin economy admin sections
+import '../../screens/admin/coin_store_admin_page.dart';
+import '../../screens/admin/boost_plans_admin_page.dart';
+import '../../screens/admin/withdrawals_admin_page.dart';
+import '../../screens/admin/shop_products_admin_page.dart';
 
 class AdminDashboardScreen extends StatefulWidget {
   final bool isSuperAdmin;
@@ -47,7 +52,7 @@ class AdminDashboardScreen extends StatefulWidget {
   State<AdminDashboardScreen> createState() => _AdminDashboardScreenState();
 }
 
-enum AdminPage { overview, reports, users, challenges, adminManagement, evergreen, content, announcements, sendNotification, topUsers, competitions, monthlyAwards, certificates, ageReview, bgm, wallpapers }
+enum AdminPage { overview, reports, users, challenges, adminManagement, evergreen, content, announcements, sendNotification, topUsers, competitions, monthlyAwards, certificates, ageReview, bgm, wallpapers, coinStore, boostPlans, withdrawals, shopProducts }
 
 /// Task 64 — human-readable labels for the staff access grid. Whatever is
 /// ticked is exactly what that admin/moderator can open in the dashboard.
@@ -333,7 +338,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       case AdminPage.challenges: return "Challenges";
       case AdminPage.adminManagement: return "Admin Management";
       case AdminPage.evergreen: return "Evergreen Posts";
-      case AdminPage.content: return "Reels & Photos";
+      case AdminPage.content: return "Bites & Photos";
       case AdminPage.announcements: return "Announcements";
       case AdminPage.sendNotification: return "Send Notification";
       case AdminPage.topUsers: return "Top Users";
@@ -343,6 +348,10 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       case AdminPage.ageReview: return "Age-Restricted Review";
       case AdminPage.bgm: return "Background Music";
       case AdminPage.wallpapers: return "Mood Wallpapers";
+      case AdminPage.coinStore: return "Coin Store Management";
+      case AdminPage.boostPlans: return "Boost Plans";
+      case AdminPage.withdrawals: return "Withdrawals & Earnings";
+      case AdminPage.shopProducts: return "Shop Products";
     }
   }
 
@@ -402,7 +411,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                   if (_isSuperAdmin)
                     _buildDrawerItem(AdminPage.adminManagement, Icons.manage_accounts_rounded, "Admin Management"),
                   _buildDrawerItem(AdminPage.evergreen, Icons.auto_awesome_rounded, "Evergreen Posts"),
-                  _buildDrawerItem(AdminPage.content, Icons.movie_filter_rounded, "Reels & Photos"),
+                  _buildDrawerItem(AdminPage.content, Icons.movie_filter_rounded, "Bites & Photos"),
                   _buildDrawerItem(AdminPage.announcements, Icons.campaign_rounded, "Announcements"),
                   if (_isSuperAdmin || _hasRole('users'))
                     _buildDrawerItem(AdminPage.sendNotification, Icons.notifications_active_rounded, "Send Notification"),
@@ -417,6 +426,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                     _buildDrawerItem(AdminPage.bgm, Icons.library_music_rounded, "Background Music"),
                     // Task 66 — admin-managed mood wallpapers (poetry editor)
                     _buildDrawerItem(AdminPage.wallpapers, Icons.wallpaper_rounded, "Mood Wallpapers"),
+                    // Shabdika 3.0 — coin economy management
+                    _buildDrawerItem(AdminPage.coinStore, Icons.monetization_on_rounded, "Coin Store Management"),
+                    _buildDrawerItem(AdminPage.boostPlans, Icons.rocket_launch_rounded, "Boost Plans"),
+                    _buildDrawerItem(AdminPage.withdrawals, Icons.request_quote_rounded, "Withdrawals & Earnings"),
+                    _buildDrawerItem(AdminPage.shopProducts, Icons.storefront_rounded, "Shop Products"),
                 ],
               ),
             ),
@@ -519,6 +533,14 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         return const BgmAdminPage();
       case AdminPage.wallpapers:
         return const WallpapersAdminPage();
+      case AdminPage.coinStore:
+        return const CoinStoreAdminPage();
+      case AdminPage.boostPlans:
+        return const BoostPlansAdminPage();
+      case AdminPage.withdrawals:
+        return const WithdrawalsAdminPage();
+      case AdminPage.shopProducts:
+        return const ShopProductsAdminPage();
     }
   }
 
@@ -2235,7 +2257,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
               SegmentedButton<String>(
                 segments: const [
                   ButtonSegment(value: 'All', label: Text("All")),
-                  ButtonSegment(value: 'Reels', label: Text("Reels"), icon: Icon(Icons.movie_rounded, size: 14)),
+                  ButtonSegment(value: 'Reels', label: Text("Bites"), icon: Icon(Icons.movie_rounded, size: 14)),
                   ButtonSegment(value: 'Photos', label: Text("Photos"), icon: Icon(Icons.image_rounded, size: 14)),
                 ],
                 selected: {_contentFilter},

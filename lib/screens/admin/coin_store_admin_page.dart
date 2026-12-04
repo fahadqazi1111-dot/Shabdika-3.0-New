@@ -1,0 +1,966 @@
+// ignore_for_file: use_build_context_synchronously
+
+import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../../models/commerce_models.dart';
+import '../../utils/app_theme.dart';
+import '../../utils/constants.dart';
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Shabdika 3.0 — ADMIN: Coin Store Management
+//
+// One centralized section for the entire coin economy, wired to the deployed
+// admin RPCs:
+//   • Gifts tab     — admin_upsert_gift / admin_delete_gift (coin_price,
+//                     animation, sidebar placement, sort)
+//   • Packs tab     — admin_upsert_coin_pack / admin_delete_coin_pack
+//                     (coins, USD price, sort)
+//   • Settings tab  — admin_finance_settings_set (USD value of one coin,
+//                     creator commission %, shop listing fee, min withdrawal)
+//   • Purchases tab — coin_purchases queue with approve / reject
+// ═══════════════════════════════════════════════════════════════════════════
+
+class CoinStoreAdminPage extends StatefulWidget {
+  const CoinStoreAdminPage({super.key});
+
+  @override
+  State<CoinStoreAdminPage> createState() => _CoinStoreAdminPageState();
+}
+
+class _CoinStoreAdminPageState extends State<CoinStoreAdminPage>
+    with SingleTickerProviderStateMixin {
+  late final TabController _tabs = TabController(length: 4, vsync: this);
+
+  List<GiftItem>? _gifts;
+  List<CoinPackage>? _packs;
+  List<Map<String, dynamic>>? _purchases;
+  Map<String, String> _settings = {};
+  double _coinToUsd = 0.0108;
+  bool _loading = true;
+  String? _busyId;
+
+  final _sb = Supabase.instance.client;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    _tabs.addListener(() {
+      if (mounted) setState(() {});
+    });
+  }
+
+  Future<void> _load() async {
+    try {
+      final rows = await Future.wait([
+        _sb.from('gifts').select().order('sort', ascending: true),
+        _sb.from('coin_packs').select().order('sort', ascending: true),
+        _sb.from('coin_purchases').select().order('created_at', ascending: false).limit(50),
+        _sb.from('v3_settings').select('key,value'),
+      ]);
+      final settingsMap = <String, String>{};
+      for (final r in (rows[3] as List).cast<Map<String, dynamic>>()) {
+        settingsMap[r['key'].toString()] = r['value']?.toString() ?? '';
+      }
+      if (!mounted) return;
+      final usdRate =
+          double.tryParse(settingsMap['finance_coin_to_usd'] ?? '') ?? 0.0108;
+      setState(() {
+        _gifts = (rows[0] as List)
+            .map((r) => GiftItem.fromSupabase(Map<String, dynamic>.from(r)))
+            .toList();
+        _packs = (rows[1] as List)
+            .map((r) =>
+                CoinPackage.fromSupabase(Map<String, dynamic>.from(r), coinToUsd: usdRate))
+            .toList();
+        _purchases = (rows[2] as List)
+            .map((r) => Map<String, dynamic>.from(r))
+            .toList();
+        _settings = settingsMap;
+        _coinToUsd = usdRate;
+        _loading = false;
+      });
+    } catch (e) {
+      debugPrint('CoinStoreAdmin load: $e');
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  void _toast(String msg, {bool error = false}) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(msg),
+      backgroundColor: error ? Colors.redAccent : AppConstants.inkColor,
+      behavior: SnackBarBehavior.floating,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final col = AppColors.of(context);
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('Coin Store Management',
+              style: GoogleFonts.playfairDisplay(
+                  fontSize: 20, fontWeight: FontWeight.bold, color: col.text)),
+          const SizedBox(height: 2),
+          Text('Gifts • coin packs • pricing & commission • purchases',
+              style: GoogleFonts.dmSans(fontSize: 11, color: col.muted)),
+        ]),
+      ),
+      TabBar(
+        controller: _tabs,
+        isScrollable: true,
+        labelColor: col.text,
+        unselectedLabelColor: col.muted,
+        indicatorColor: AppConstants.goldColor,
+        labelStyle:
+            GoogleFonts.dmSans(fontSize: 12.5, fontWeight: FontWeight.bold),
+        tabs: const [
+          Tab(text: 'Gifts'),
+          Tab(text: 'Coin Packs'),
+          Tab(text: 'Settings'),
+          Tab(text: 'Purchases'),
+        ],
+      ),
+      Expanded(
+        child: _loading
+            ? const Center(
+                child:
+                    CircularProgressIndicator(color: AppConstants.goldColor))
+            : TabBarView(
+                controller: _tabs,
+                children: [
+                  _buildGiftsTab(col),
+                  _buildPacksTab(col),
+                  _buildSettingsTab(col),
+                  _buildPurchasesTab(col),
+                ],
+              ),
+      ),
+    ]);
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // GIFTS
+  // ─────────────────────────────────────────────────────────────────────────
+
+  Widget _buildGiftsTab(AppColors col) {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        _AddButton(label: 'Add Gift', onTap: () => _editGift(null)),
+        const SizedBox(height: 12),
+        if (_gifts!.isEmpty)
+          _emptyBox(col, 'No gifts yet — add the first one above')
+        else
+          ..._gifts!.map((g) => _buildGiftRow(col, g)),
+      ],
+    );
+  }
+
+  Widget _buildGiftRow(AppColors col, GiftItem g) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: col.card,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: col.border),
+      ),
+      child: Row(children: [
+        Text(g.emoji, style: const TextStyle(fontSize: 26)),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(g.name,
+                style: GoogleFonts.dmSans(
+                    fontSize: 14,
+                    fontWeight: FontWeight.bold,
+                    color: col.text)),
+            const SizedBox(height: 2),
+            Row(children: [
+              const Icon(Icons.monetization_on_rounded,
+                  size: 13, color: AppConstants.goldColor),
+              const SizedBox(width: 4),
+              Text('${g.coinCost} coins',
+                  style: GoogleFonts.dmSans(fontSize: 12, color: col.muted)),
+              if (g.animation != null && g.animation!.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                Text('• ${g.animation}',
+                    style: GoogleFonts.dmSans(fontSize: 10.5, color: col.muted)),
+              ],
+            ]),
+          ]),
+        ),
+        _statusPill(col, g.isActive ? 'Active' : 'Hidden',
+            g.isActive ? Colors.green : Colors.orange),
+        IconButton(
+          icon: _busyId == g.id
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.edit_rounded, size: 20),
+          color: col.subtext,
+          onPressed: _busyId == g.id ? null : () => _editGift(g),
+        ),
+        IconButton(
+          icon: const Icon(Icons.delete_rounded, size: 20),
+          color: Colors.red.shade400,
+          onPressed: () => _deleteGift(g),
+        ),
+      ]),
+    );
+  }
+
+  Future<void> _editGift(GiftItem? existing) async {
+    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    final emojiCtrl = TextEditingController(text: existing?.emoji ?? '🎁');
+    final priceCtrl =
+        TextEditingController(text: existing != null ? '${existing.coinCost}' : '10');
+    final animCtrl =
+        TextEditingController(text: existing?.animation ?? '');
+    final orderCtrl =
+        TextEditingController(text: existing != null ? '${existing.sortOrder}' : '0');
+    bool active = existing?.isActive ?? true;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Text(existing == null ? 'Add Gift' : 'Edit Gift',
+              style: GoogleFonts.playfairDisplay(
+                  fontSize: 19, fontWeight: FontWeight.bold)),
+          content: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(labelText: 'Gift name'),
+              ),
+              const SizedBox(height: 10),
+              Row(children: [
+                SizedBox(
+                  width: 80,
+                  child: TextField(
+                    controller: emojiCtrl,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 22),
+                    decoration: const InputDecoration(labelText: 'Emoji'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextField(
+                    controller: priceCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration:
+                        const InputDecoration(labelText: 'Coin price'),
+                  ),
+                ),
+              ]),
+              const SizedBox(height: 10),
+              TextField(
+                controller: animCtrl,
+                decoration: const InputDecoration(
+                    labelText: 'Animation (optional) — e.g. hearts, stars'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: orderCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'Sort order'),
+              ),
+              const SizedBox(height: 6),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text('Active', style: GoogleFonts.dmSans(fontSize: 14)),
+                value: active,
+                activeColor: AppConstants.goldColor,
+                onChanged: (v) => setD(() => active = v),
+              ),
+            ]),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel')),
+            ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                    backgroundColor: AppConstants.goldColor,
+                    foregroundColor: Colors.black),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Save')),
+          ],
+        ),
+      ),
+    );
+    if (ok != true) return;
+
+    final name = nameCtrl.text.trim();
+    final price = int.tryParse(priceCtrl.text.trim());
+    if (name.isEmpty || price == null || price < 1) {
+      _toast('Name and a coin price of at least 1 are required', error: true);
+      return;
+    }
+    setState(() => _busyId = existing?.id ?? 'new');
+    try {
+      await _sb.rpc('admin_upsert_gift', params: {
+        'p_id': existing?.id,
+        'p_name': name,
+        'p_emoji': emojiCtrl.text.trim().isEmpty ? '🎁' : emojiCtrl.text.trim(),
+        'p_coin_price': price,
+        'p_animation':
+            animCtrl.text.trim().isEmpty ? null : animCtrl.text.trim(),
+        'p_is_active': active,
+        'p_sort': int.tryParse(orderCtrl.text.trim()) ?? 0,
+      });
+      _toast(existing == null ? 'Gift added' : 'Gift updated');
+      await _load();
+    } catch (e) {
+      _toast('Save failed: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _busyId = null);
+    }
+  }
+
+  Future<void> _deleteGift(GiftItem g) async {
+    final ok = await _confirmDelete(
+        'Delete ${g.emoji} ${g.name}?',
+        'Gifts already sent keep their history — only the catalog entry is removed.');
+    if (!ok) return;
+    try {
+      await _sb.rpc('admin_delete_gift', params: {'p_id': g.id});
+      _toast('Gift deleted');
+      _load();
+    } catch (e) {
+      _toast('Delete failed: $e', error: true);
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // COIN PACKS
+  // ─────────────────────────────────────────────────────────────────────────
+
+  Widget _buildPacksTab(AppColors col) {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        _AddButton(label: 'Add Pack', onTap: () => _editPack(null)),
+        const SizedBox(height: 12),
+        if (_packs!.isEmpty)
+          _emptyBox(col, 'No coin packs yet — users cannot buy coins until one exists')
+        else
+          ..._packs!.map((p) => _buildPackRow(col, p)),
+      ],
+    );
+  }
+
+  Widget _buildPackRow(AppColors col, CoinPackage p) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: col.card,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: col.border),
+      ),
+      child: Row(children: [
+        Container(
+          width: 42,
+          height: 42,
+          decoration: const BoxDecoration(
+            shape: BoxShape.circle,
+            gradient: LinearGradient(
+                colors: [AppConstants.goldColor, AppConstants.gold2Color]),
+          ),
+          child: const Icon(Icons.monetization_on_rounded,
+              color: Colors.white, size: 22),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('${p.id} — ${p.coins} coins',
+                style: GoogleFonts.dmSans(
+                    fontSize: 14,
+                    fontWeight: FontWeight.bold,
+                    color: col.text)),
+            const SizedBox(height: 2),
+            Text(
+                p.priceUsd > 0
+                    ? '\$${p.priceUsd.toStringAsFixed(2)} (admin-set)'
+                    : 'auto \$${
+                        (p.coins * _coinToUsd).toStringAsFixed(2)
+                      } (coins × rate)',
+                style: GoogleFonts.dmSans(fontSize: 12, color: col.muted)),
+          ]),
+        ),
+        _statusPill(col, p.isActive ? 'Active' : 'Hidden',
+            p.isActive ? Colors.green : Colors.orange),
+        IconButton(
+          icon: _busyId == p.id
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.edit_rounded, size: 20),
+          color: col.subtext,
+          onPressed: _busyId == p.id ? null : () => _editPack(p),
+        ),
+        IconButton(
+          icon: const Icon(Icons.delete_rounded, size: 20),
+          color: Colors.red.shade400,
+          onPressed: () => _deletePack(p),
+        ),
+      ]),
+    );
+  }
+
+  Future<void> _editPack(CoinPackage? existing) async {
+    final idCtrl = TextEditingController(text: existing?.id ?? '');
+    final coinsCtrl =
+        TextEditingController(text: existing != null ? '${existing.coins}' : '100');
+    final usdCtrl = TextEditingController(
+        text: existing != null && existing.priceUsd > 0
+            ? existing.priceUsd.toStringAsFixed(2)
+            : (100 * _coinToUsd).toStringAsFixed(2));
+    final orderCtrl =
+        TextEditingController(text: existing != null ? '${existing.sortOrder}' : '0');
+    bool active = existing?.isActive ?? true;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Text(existing == null ? 'Add Coin Pack' : 'Edit Coin Pack',
+              style: GoogleFonts.playfairDisplay(
+                  fontSize: 19, fontWeight: FontWeight.bold)),
+          content: SingleChildScrollView(
+            child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: idCtrl,
+                    enabled: existing == null,
+                    decoration: const InputDecoration(
+                        labelText: 'Pack ID',
+                        helperText: 'Text key, e.g. coins_250'),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: coinsCtrl,
+                    keyboardType: TextInputType.number,
+                    onChanged: (_) {
+                      final coins = int.tryParse(coinsCtrl.text);
+                      if (coins != null) {
+                        usdCtrl.text = (coins * _coinToUsd).toStringAsFixed(2);
+                      }
+                    },
+                    decoration: const InputDecoration(
+                        labelText: 'Coins in pack'),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: usdCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                        labelText: 'Price (USD)',
+                        helperText:
+                            'Auto-suggested from the coin rate — set 0 to use the rate'),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: orderCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration:
+                        const InputDecoration(labelText: 'Sort order'),
+                  ),
+                  const SizedBox(height: 6),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text('Visible to users',
+                        style: GoogleFonts.dmSans(fontSize: 14)),
+                    value: active,
+                    activeColor: AppConstants.goldColor,
+                    onChanged: (v) => setD(() => active = v),
+                  ),
+                ]),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel')),
+            ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                    backgroundColor: AppConstants.goldColor,
+                    foregroundColor: Colors.black),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Save')),
+          ],
+        ),
+      ),
+    );
+    if (ok != true) return;
+
+    final packId = idCtrl.text.trim();
+    final coins = int.tryParse(coinsCtrl.text.trim());
+    final usd = double.tryParse(usdCtrl.text.trim());
+    if (packId.isEmpty || coins == null || coins < 1 || usd == null || usd < 0) {
+      _toast('Pack ID, coins and a USD price are required', error: true);
+      return;
+    }
+    setState(() => _busyId = packId);
+    try {
+      await _sb.rpc('admin_upsert_coin_pack', params: {
+        'p_id': packId,
+        'p_coins': coins,
+        'p_price_usd': usd,
+        'p_is_active': active,
+        'p_sort': int.tryParse(orderCtrl.text.trim()) ?? 0,
+      });
+      _toast(existing == null ? 'Pack created' : 'Pack updated');
+      await _load();
+    } catch (e) {
+      _toast('Save failed: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _busyId = null);
+    }
+  }
+
+  Future<void> _deletePack(CoinPackage p) async {
+    final ok = await _confirmDelete('Delete the ${p.id} pack?',
+        'Users will no longer see this pack in the Buy Coins screen.');
+    if (!ok) return;
+    try {
+      await _sb.rpc('admin_delete_coin_pack', params: {'p_id': p.id});
+      _toast('Pack deleted');
+      _load();
+    } catch (e) {
+      _toast('Delete failed: $e', error: true);
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // SETTINGS — admin_finance_settings_set
+  // ─────────────────────────────────────────────────────────────────────────
+
+  Widget _buildSettingsTab(AppColors col) {
+    String s(String key, String fallback) =>
+        (_settings[key]?.isNotEmpty == true) ? _settings[key]! : fallback;
+    final creatorShare = double.tryParse(s('finance_revenue_share_percent', '60')) ?? 60;
+    final platformShare = double.tryParse(s('finance_platform_commission_percent', '40')) ?? 40;
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        _settingCard(
+          col,
+          icon: Icons.currency_exchange_rounded,
+          title: 'USD value of one coin',
+          subtitle:
+              'Every price is displayed in USD using this rate.\nCurrent: ${s('finance_coin_to_usd', '0.0108')} USD per coin',
+          onTap: () => _editFinanceSetting('finance_coin_to_usd',
+              'USD value of one coin', 'e.g. 0.0108'),
+        ),
+        const SizedBox(height: 12),
+        _settingCard(
+          col,
+          icon: Icons.percent_rounded,
+          title: 'Creator commission (gift USD share)',
+          subtitle:
+              'Share of each gift\'s USD value credited to the creator — the platform keeps the rest.\nCurrent: creator ${creatorShare.toStringAsFixed(0)}%',
+          onTap: () => _editFinanceSetting('finance_revenue_share_percent',
+              'Creator commission %', 'e.g. 60'),
+        ),
+        const SizedBox(height: 12),
+        _settingCard(
+          col,
+          icon: Icons.workspace_premium_rounded,
+          title: 'Platform commission percent',
+          subtitle:
+              'Reference mirror of the platform/admin share.\nCurrent: ${platformShare.toStringAsFixed(0)}%',
+          onTap: () => _editFinanceSetting(
+              'finance_platform_commission_percent', 'Platform commission %',
+              'e.g. 40'),
+        ),
+        const SizedBox(height: 12),
+        _settingCard(
+          col,
+          icon: Icons.storefront_rounded,
+          title: 'Shop product listing fee',
+          subtitle:
+              'Coins charged to list one product in the Shabdika Shop.\nCurrent: ${s('shop_listing_coins', '100')} coins',
+          onTap: () => _editFinanceSetting(
+              'shop_listing_coins', 'Shop listing fee (coins)', 'e.g. 100'),
+        ),
+        const SizedBox(height: 12),
+        _settingCard(
+          col,
+          icon: Icons.request_quote_rounded,
+          title: 'Minimum withdrawal (USD)',
+          subtitle:
+              'Smallest withdrawal a creator can request.\nCurrent: \$${s('finance_min_withdrawal_usd', '10')}',
+          onTap: () => _editFinanceSetting('finance_min_withdrawal_usd',
+              'Minimum withdrawal (USD)', 'e.g. 10'),
+        ),
+        const SizedBox(height: 12),
+        _settingCard(
+          col,
+          icon: Icons.currency_rupee_rounded,
+          title: 'Gift coin credit split',
+          subtitle:
+              'Coin credits when a gift is sent — recipient / platform / admin.\nCurrent: ${s('gift_split_recipient', '70')}% / ${s('gift_split_platform', '30')}% / ${s('gift_split_admin', '0')}%',
+          onTap: _editGiftSplit,
+        ),
+      ],
+    );
+  }
+
+  Future<void> _editFinanceSetting(String key, String title, String hint) async {
+    final ctrl = TextEditingController(text: _settings[key] ?? '');
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text(title,
+            style: GoogleFonts.playfairDisplay(
+                fontSize: 18, fontWeight: FontWeight.bold)),
+        content: TextField(
+          controller: ctrl,
+          keyboardType: TextInputType.number,
+          decoration: InputDecoration(hintText: hint),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                  backgroundColor: AppConstants.goldColor,
+                  foregroundColor: Colors.black),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Save')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final value = ctrl.text.trim();
+    if (value.isEmpty || double.tryParse(value) == null) {
+      _toast('Enter a valid number', error: true);
+      return;
+    }
+    try {
+      await _sb.rpc('admin_finance_settings_set',
+          params: {'p_settings': {key: value}});
+      _toast('Saved');
+      _load();
+    } catch (e) {
+      _toast('Save failed: $e', error: true);
+    }
+  }
+
+  Future<void> _editGiftSplit() async {
+    final recCtrl =
+        TextEditingController(text: _settings['gift_split_recipient'] ?? '70');
+    final platCtrl =
+        TextEditingController(text: _settings['gift_split_platform'] ?? '30');
+    final adminCtrl =
+        TextEditingController(text: _settings['gift_split_admin'] ?? '0');
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Gift coin credit split',
+            style: GoogleFonts.playfairDisplay(
+                fontSize: 18, fontWeight: FontWeight.bold)),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          TextField(
+              controller: recCtrl,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'Recipient %')),
+          const SizedBox(height: 8),
+          TextField(
+              controller: platCtrl,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'Platform %')),
+          const SizedBox(height: 8),
+          TextField(
+              controller: adminCtrl,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'Admin %')),
+        ]),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                  backgroundColor: AppConstants.goldColor,
+                  foregroundColor: Colors.black),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Save')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final rec = int.tryParse(recCtrl.text.trim()) ?? -1;
+    final plat = int.tryParse(platCtrl.text.trim()) ?? -1;
+    final admin = int.tryParse(adminCtrl.text.trim()) ?? -1;
+    if (rec < 0 || plat < 0 || admin < 0 || rec + plat + admin != 100) {
+      _toast('The three percentages must add up to 100', error: true);
+      return;
+    }
+    try {
+      await _sb.rpc('admin_finance_settings_set', params: {
+        'p_settings': {
+          'gift_split_recipient': '$rec',
+          'gift_split_platform': '$plat',
+          'gift_split_admin': '$admin',
+        }
+      });
+      _toast('Split saved');
+      _load();
+    } catch (e) {
+      _toast('Save failed: $e', error: true);
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // PURCHASES (IAP / manual coin purchase queue)
+  // ─────────────────────────────────────────────────────────────────────────
+
+  Widget _buildPurchasesTab(AppColors col) {
+    final pending =
+        _purchases?.where((p) => p['status'] == 'pending').toList() ?? [];
+    final others =
+        _purchases?.where((p) => p['status'] != 'pending').toList() ?? [];
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Text('Pending approvals',
+            style: GoogleFonts.playfairDisplay(
+                fontSize: 16, fontWeight: FontWeight.bold, color: col.text)),
+        const SizedBox(height: 10),
+        if (pending.isEmpty)
+          _emptyBox(col, 'No pending coin purchases')
+        else
+          ...pending.map((p) => _buildPurchaseRow(col, p, pendingRow: true)),
+        const SizedBox(height: 18),
+        if (others.isNotEmpty) ...[
+          Text('Recent history',
+              style: GoogleFonts.playfairDisplay(
+                  fontSize: 16, fontWeight: FontWeight.bold, color: col.text)),
+          const SizedBox(height: 10),
+          ...others.take(20).map((p) => _buildPurchaseRow(col, p)),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildPurchaseRow(AppColors col, Map<String, dynamic> p,
+      {bool pendingRow = false}) {
+    final coins = p['coins'] as int? ?? 0;
+    final product = p['product_id']?.toString() ?? '';
+    final status = p['status']?.toString() ?? '';
+    final id = p['id'].toString();
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: col.card,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+            color: pendingRow ? Colors.orange.withOpacity(0.5) : col.border,
+            width: pendingRow ? 1.3 : 1),
+      ),
+      child: Row(children: [
+        Container(
+          width: 40,
+          height: 40,
+          decoration: const BoxDecoration(
+            shape: BoxShape.circle,
+            gradient: LinearGradient(
+                colors: [AppConstants.goldColor, AppConstants.gold2Color]),
+          ),
+          child: const Icon(Icons.monetization_on_rounded,
+              color: Colors.white, size: 20),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('$coins coins • ${p['platform'] ?? ''}',
+                style: GoogleFonts.dmSans(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.bold,
+                    color: col.text)),
+            Text('${p['uid'] ?? ''} • $product',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.dmSans(fontSize: 10.5, color: col.muted)),
+          ]),
+        ),
+        if (pendingRow) ...[
+          IconButton(
+            icon: const Icon(Icons.close_rounded, color: Colors.redAccent),
+            onPressed: () => _processPurchase(id, false),
+          ),
+          IconButton(
+            icon: const Icon(Icons.check_rounded, color: Colors.green),
+            onPressed: () => _processPurchase(id, true),
+          ),
+        ] else
+          _statusPill(col, status.toUpperCase(),
+              status == 'approved' ? Colors.green : Colors.blueGrey),
+      ]),
+    );
+  }
+
+  Future<void> _processPurchase(String id, bool approve) async {
+    try {
+      await _sb.rpc(
+          approve ? 'admin_approve_coin_purchase' : 'admin_reject_coin_purchase',
+          params: {'p_purchase_id': id});
+      _toast(approve ? 'Purchase approved — coins credited' : 'Purchase rejected');
+      _load();
+    } catch (e) {
+      _toast('Action failed: $e', error: true);
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // SHARED
+  // ─────────────────────────────────────────────────────────────────────────
+
+  Widget _settingCard(AppColors col,
+      {required IconData icon,
+      required String title,
+      required String subtitle,
+      required VoidCallback onTap}) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: col.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: col.border),
+      ),
+      child: Row(children: [
+        Container(
+          width: 42,
+          height: 42,
+          decoration: BoxDecoration(
+            color: AppConstants.goldColor.withOpacity(0.12),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Icon(icon, color: AppConstants.goldColor, size: 21),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title,
+                    style: GoogleFonts.dmSans(
+                        fontSize: 14,
+                        fontWeight: FontWeight.bold,
+                        color: col.text)),
+                const SizedBox(height: 4),
+                Text(subtitle,
+                    style: GoogleFonts.dmSans(
+                        fontSize: 11.5, color: col.muted, height: 1.4)),
+              ]),
+        ),
+        IconButton(
+          icon: const Icon(Icons.edit_rounded, size: 20),
+          color: col.subtext,
+          onPressed: onTap,
+        ),
+      ]),
+    );
+  }
+
+  Widget _statusPill(AppColors col, String label, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.12),
+        borderRadius: BorderRadius.circular(99),
+      ),
+      child: Text(label,
+          style: GoogleFonts.dmSans(
+              fontSize: 10.5, fontWeight: FontWeight.bold, color: color)),
+    );
+  }
+
+  Widget _emptyBox(AppColors col, String msg) {
+    return Container(
+      padding: const EdgeInsets.all(24),
+      decoration: BoxDecoration(
+          color: col.card,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: col.border)),
+      child: Center(
+          child: Text(msg,
+              textAlign: TextAlign.center,
+              style: GoogleFonts.dmSans(fontSize: 12.5, color: col.muted))),
+    );
+  }
+
+  Future<bool> _confirmDelete(String title, String body) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text(title,
+            style: GoogleFonts.playfairDisplay(
+                fontSize: 18, fontWeight: FontWeight.bold)),
+        content: Text(body, style: GoogleFonts.dmSans(fontSize: 13)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: TextButton.styleFrom(foregroundColor: Colors.redAccent),
+              child: const Text('Delete')),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+}
+
+class _AddButton extends StatelessWidget {
+  final String label;
+  final VoidCallback onTap;
+  const _AddButton({required this.label, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: double.infinity,
+      height: 46,
+      child: ElevatedButton.icon(
+        style: ElevatedButton.styleFrom(
+          backgroundColor: AppConstants.goldColor,
+          foregroundColor: Colors.black,
+          elevation: 0,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+        onPressed: onTap,
+        icon: const Icon(Icons.add_rounded, size: 20),
+        label: Text(label,
+            style:
+                GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 14)),
+      ),
+    );
+  }
+}

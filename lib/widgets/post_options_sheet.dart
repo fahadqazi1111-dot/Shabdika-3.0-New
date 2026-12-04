@@ -6,11 +6,13 @@ import '../services/auth_service.dart';
 import '../utils/constants.dart';
 import '../utils/app_theme.dart';
 import '../screens/edit_post_screen.dart';
+import 'reel_download_banner.dart'; // Shabdika 3.0: Download Bite
 
 /// Shared post options bottom sheet — used by HomeFeedScreen, PostDetailScreen,
 /// and any future screen that displays posts. Handles:
 ///   - Owner: Edit, Make Private/Public (optional), Publish Draft (optional), Delete
 ///   - Non-owner: Report (with reason picker), Block User, Hide
+///   - Bites: Download Bite (Shabdika 3.0 — watermark + @username burned in)
 class PostOptionsSheet {
   PostOptionsSheet._();
 
@@ -57,6 +59,53 @@ class PostOptionsSheet {
                 ),
               ),
               const SizedBox(height: 20),
+
+              // ── Shabdika 3.0 — Download Bite (reels only, owner + viewers) ──
+              // Lives in the three-dot menu; burns the Shabdika watermark
+              // (bottom-left) and the creator's @username (bottom-right).
+              if (post.type == 'reel' && (post.videoUrl ?? '').isNotEmpty)
+                ListenableBuilder(
+                  listenable: ReelDownloadController.instance,
+                  builder: (context, _) {
+                    final c = ReelDownloadController.instance;
+                    final busy = c.busy && c.reelId == post.id;
+                    return ListTile(
+                      leading: Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                            color: AppConstants.goldColor.withValues(alpha: 0.12),
+                            shape: BoxShape.circle),
+                        child: busy
+                            ? const SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: AppConstants.goldColor))
+                            : const Icon(Icons.download_rounded,
+                                color: AppConstants.goldColor),
+                      ),
+                      title: Text(
+                        busy ? "Saving Bite..." : "Download Bite",
+                        style: GoogleFonts.dmSans(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 15,
+                            color: col.text),
+                      ),
+                      subtitle: Text(
+                        "Watermark + @username burned in",
+                        style: GoogleFonts.dmSans(
+                            fontSize: 12, color: AppColors.of(context).muted),
+                      ),
+                      onTap: busy
+                          ? () {}
+                          : () {
+                              Navigator.pop(sheetCtx);
+                              ReelDownloadController.instance.start(post);
+                            },
+                    );
+                  },
+                ),
 
               if (isOwn) ...[
                 // ── Edit ────────────────────────────────────────────────

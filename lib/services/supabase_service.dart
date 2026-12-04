@@ -404,7 +404,8 @@ class SupabaseService {
       if (created.status == 'published' && created.originalPostId == null) {
         _prependPostToFeedCaches(created);
         newPostNotifier.value = created;
-        _checkAndVerifyUser(uid);
+        // Shabdika 3.0 — the automatic "verified at 100 posts" rule was REMOVED.
+        // Verification is manual (admin/staff only); no volume-based grant.
         unawaited(_updateStreakAndWeeklyPosts(uid));
         // Notify mentioned users and followers — fire-and-forget.
         if (created.mentions.isNotEmpty) {
@@ -523,29 +524,9 @@ class SupabaseService {
     }
   }
 
-  Future<void> _checkAndVerifyUser(String uid) async {
-    try {
-      final res = await _sb.from('posts').select('id')
-          .eq('author_uid', uid).eq('status', 'published').eq('is_deleted', false);
-      final count = res.length;
-      if (count >= 100) {
-        final profile = await getUserProfile(uid);
-        if (profile != null && !profile.isVerified) {
-          await _sb.from('users').update({'is_verified': true}).eq('uid', uid);
-          // Notify the user via system notification
-          await triggerNotification(
-            recipientUid: uid,
-            type: 'system',
-            targetId: 'verification_${DateTime.now().millisecondsSinceEpoch}',
-            content: "🎉 Congratulations! You have reached 100 posts and are now a Verified Creator with a blue tick!",
-          );
-          _refreshUserInStreams(uid);
-        }
-      }
-    } catch (e) {
-      print('SupabaseService._checkAndVerifyUser: $e');
-    }
-  }
+  // Shabdika 3.0 — _checkAndVerifyUser (auto blue tick at 100 posts) was
+  // intentionally removed. Users no longer earn a verification tick from
+  // publishing volume; admins/moderators keep manual verification only.
 
   void _prependPostToFeedCaches(PostModel post) {
     for (final key in _cache.keys.toList()) {
@@ -2463,6 +2444,7 @@ class SupabaseService {
   Future<void> saveProfileInfo({
     required String name, required String username, required String bio,
     required String location, String? profileImageUrl,
+    DateTime? dateOfBirth, // Shabdika 3.0 — collected at sign-up
   }) async {
     final uid = currentUid;
     final email = _sb.auth.currentUser?.email?.toLowerCase();
@@ -2480,6 +2462,11 @@ class SupabaseService {
       'location': location,
       'onboarding_complete': true,
       if (profileImageUrl != null) 'photo_url': profileImageUrl,
+      // Shabdika 3.0 — date of birth drives the automatic birthday
+      // celebration (privacy-safe: the app never exposes the raw date).
+      if (dateOfBirth != null)
+        'date_of_birth':
+            dateOfBirth.toUtc().toIso8601String().substring(0, 10),
       if (isPreApprovedAdmin) 'role': 'admin',
       if (isPreApprovedAdmin) 'is_verified': true,
       // Task 64 — brand the staff member's profile: the Shabdika logo badge
@@ -4794,6 +4781,40 @@ class SupabaseService {
     } catch (e) {
       print('SupabaseService.getStoreLinks: $e');
       return {};
+    }
+  }
+
+  // ── Shabdika 3.0 — commerce settings (admin_config key/value) ────────────
+
+  /// Reads a single admin_config key; returns [fallback] when missing.
+  Future<String> getAdminConfigValue(String key, String fallback) async {
+    try {
+      final row = await _sb
+          .from('admin_config')
+          .select('value')
+          .eq('key', key)
+          .maybeSingle();
+      final v = row?['value']?.toString();
+      return (v != null && v.isNotEmpty) ? v : fallback;
+    } catch (e) {
+      print('SupabaseService.getAdminConfigValue($key): $e');
+      return fallback;
+    }
+  }
+
+  /// Coin listing fee for the Shabdika Shop
+  /// (v3_settings.shop_listing_coins, default 100 coins).
+  Future<int> getShopListingFee() async {
+    try {
+      final row = await _sb
+          .from('v3_settings')
+          .select('value')
+          .eq('key', 'shop_listing_coins')
+          .maybeSingle();
+      return int.tryParse(row?['value']?.toString() ?? '') ?? 100;
+    } catch (e) {
+      print('SupabaseService.getShopListingFee: $e');
+      return 100;
     }
   }
 

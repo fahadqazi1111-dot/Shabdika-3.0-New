@@ -1,0 +1,528 @@
+// ignore_for_file: avoid_print
+
+import 'dart:io';
+
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../models/commerce_models.dart';
+import '../models/post_model.dart';
+import 'auth_service.dart';
+import 'supabase_service.dart';
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Shabdika 3.0 — Coin & Commerce Service
+//
+// Thin client over the DEPLOYED Shabdika 3.0 economy backend. Every money
+// mutation goes through a SECURITY DEFINER RPC so balances can never be
+// manipulated client-side:
+//   • wallets / coin_ledger / coin_packs / coin_purchases   — the wallet
+//   • send_gift(p_gift_id, p_target_type, p_target_id, …)    — gifting
+//     (auto-dispatches to demo_send_gift while gateway_mode = demo)
+//   • start_boost(p_package_id, p_target_type, p_target_id)  — boosting
+//   • shop_list_product_wallet(…)                            — shop listing
+//   • request_withdrawal(…) / withdrawals                    — payouts
+//   • record_view(p_post_id)                                 — bite views
+//   • get_daily_featured_post()                              — Post of the Day
+//   • get_today_birthdays()                                  — birthday pills
+//   • finance_public_config()                                — USD rate etc.
+// ═══════════════════════════════════════════════════════════════════════════
+
+class CoinService {
+  CoinService._();
+  static final CoinService instance = CoinService._();
+
+  final SupabaseClient _sb = Supabase.instance.client;
+  String? get currentUid => AuthService.instance.currentUid;
+
+  // ── Public finance config (coin→USD rate, creator share, min withdrawal) ──
+  double _coinToUsd = 0.0108;
+  double get coinToUsd => _coinToUsd;
+  double _minWithdrawalUsd = 10;
+  double get minWithdrawalUsd => _minWithdrawalUsd;
+  double _creatorSharePercent = 60;
+  double get creatorSharePercent => _creatorSharePercent;
+  bool _paymentsDemo = true;
+  bool get paymentsDemo => _paymentsDemo;
+
+  // Country → available payment methods from the finance config
+  // (rendered by checkout surfaces once a real gateway is connected).
+  Map<String, dynamic>? _paymentMethods;
+  Map<String, dynamic>? get paymentMethods => _paymentMethods;
+
+  /// Loads the public finance config so every price renders in USD.
+  Future<void> loadFinanceConfig() async {
+    try {
+      final res = await _sb.rpc('finance_public_config');
+      if (res is Map) {
+        _coinToUsd = _num(res['coin_to_usd'], fallback: 0.0108);
+        _minWithdrawalUsd = _num(res['min_withdrawal_usd'], fallback: 10);
+        _creatorSharePercent = _num(res['revenue_share_percent'], fallback: 60);
+        _paymentsDemo = res['payments_demo_enabled'] == true;
+        _paymentMethods = res['payment_methods'] is Map
+            ? Map<String, dynamic>.from(res['payment_methods'] as Map)
+            : null;
+      }
+    } catch (e) {
+      print('CoinService.loadFinanceConfig: $e');
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // WALLET
+  // ─────────────────────────────────────────────────────────────────────────
+
+  /// Loads the signed-in user's full economy snapshot
+  /// (wallets + user_earnings + gifter_stats). Ensures the wallet row exists.
+  Future<WalletSnapshot?> loadWallet() async {
+    final uid = currentUid;
+    if (uid == null) return null;
+    try {
+      await _sb.rpc('wallet_touch'); // ensure row + sweeps (best effort)
+    } catch (_) {}
+    try {
+      final rows = await Future.wait([
+        _sb.from('wallets').select().eq('uid', uid).maybeSingle(),
+        _sb.from('user_earnings').select().eq('uid', uid).maybeSingle(),
+        _sb.from('gifter_stats').select().eq('uid', uid).maybeSingle(),
+      ]);
+      final walletsRow = rows[0];
+      if (walletsRow == null) return null;
+      return WalletSnapshot.fromSupabase(
+        Map<String, dynamic>.from(walletsRow as Map),
+        rows[1] != null ? Map<String, dynamic>.from(rows[1] as Map) : null,
+        gifterStatsRow:
+            rows[2] != null ? Map<String, dynamic>.from(rows[2] as Map) : null,
+      );
+    } catch (e) {
+      print('CoinService.loadWallet: $e');
+      return null;
+    }
+  }
+
+  /// Coin ledger for the signed-in user (newest first).
+  Future<List<CoinTransactionItem>> loadCoinTransactions({int limit = 100}) async {
+    final uid = currentUid;
+    if (uid == null) return [];
+    try {
+      final rows = await _sb
+          .from('coin_ledger')
+          .select()
+          .eq('uid', uid)
+          .order('created_at', ascending: false)
+          .limit(limit);
+      return rows.map(CoinTransactionItem.fromSupabase).toList();
+    } catch (e) {
+      print('CoinService.loadCoinTransactions: $e');
+      return [];
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // COIN STORE — packs + purchase
+  // ─────────────────────────────────────────────────────────────────────────
+
+  /// Active coin packs, smallest first. Prices render in USD via
+  /// [coinToUsd] (or the admin-set price_usd override).
+  Future<List<CoinPackage>> loadCoinPackages() async {
+    try {
+      final rows = await _sb
+          .from('coin_packs')
+          .select()
+          .eq('is_active', true)
+          .order('sort', ascending: true);
+      final list = rows
+          .map((r) => CoinPackage.fromSupabase(r, coinToUsd: _coinToUsd))
+          .toList();
+      list.removeWhere((p) => p.coins <= 0);
+      list.sort((a, b) => a.coins.compareTo(b.coins));
+      return list;
+    } catch (e) {
+      print('CoinService.loadCoinPackages: $e');
+      return [];
+    }
+  }
+
+  /// Purchases a predefined pack. While the payment gateway runs in demo
+  /// mode the server credits instantly (demo_purchase_coins_paid); with a
+  /// real gateway the order lands in money_payments for admin settlement.
+  /// Returns (balanceAfter, error) — error null on success.
+  Future<(int?, String?)> purchaseCoins(String packId) async {
+    try {
+      await _sb.rpc('purchase_coins_paid', params: {
+        'p_pack_id': packId,
+        'p_pay_with': 'direct',
+        'p_method': 'card',
+        'p_country': null,
+      });
+      final wallet = await loadWallet();
+      return (wallet?.coinBalance, null);
+    } catch (e) {
+      return (null, _friendly(e, fallback: 'Could not complete the purchase'));
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // GIFTING
+  // ─────────────────────────────────────────────────────────────────────────
+
+  /// Active gifts sorted for the picker (public.gifts, coin_price).
+  Future<List<GiftItem>> loadGifts() async {
+    try {
+      final rows = await _sb
+          .from('gifts')
+          .select()
+          .eq('is_active', true)
+          .order('sort', ascending: true);
+      final list = rows.map(GiftItem.fromSupabase).toList();
+      list.sort((a, b) => a.coinCost.compareTo(b.coinCost));
+      return list;
+    } catch (e) {
+      print('CoinService.loadGifts: $e');
+      return [];
+    }
+  }
+
+  /// Sends [gift] on a post/reel. The server handles the demo/real gateway
+  /// split, the commission split, gifter points and the notification.
+  /// Returns (creatorEarnedUsd, pointsAwarded, error).
+  Future<(double?, int?, String?)> sendGift(
+      String postId, GiftItem gift, {required bool isReel}) async {
+    try {
+      final res = await _sb.rpc('send_gift', params: {
+        'p_gift_id': gift.id,
+        'p_target_type': isReel ? 'reel' : 'post',
+        'p_target_id': postId,
+        'p_recipient_uid': null,
+      });
+      if (res is! Map) return (null, null, 'Unexpected server response');
+      final earned = _num(res['recipient_share_usd']);
+      final points = (res['points_awarded'] as num?)?.toInt() ?? 0;
+      return (earned, points, null);
+    } catch (e) {
+      return (null, null, _friendly(e, fallback: 'Could not send the gift right now'));
+    }
+  }
+
+  /// Gifts the user has RECEIVED (creator history, gift info embedded).
+  Future<List<GiftReceivedItem>> loadReceivedGifts({int limit = 100}) async {
+    final uid = currentUid;
+    if (uid == null) return [];
+    try {
+      final rows = await _sb
+          .from('gift_events')
+          .select('*, gifts(name, emoji)')
+          .eq('recipient_uid', uid)
+          .order('created_at', ascending: false)
+          .limit(limit);
+      return rows.map(GiftReceivedItem.fromSupabase).toList();
+    } catch (e) {
+      print('CoinService.loadReceivedGifts: $e');
+      return [];
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // BOOSTING
+  // ─────────────────────────────────────────────────────────────────────────
+
+  /// Active boost plans (public.boost_packages: views + likes + days).
+  Future<List<BoostPlan>> loadBoostPlans() async {
+    try {
+      final rows = await _sb
+          .from('boost_packages')
+          .select()
+          .eq('is_active', true)
+          .order('sort', ascending: true);
+      final list = rows.map(BoostPlan.fromSupabase).toList();
+      list.sort((a, b) => a.coinCost.compareTo(b.coinCost));
+      return list;
+    } catch (e) {
+      print('CoinService.loadBoostPlans: $e');
+      return [];
+    }
+  }
+
+  /// Boosts [postId] with [plan] using wallet coins. The order is queued
+  /// (status pending → admin activates → runs for the package's days).
+  /// Returns (remainingBalance, error).
+  Future<(int?, String?)> boostPost(
+      String postId, BoostPlan plan, {required bool isReel}) async {
+    try {
+      await _sb.rpc('start_boost', params: {
+        'p_package_id': plan.id,
+        'p_target_type': isReel ? 'reel' : 'post',
+        'p_target_id': postId,
+      });
+      final wallet = await loadWallet();
+      return (wallet?.coinBalance, null);
+    } catch (e) {
+      return (null, _friendly(e, fallback: 'Could not start the boost'));
+    }
+  }
+
+  /// The boost campaign currently running for a post (null when none).
+  Future<Map<String, dynamic>?> loadBoostCampaign(String postId) async {
+    try {
+      final res = await _sb.rpc('get_my_boost_campaign',
+          params: {'p_post_id': postId});
+      if (res is Map && (res['found'] == true || res.isNotEmpty)) {
+        return Map<String, dynamic>.from(res);
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // CREATOR EARNINGS + WITHDRAWALS
+  // ─────────────────────────────────────────────────────────────────────────
+
+  Future<List<WithdrawalRequest>> loadMyWithdrawals() async {
+    final uid = currentUid;
+    if (uid == null) return [];
+    try {
+      final rows = await _sb
+          .from('withdrawals')
+          .select()
+          .eq('uid', uid)
+          .order('created_at', ascending: false)
+          .limit(50);
+      return rows.map(WithdrawalRequest.fromSupabase).toList();
+    } catch (e) {
+      print('CoinService.loadMyWithdrawals: $e');
+      return [];
+    }
+  }
+
+  /// Requests a withdrawal (bank transfer — server-validated against the
+  /// finance settings). The amount moves to pending immediately.
+  /// Returns error (null = success).
+  Future<String?> requestWithdrawal(
+      double amountUsd, String method, String accountDetails,
+      {String country = 'IN'}) async {
+    try {
+      await _sb.rpc('request_withdrawal', params: {
+        'p_amount_usd': amountUsd,
+        'p_method': method,
+        'p_account_details': accountDetails,
+        'p_country': country,
+      });
+      return null;
+    } catch (e) {
+      final msg = e.toString();
+      if (msg.contains('Minimum withdrawal')) return msg;
+      if (msg.contains('bank transfer')) {
+        return 'Withdrawals are paid via bank transfer only';
+      }
+      if (msg.contains('Not enough available balance')) {
+        return 'Not enough available balance for this amount';
+      }
+      return _friendly(e, fallback: 'Could not submit the withdrawal request');
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // SHABDIKA SHOP
+  // ─────────────────────────────────────────────────────────────────────────
+
+  Future<List<ShopProduct>> loadShopProducts() async {
+    try {
+      final rows = await _sb
+          .from('shop_products')
+          .select()
+          .eq('is_active', true)
+          .order('created_at', ascending: false)
+          .limit(200);
+      return rows.map(ShopProduct.fromSupabase).toList();
+    } catch (e) {
+      print('CoinService.loadShopProducts: $e');
+      return [];
+    }
+  }
+
+  /// My own listings (including ones awaiting the listing window).
+  Future<List<ShopProduct>> loadMyShopProducts() async {
+    final uid = currentUid;
+    if (uid == null) return [];
+    try {
+      final rows = await _sb
+          .from('shop_products')
+          .select()
+          .eq('listed_by', uid)
+          .order('created_at', ascending: false)
+          .limit(100);
+      return rows.map(ShopProduct.fromSupabase).toList();
+    } catch (e) {
+      print('CoinService.loadMyShopProducts: $e');
+      return [];
+    }
+  }
+
+  /// Uploads the product image and lists it. Charges the coin listing fee
+  /// server-side (v3_settings.shop_listing_coins, default 100).
+  /// Returns error (null = success).
+  Future<String?> createShopProduct({
+    required String title,
+    required String storeName,
+    String? description,
+    required File image,
+    required double price,
+    required String currency,
+    required String buyUrl,
+  }) async {
+    final uid = currentUid;
+    if (uid == null) return 'Not signed in';
+    try {
+      String imageUrl = '';
+      try {
+        imageUrl = await SupabaseService.instance.uploadMedia(
+          file: image,
+          path: 'shop/products/$uid',
+          bucket: 'post_media',
+        );
+      } catch (e) {
+        print('CoinService.createShopProduct upload: $e');
+      }
+      final priceLabel =
+          currency == 'USD' ? '\$${price.toStringAsFixed(2)}' : '₹${price.toStringAsFixed(0)}';
+      await _sb.rpc('shop_list_product_wallet', params: {
+        'p_title': title,
+        'p_description': description,
+        'p_price_label': priceLabel,
+        'p_price_value': price,
+        'p_image_url': imageUrl,
+        'p_buy_url': buyUrl,
+        'p_store_name': storeName,
+        'p_currency': currency,
+      });
+      return null;
+    } catch (e) {
+      final msg = e.toString();
+      if (msg.contains('Not enough coins') || msg.contains('coin')) {
+        return 'Not enough coins for the listing fee';
+      }
+      if (msg.contains('Product link required')) {
+        return 'Purchase link is required';
+      }
+      return _friendly(e, fallback: 'Could not list the product');
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // FEED HELPERS — Post of the Day, birthdays, views, gifter levels
+  // ─────────────────────────────────────────────────────────────────────────
+
+  /// The Post of the Day (server-computed; pinned override respected).
+  /// Returns (post, likesToday) or null when nothing is featured today.
+  Future<(PostModel, int)?> getPostOfTheDay() async {
+    try {
+      final res = await _sb.rpc('get_daily_featured_post');
+      if (res is! Map) return null;
+      if (res['found'] != true) return null;
+      final post = res['post'];
+      if (post is Map && post.isNotEmpty) {
+        final model =
+            PostModel.fromSupabase(Map<String, dynamic>.from(post));
+        final likes = (res['day_likes'] as num?)?.toInt() ?? 0;
+        return (model, likes);
+      }
+      return null;
+    } catch (e) {
+      print('CoinService.getPostOfTheDay: $e');
+      return null;
+    }
+  }
+
+  /// Target ids of boost campaigns that are ACTIVE right now (admin-activated
+  /// and not yet expired). The feed floats these to the top and tags them
+  /// with the premium Sponsored badge.
+  Future<Set<String>> getActiveBoostTargets() async {
+    try {
+      final res = await _sb.rpc('get_active_boost_targets');
+      if (res is List) return res.map((e) => e.toString()).toSet();
+      return <String>{};
+    } catch (_) {
+      return <String>{};
+    }
+  }
+
+  /// UIDs celebrating a birthday today — feed pills + profile balloons
+  /// (privacy-safe: only uids, never the raw date).
+  Future<Set<String>> getBirthdayUids() async {
+    try {
+      final res = await _sb.rpc('get_today_birthdays');
+      if (res is List) return res.map((e) => e.toString()).toSet();
+      return <String>{};
+    } catch (e) {
+      print('CoinService.getBirthdayUids: $e');
+      return <String>{};
+    }
+  }
+
+  /// Records one view for [postId] (server-side daily per-viewer dedupe;
+  /// also drives boost delivery goals).
+  Future<void> recordPostView(String postId) async {
+    try {
+      await _sb.rpc('record_view', params: {'p_post_id': postId});
+    } catch (_) {/* views are best-effort */}
+  }
+
+  /// The full gifter-level catalog (public.gifter_levels).
+  Future<List<GifterLevel>> loadGifterLevels() async {
+    try {
+      final rows = await _sb.from('gifter_levels').select().order('level');
+      return rows.map(GifterLevel.fromSupabase).toList();
+    } catch (e) {
+      print('CoinService.loadGifterLevels: $e');
+      return [];
+    }
+  }
+
+  /// The coin listing fee for the Shabdika Shop
+  /// (v3_settings.shop_listing_coins, default 100).
+  Future<int> loadShopListingFee() async {
+    try {
+      final row = await _sb
+          .from('v3_settings')
+          .select('value')
+          .eq('key', 'shop_listing_coins')
+          .maybeSingle();
+      return int.tryParse(row?['value']?.toString() ?? '') ?? 100;
+    } catch (_) {
+      return 100;
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // INTERNALS
+  // ─────────────────────────────────────────────────────────────────────────
+
+  static double _num(dynamic v, {double fallback = 0}) {
+    if (v == null) return fallback;
+    if (v is num) return v.toDouble();
+    final parsed = double.tryParse(v.toString());
+    return parsed ?? fallback;
+  }
+
+  String _friendly(Object e, {required String fallback}) {
+    final msg = e.toString();
+    if (msg.contains('Not enough coins') || msg.contains('demo coins')) {
+      return 'Not enough coins in your wallet';
+    }
+    if (msg.contains('gift your own')) {
+      return 'You cannot gift your own post';
+    }
+    if (msg.contains('own content') || msg.contains('promote your own')) {
+      return 'You can only boost your own content';
+    }
+    if (msg.contains('active promotion')) {
+      return 'This content already has an active promotion';
+    }
+    if (msg.contains('Content not found') || msg.contains('Gift not available') ||
+        msg.contains('Package not available')) {
+      return 'This content or item is no longer available';
+    }
+    return fallback;
+  }
+}

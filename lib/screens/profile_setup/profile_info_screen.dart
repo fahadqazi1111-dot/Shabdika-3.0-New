@@ -29,9 +29,35 @@ class _ProfileInfoScreenState extends State<ProfileInfoScreen> {
   final TextEditingController _bioController = TextEditingController();
   final TextEditingController _locationController = TextEditingController();
 
+  // Shabdika 3.0 — date of birth collected at sign-up; powers the automatic
+  // birthday celebration (balloons + pills). Stored as a plain date, never
+  // displayed to other users.
+  DateTime? _dateOfBirth;
+
   File? _profileImage;
   bool _isLoading = false;
   String? _serverUsernameError;
+  String? _dobError; // Shabdika 3.0 — DOB validation message
+
+  /// Shabdika 3.0 — date-of-birth picker with sane bounds (min 5 y/o,
+  /// max 100 y/o). Required at sign-up so the birthday system works.
+  Future<void> _pickDateOfBirth() async {
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _dateOfBirth ?? DateTime(now.year - 20, now.month, now.day),
+      firstDate: DateTime(now.year - 100),
+      lastDate: DateTime(now.year - 5),
+      helpText: 'Select your date of birth',
+      errorInvalidText: 'Enter a valid date of birth',
+    );
+    if (picked != null) {
+      setState(() {
+        _dateOfBirth = picked;
+        _dobError = null;
+      });
+    }
+  }
 
   @override
   void initState() {
@@ -77,6 +103,12 @@ class _ProfileInfoScreenState extends State<ProfileInfoScreen> {
       return; 
     }
 
+    // Shabdika 3.0 — DOB is required at sign-up (powers the birthday system).
+    if (_dateOfBirth == null) {
+      setState(() => _dobError = "Please select your date of birth");
+      return;
+    }
+
     setState(() {
       _isLoading = true;
       _serverUsernameError = null;
@@ -118,6 +150,7 @@ class _ProfileInfoScreenState extends State<ProfileInfoScreen> {
         bio: _bioController.text.trim(),
         location: _locationController.text.trim(),
         profileImageUrl: cloudImageUrl,
+        dateOfBirth: _dateOfBirth, // Shabdika 3.0 — birthday system
       );
       
       if (!mounted) return;
@@ -297,7 +330,62 @@ class _ProfileInfoScreenState extends State<ProfileInfoScreen> {
                       hint: "e.g. Lucknow, India",
                       validator: (v) => (v == null || v.isEmpty) ? "Location helps in localized discovery" : null,
                     ),
-                    
+
+                    const SizedBox(height: 20),
+
+                    // Shabdika 3.0 — Date of Birth (sign-up field)
+                    GestureDetector(
+                      onTap: _pickDateOfBirth,
+                      child: Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: AppColors.of(context).surface,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                              color: AppColors.of(context).border),
+                        ),
+                        child: Row(children: [
+                          Icon(Icons.cake_rounded,
+                              color: AppConstants.goldColor, size: 20),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text("DATE OF BIRTH",
+                                      style: GoogleFonts.dmSans(
+                                          fontSize: 10,
+                                          color:
+                                              AppColors.of(context).muted,
+                                          fontWeight: FontWeight.bold,
+                                          letterSpacing: 1.2)),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    _dateOfBirth == null
+                                        ? "Select your date of birth"
+                                        : "${_dateOfBirth!.day}/${_dateOfBirth!.month}/${_dateOfBirth!.year}",
+                                    style: GoogleFonts.dmSans(
+                                        fontSize: 15,
+                                        color: _dateOfBirth == null
+                                            ? AppColors.of(context).muted
+                                            : AppColors.of(context).text),
+                                  ),
+                                ]),
+                          ),
+                          const Icon(Icons.calendar_today_rounded,
+                              size: 16, color: Colors.grey),
+                        ]),
+                      ),
+                    ),
+                    if (_dobError != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6, left: 4),
+                        child: Text(_dobError!,
+                            style: GoogleFonts.dmSans(
+                                fontSize: 12,
+                                color: AppConstants.roseColor)),
+                      ),
+
                     const SizedBox(height: 40),
                     
                     ElevatedButton(

@@ -25,6 +25,9 @@ import '../widgets/writing_stats_widget.dart';
 import '../services/chat_service.dart';
 import '../screens/chat/dm_chat_screen.dart';
 import '../screens/reels/reels_viewer_screen.dart'; // Shabdika 2.0: reels
+import '../services/coin_service.dart'; // Shabdika 3.0 — economy
+import '../screens/gifting/wallet_screen.dart'; // Shabdika 3.0 — wallet & earnings
+import '../widgets/birthday_balloons_overlay.dart'; // Shabdika 3.0 — birthday
 import '../services/stories_service.dart';
 import '../screens/stories/story_viewer_screen.dart';
 import 'profile/profile_photo_viewer.dart';
@@ -58,6 +61,12 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
   // spinner. Now the retry is bounded and the user gets a clean
   // "Session expired" card with Log in / Try again actions.
   bool _sessionExpired = false;
+
+  // Shabdika 3.0 — birthday celebration flag (privacy-safe: only a boolean
+  // is exposed by the RPC; the raw date of birth never leaves the database).
+  bool _isBirthday = false;
+
+  // Task 61 — bounded retries for the uid resolution wait.
   int _uidRetries = 0;
 
   // Incremented to force the user StreamBuilder to re-subscribe (instant poll on focus).
@@ -229,6 +238,7 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
       });
       
       _setupTabs(currentUid);
+      _checkBirthday(); // Shabdika 3.0 — balloons + pill when it's their day
       if (_targetUid != null && _targetUid!.isNotEmpty) {
         _supabaseService.syncUserCounts(_targetUid!).then((_) {
           if (mounted) setState(() => _streamRefreshCount++);
@@ -264,6 +274,22 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     final group = await StoriesService.instance.fetchStoryGroupFor(uid);
     if (mounted && _targetUid == uid) {
       setState(() => _targetStoryGroup = group);
+    }
+  }
+
+  /// Shabdika 3.0 — detects whether the profile being viewed is celebrating a
+  /// birthday today via the privacy-safe `is_user_birthday_today` RPC (the
+  /// raw date of birth never leaves the database). Powers the balloons and
+  /// the Happy Birthday pill in the profile header.
+  Future<void> _checkBirthday() async {
+    final uid = _targetUid;
+    if (uid == null || uid.isEmpty) return;
+    try {
+      final res = await Supabase.instance.client
+          .rpc('is_user_birthday_today', params: {'p_uid': uid});
+      if (mounted) setState(() => _isBirthday = res == true);
+    } catch (_) {
+      // RPC missing/unreachable — celebration silently skipped.
     }
   }
 
@@ -1283,12 +1309,25 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
         final user = snapshot.data!;
 
         final col = AppColors.of(context);
+        // Shabdika 3.0 — birthday celebration: animated balloons rise from
+        // the bottom over the whole profile (pointer-transparent).
         return Scaffold(
           backgroundColor: col.bg,
           bottomSheet: (_isOwner && _isSelectionMode && _selectedPostIds.isNotEmpty)
               ? _buildSelectionBar()
               : null,
-          body: NestedScrollView(
+          body: _isBirthday
+              ? BirthdayBalloonsOverlay(
+                  child: _buildProfileBody(user, col),
+                )
+              : _buildProfileBody(user, col),
+        );
+      },
+    );
+  }
+
+  Widget _buildProfileBody(UserModel user, AppColors col) {
+    return NestedScrollView(
             headerSliverBuilder: (ctx, _) => [
               SliverAppBar(
                 backgroundColor: col.surface,
@@ -1327,11 +1366,11 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                     ? _buildPrivacyGatedGrid()
                     : _buildInstagramGrid(_targetUid!,
                         privacy: 'public', excludeReels: true),
-                // Task 63 — Reels tab: reels only.
+                // Task 63 — Bites tab (formerly Reels): bites only.
                 _buildInstagramGrid(_targetUid!,
                     privacy: 'public',
                     postType: 'reel',
-                    emptyLabel: 'No reels yet'),
+                    emptyLabel: 'No Bites yet'),
                 _buildRepostsGrid(_targetUid!),
                 if (_isOwner) ...[
                   _buildInstagramGrid(_targetUid!, privacy: 'private'),
@@ -1340,9 +1379,6 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                 ],
               ],
             ),
-          ),
-        );
-      },
     );
   }
 
@@ -1587,6 +1623,30 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
               if (user.role == 'admin' && !user.badges.contains('admin'))
                 const Padding(padding: EdgeInsets.only(left: 4), child: BadgeIcon(badgeId: 'admin', size: 16)),
               ...user.badges.where((b) => b != 'verified' && b != 'moderator').map((b) => Padding(padding: const EdgeInsets.only(left: 4), child: BadgeIcon(badgeId: b, size: 16))),
+              // Shabdika 3.0 — Happy Birthday pill beside the name.
+              if (_isBirthday) ...[
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                        colors: [Color(0xFFE91E63), Color(0xFF9C27B0)]),
+                    borderRadius: BorderRadius.circular(99),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text('🎂', style: TextStyle(fontSize: 10)),
+                      const SizedBox(width: 4),
+                      Text('Happy Birthday',
+                          style: GoogleFonts.dmSans(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white)),
+                    ],
+                  ),
+                ),
+              ],
             ],
           ),
           const SizedBox(height: 2),
@@ -1628,6 +1688,21 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                     ),
                     shadow: const Color(0xFF8A6D1B),
                     onTap: _openRewards,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _buildActionPill(
+                    icon: Icons.account_balance_wallet_rounded,
+                    label: 'Wallet',
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFFB8860B), Color(0xFFD4AF37)],
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
+                    ),
+                    shadow: const Color(0xFFB8860B),
+                    onTap: () => Navigator.push(context,
+                        MaterialPageRoute(builder: (_) => const WalletScreen())),
                   ),
                 ),
               ],
@@ -1731,8 +1806,8 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
         unselectedLabelColor: Colors.grey.shade400,
         tabs: [
           const Tab(icon: Icon(Icons.grid_on_rounded, size: 22)),
-          // Task 63 — dedicated Reels tab.
-          const Tab(icon: Icon(Icons.movie_creation_rounded, size: 22)),
+          // Task 63 — dedicated Bites tab (Shabdika 3.0 rename from Reels).
+          const Tab(icon: Icon(Icons.bolt_rounded, size: 22)),
           const Tab(icon: Icon(Icons.repeat_rounded, size: 22)),
           if (_isOwner) ...[
             const Tab(icon: Icon(Icons.lock_outline_rounded, size: 22)),
@@ -2057,6 +2132,34 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                   borderRadius: BorderRadius.circular(5),
                 ),
                 child: const Icon(Icons.play_arrow_rounded, size: 14, color: Colors.white),
+              ),
+            ),
+          // Shabdika 3.0 — TikTok-style view count on bite thumbnails.
+          if (isReel && post.viewsCount > 0)
+            Positioned(
+              bottom: 5,
+              left: 5,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.5),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.visibility_rounded,
+                        size: 10, color: Colors.white70),
+                    const SizedBox(width: 3),
+                    Text(
+                      FormatUtil.formatCount(post.viewsCount),
+                      style: GoogleFonts.dmSans(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white70),
+                    ),
+                  ],
+                ),
               ),
             ),
           // Task 60 — Instagram-style pin badge on pinned posts (grid)

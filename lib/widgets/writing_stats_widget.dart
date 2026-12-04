@@ -240,7 +240,10 @@ class _BadgesTab extends StatelessWidget {
   ];
 
   static const _milestoneBadges = [
-    {'id': 'verified',       'label': 'Verified Creator', 'desc': '100+ published posts',   'icon': '✅'},
+    // Shabdika 3.0 — the "Verified Creator — 100+ published posts" milestone
+    // badge was REMOVED along with the automatic blue-tick rule. Verification
+    // is manual (admin-granted) only, so it is no longer listed as a
+    // publishing milestone.
     {'id': 'top_voice',      'label': 'Top Voice',        'desc': 'Community recognition',  'icon': '🎙️'},
     {'id': 'contest_winner', 'label': 'Contest Winner',   'desc': 'Won a writing challenge', 'icon': '🏆'},
     {'id': 'rising',         'label': 'Rising Star',      'desc': 'Trending writer',         'icon': '⭐'},

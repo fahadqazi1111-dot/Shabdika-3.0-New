@@ -69,7 +69,7 @@ class _SharedPostBubbleState extends State<SharedPostBubble> {
   String _typeLabel(PostModel post) {
     switch (post.type) {
       case 'reel':
-        return 'Reel';
+        return 'Bite';
       case 'photo':
         return 'Photo';
       case 'audio':

@@ -36,6 +36,30 @@ class UserModel {
   /// calls"). Default true for legacy rows / cached maps without the key.
   final bool callsEnabled;
 
+  // ── Shabdika 3.0 — commerce & identity ────────────────────────────────────
+
+  /// Date of birth collected at sign-up. NEVER displayed to other users —
+  /// the app only exposes a privacy-safe "birthday today" boolean via RPC.
+  final DateTime? dateOfBirth;
+
+  /// Coin wallet balance (1 coin ≈ 1 INR internally; prices shown in USD).
+  final int coinBalance;
+
+  /// Gifter level (0 = none, 1–7) — computed server-side on every gift.
+  final int gifterLevel;
+
+  /// Lifetime coins sent as gifts (drives the gifter level).
+  final int totalCoinsGifted;
+
+  /// Available creator earnings in USD (gifts minus withdrawn amounts).
+  final double earningsBalanceUsd;
+
+  /// Lifetime creator earnings in USD.
+  final double totalEarningsUsd;
+
+  /// Total gifts received (count).
+  final int totalGiftsReceived;
+
   UserModel({
     required this.uid,
     required this.name,
@@ -65,6 +89,13 @@ class UserModel {
     this.isBlockedByAdmin = false,
     this.isPrivate = false,
     this.callsEnabled = true,
+    this.dateOfBirth,
+    this.coinBalance = 0,
+    this.gifterLevel = 0,
+    this.totalCoinsGifted = 0,
+    this.earningsBalanceUsd = 0,
+    this.totalEarningsUsd = 0,
+    this.totalGiftsReceived = 0,
   });
 
   /// Full factory from Supabase public.users row.
@@ -72,13 +103,12 @@ class UserModel {
     final int postsCount = data['posts_count'] ?? 0;
     final String role = data['role'] ?? 'writer';
     final bool rawIsVerified = data['is_verified'] ?? false;
-    
-    // Strict Policy Enforcement:
-    // Admins + moderators keep their manual verification (Task 64 —
-    // moderators wear the green tick via role/is_verified).
-    // Writers MUST have 100+ posts.
-    final bool verified =
-        (role == 'admin' || role == 'moderator') ? rawIsVerified : (postsCount >= 100);
+
+    // Shabdika 3.0 — the automatic "100 posts = verified" rule has been
+    // REMOVED. Writers no longer earn the blue tick by publishing volume.
+    // Verification is now manual only: admins/moderators keep whatever the
+    // staff sync (sync_admin_status_for_email) set on their row.
+    final bool verified = rawIsVerified;
 
     return UserModel(
       uid: data['uid'] as String? ?? '',
@@ -115,7 +145,20 @@ class UserModel {
               (data['display_name'] as String? ?? data['name'] as String?)?.isNotEmpty == true),
       isPrivate: data['is_private'] as bool? ?? false,
       callsEnabled: data['calls_enabled'] as bool? ?? true,
+      dateOfBirth: data['date_of_birth'] != null ? DateTime.tryParse(data['date_of_birth'].toString()) : null,
+      coinBalance: data['coin_balance'] as int? ?? 0,
+      gifterLevel: data['gifter_level'] as int? ?? 0,
+      totalCoinsGifted: data['total_coins_gifted'] as int? ?? 0,
+      earningsBalanceUsd: _toDouble(data['earnings_balance_usd']),
+      totalEarningsUsd: _toDouble(data['total_earnings_usd']),
+      totalGiftsReceived: data['total_gifts_received'] as int? ?? 0,
     );
+  }
+
+  static double _toDouble(dynamic v) {
+    if (v == null) return 0;
+    if (v is num) return v.toDouble();
+    return double.tryParse(v.toString()) ?? 0;
   }
 
 
@@ -142,6 +185,13 @@ class UserModel {
     bool? isBlockedByAdmin,
     bool? isPrivate,
     bool? callsEnabled,
+    DateTime? dateOfBirth,
+    int? coinBalance,
+    int? gifterLevel,
+    int? totalCoinsGifted,
+    double? earningsBalanceUsd,
+    double? totalEarningsUsd,
+    int? totalGiftsReceived,
   }) {
     return UserModel(
       uid: uid,
@@ -171,6 +221,13 @@ class UserModel {
       isBlockedByAdmin: isBlockedByAdmin ?? this.isBlockedByAdmin,
       isPrivate: isPrivate ?? this.isPrivate,
       callsEnabled: callsEnabled ?? this.callsEnabled,
+      dateOfBirth: dateOfBirth ?? this.dateOfBirth,
+      coinBalance: coinBalance ?? this.coinBalance,
+      gifterLevel: gifterLevel ?? this.gifterLevel,
+      totalCoinsGifted: totalCoinsGifted ?? this.totalCoinsGifted,
+      earningsBalanceUsd: earningsBalanceUsd ?? this.earningsBalanceUsd,
+      totalEarningsUsd: totalEarningsUsd ?? this.totalEarningsUsd,
+      totalGiftsReceived: totalGiftsReceived ?? this.totalGiftsReceived,
     );
   }
 
@@ -188,6 +245,16 @@ class UserModel {
   bool get isModerator => role == 'moderator' || badges.contains('moderator');
 
   String get formattedUsername => username.startsWith('@') ? username : "@$username";
+
+  /// Shabdika 3.0 — birthday celebration: true when the stored DOB matches
+  /// today's month + day (any year). Used for the profile pill, feed pills
+  /// and the balloon animation on the owner's own profile.
+  bool get isBirthdayToday {
+    final dob = dateOfBirth;
+    if (dob == null) return false;
+    final now = DateTime.now();
+    return dob.month == now.month && dob.day == now.day;
+  }
 
   Map<String, dynamic> toMap() {
     return {
@@ -219,6 +286,13 @@ class UserModel {
       'is_blocked': isBlockedByAdmin,
       'is_private': isPrivate,
       'calls_enabled': callsEnabled,
+      'date_of_birth': dateOfBirth?.toIso8601String().substring(0, 10),
+      'coin_balance': coinBalance,
+      'gifter_level': gifterLevel,
+      'total_coins_gifted': totalCoinsGifted,
+      'earnings_balance_usd': earningsBalanceUsd,
+      'total_earnings_usd': totalEarningsUsd,
+      'total_gifts_received': totalGiftsReceived,
     };
   }
 }

@@ -35,6 +35,16 @@ import '../../utils/time_util.dart'; // Task 58: exact date/time
 import '../../widgets/relative_time_text.dart';
 import '../../widgets/post_options_sheet.dart';
 import '../../widgets/story_tray.dart'; // Shabdika 2.0 Phase 3: stories rail
+// Shabdika 3.0 — economy, shop, gifting, boosting, translation, birthdays
+import '../../services/coin_service.dart';
+import '../../services/translation_service.dart';
+import '../../models/commerce_models.dart';
+import '../gifting/gift_picker_sheet.dart';
+import '../gifting/boost_sheet.dart';
+import '../gifting/wallet_screen.dart';
+import '../shop/shop_screen.dart';
+import '../../widgets/post_of_the_day_card.dart';
+import '../../widgets/birthday_balloons_overlay.dart';
 
 class HomeFeedScreen extends StatefulWidget {
   const HomeFeedScreen({super.key});
@@ -119,6 +129,13 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
   int _dmUnread = 0;
   final ChatService _chatService = ChatService.instance;
 
+  // ── Shabdika 3.0 — Post of the Day + birthday celebration ──────────
+  PostModel? _postOfTheDay;
+  int _postOfTheDayLikes = 0;
+  Set<String> _birthdayUids = {};
+  Set<String> _activeBoostIds = {};
+  int _coinBalanceHint = 0;
+
   Future<void> _loadDmBadge() async {
     final results = await Future.wait<int>([
       _chatService.totalUnreadDmCount(),
@@ -133,6 +150,32 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
   }
 
   bool _isFollowing(String uid) => _myFollowing.any((u) => u.uid == uid);
+
+  /// Shabdika 3.0 — fetches the Post of the Day (auto-featured by likes),
+  /// today's birthday UIDs (feed pills), the ACTIVE boost campaign ids
+  /// (Sponsored ranking) and the wallet balance hint that powers the
+  /// Gift/Boost sheets' instant display.
+  Future<void> _loadEconomyExtras() async {
+    final results = await Future.wait([
+      CoinService.instance.getPostOfTheDay(),
+      CoinService.instance.getBirthdayUids(),
+      CoinService.instance.loadWallet(),
+      CoinService.instance.getActiveBoostTargets(),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      final featured = results[0] as (PostModel, int)?;
+      _postOfTheDay = featured?.$1;
+      _postOfTheDayLikes = featured?.$2 ?? 0;
+      _birthdayUids = results[1] as Set<String>;
+      final w = results[2] as WalletSnapshot?;
+      if (w != null) _coinBalanceHint = w.coinBalance;
+      _activeBoostIds = results[3] as Set<String>;
+    });
+  }
+
+  /// True while this post has a live (admin-activated) boost campaign.
+  bool _isBoosted(PostModel post) => _activeBoostIds.contains(post.id);
 
 
   void _loadSocialState(List<PostModel> posts) {
@@ -176,6 +219,7 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
     }
     _startSlowLoadTimer();
     _loadDmBadge(); // Shabdika 2.0: inbox badge on home header
+    _loadEconomyExtras(); // Shabdika 3.0: Post of the Day + birthdays + balance
 
     // Refresh time labels every 60 s so "5m ago" etc. stay current between polls.
     _timeRefreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
@@ -384,59 +428,127 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
     );
   }
 
+  /// Shabdika 3.0 — the big Live button area is now split into TWO premium
+  /// buttons: the existing Live button (unchanged purple gradient) and the
+  /// new Shabdika Shop button in yellow.
   Widget _buildLiveRoomsBanner() {
-    return GestureDetector(
-      onTap: _showLiveRoomsOptions,
-      child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 16),
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-        decoration: BoxDecoration(
-          gradient: const LinearGradient(
-            colors: [Color(0xFF4A145C), Color(0xFF6A0DAD)],
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-          ),
-          borderRadius: BorderRadius.circular(16),
-          boxShadow: [
-            BoxShadow(
-              color: AppConstants.inkColor.withValues(alpha: 0.2),
-              blurRadius: 12,
-              offset: const Offset(0, 4),
-            ),
-          ],
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: Colors.white.withValues(alpha: 0.15),
-              ),
-              child: const Icon(Icons.podcasts_rounded, color: Colors.white, size: 24),
-            ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    "Join Live Rooms",
-                    style: GoogleFonts.dmSans(
-                      fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white,
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Row(
+        children: [
+          Expanded(
+            child: GestureDetector(
+              onTap: _showLiveRoomsOptions,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    colors: [Color(0xFF4A145C), Color(0xFF6A0DAD)],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  ),
+                  borderRadius: BorderRadius.circular(16),
+                  boxShadow: [
+                    BoxShadow(
+                      color: AppConstants.inkColor.withValues(alpha: 0.2),
+                      blurRadius: 12,
+                      offset: const Offset(0, 4),
                     ),
-                  ),
-                  Text(
-                    "Voices in real-time. Pour your soul.",
-                    style: GoogleFonts.dmSans(fontSize: 12, color: Colors.white70),
-                  ),
-                ],
+                  ],
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: Colors.white.withValues(alpha: 0.15),
+                      ),
+                      child: const Icon(Icons.podcasts_rounded, color: Colors.white, size: 22),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            "Join Live",
+                            style: GoogleFonts.dmSans(
+                              fontSize: 14.5, fontWeight: FontWeight.bold, color: Colors.white,
+                            ),
+                          ),
+                          Text(
+                            "Rooms in real-time",
+                            style: GoogleFonts.dmSans(fontSize: 10.5, color: Colors.white70),
+                            maxLines: 1,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
-            const Icon(Icons.chevron_right_rounded, color: Colors.white, size: 28),
-          ],
-        ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: GestureDetector(
+              onTap: () => Navigator.push(
+                  context, MaterialPageRoute(builder: (_) => const ShopScreen())),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    colors: [Color(0xFFF9A825), Color(0xFFFFD54F)],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  ),
+                  borderRadius: BorderRadius.circular(16),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFFF9A825).withValues(alpha: 0.3),
+                      blurRadius: 12,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: Colors.black.withValues(alpha: 0.12),
+                      ),
+                      child: const Icon(Icons.storefront_rounded, color: Colors.black87, size: 22),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            "Shabdika Shop",
+                            style: GoogleFonts.dmSans(
+                              fontSize: 14.5, fontWeight: FontWeight.bold, color: Colors.black87,
+                            ),
+                          ),
+                          Text(
+                            "Shop & sell with coins",
+                            style: GoogleFonts.dmSans(fontSize: 10.5, color: Colors.black54),
+                            maxLines: 1,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -632,7 +744,7 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
         // Shabdika 2.0: Reels — Instagram-style vertical video feed,
         // placed right BEFORE the inbox (Messages) bubble.
         IconButton(
-          tooltip: 'Reels',
+          tooltip: 'Bites',
           onPressed: () => Navigator.push(
             context,
             MaterialPageRoute(builder: (_) => const ReelsViewerScreen()),
@@ -1008,7 +1120,14 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
       if (!feedPosts.any((p) => p.id == entry.key)) feedPosts.add(entry.value.first);
     }
     try {
-      feedPosts.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      // Shabdika 3.0 — actively-boosted posts float to the top of the feed
+      // (Sponsored content gets priority visibility), then newest first.
+      feedPosts.sort((a, b) {
+        final aBoost = _isBoosted(a);
+        final bBoost = _isBoosted(b);
+        if (aBoost != bBoost) return aBoost ? -1 : 1;
+        return b.createdAt.compareTo(a.createdAt);
+      });
     } catch (_) {
       // createdAt is guaranteed by fromSupabase — sort failures can never be
       // allowed to take the whole feed down (release builds render blank).
@@ -1066,6 +1185,13 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
               final isWritersPoint = postIndex == 1;
               // Show suggested posts section after the 4th post in For You feed
               final isSuggestedSection = !isSuggestedFeed && postIndex == 4 && _suggestedPosts.isNotEmpty;
+              // Shabdika 3.0 — Post of the Day appears after every 2-3 posts
+              // (3rd card, then every 6th) with a premium featured design.
+              final showPostOfTheDay = !isSuggestedFeed &&
+                  postIndex >= 2 &&
+                  (postIndex == 2 || (postIndex - 2) % 6 == 0) &&
+                  _postOfTheDay != null &&
+                  _postOfTheDay!.id != feedPosts[postIndex].id;
               final reposters = repostGroups[feedPosts[postIndex].originalPostId ?? feedPosts[postIndex].id] ?? [];
               return RepaintBoundary(
                 child: _guardFeedItem(() => Column(
@@ -1076,6 +1202,14 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
                       reposters: reposters,
                       showSuggestedBadge: isSuggestedFeed,
                     ),
+                    if (showPostOfTheDay) ...[
+                      const SizedBox(height: 6),
+                      PostOfTheDayCard(
+                        post: _postOfTheDay!,
+                        likesToday: _postOfTheDayLikes,
+                        onGiftSent: _loadEconomyExtras,
+                      ),
+                    ],
                     if (isWritersPoint) ...[
                       const Divider(thickness: 6, color: Color(0xFFF3F4F6)),
                       _buildSectionHeader("Suggested Writers"),
@@ -1305,6 +1439,31 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
                                     size: 13)),
                           if (post.authorIsAdmin)
                             const Padding(padding: EdgeInsets.only(left: 4), child: BadgeIcon(badgeId: 'admin', size: 14)),
+                          // Shabdika 3.0 — Happy Birthday pill beside the name on
+                          // the birthday person's posts in the feed.
+                          if (_birthdayUids.contains(post.authorUid)) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                              decoration: BoxDecoration(
+                                gradient: const LinearGradient(
+                                    colors: [Color(0xFFE91E63), Color(0xFF9C27B0)]),
+                                borderRadius: BorderRadius.circular(99),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Text('🎂', style: TextStyle(fontSize: 9)),
+                                  const SizedBox(width: 3),
+                                  Text('Happy Birthday',
+                                      style: GoogleFonts.dmSans(
+                                          fontSize: 8.5,
+                                          fontWeight: FontWeight.bold,
+                                          color: Colors.white)),
+                                ],
+                              ),
+                            ),
+                          ],
                           if (showSuggestedBadge) ...[
                             const SizedBox(width: 6),
                             Container(
@@ -1392,6 +1551,33 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
             ),
           ),
           
+          // Shabdika 3.0 — premium Sponsored tag on boosted posts/bites.
+          if (_isBoosted(post))
+            Container(
+              margin: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                    colors: [AppConstants.goldColor, Color(0xFFF9E79F)]),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFB8860B), width: 0.8),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.rocket_launch_rounded,
+                      size: 13, color: Colors.black87),
+                  const SizedBox(width: 6),
+                  Text('Sponsored',
+                      style: GoogleFonts.dmSans(
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.black87,
+                          letterSpacing: 0.6)),
+                ],
+              ),
+            ),
+
           // 3. Media Content
           GestureDetector(
             onTap: () => Navigator.push(context, MaterialPageRoute(builder: (context) => PostDetailScreen(post: post))),
@@ -1458,9 +1644,32 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      const Icon(Icons.movie_rounded, size: 12, color: Colors.white70),
+                                      const Icon(Icons.flash_on_rounded, size: 12, color: Colors.white70),
                                       const SizedBox(width: 4),
-                                      Text('REEL', style: GoogleFonts.dmSans(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.white70, letterSpacing: 1)),
+                                      Text('BITE', style: GoogleFonts.dmSans(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.white70, letterSpacing: 1)),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              // Shabdika 3.0 — TikTok-style view count on every bite.
+                              Positioned(
+                                left: 12,
+                                bottom: 12,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withValues(alpha: 0.55),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(Icons.visibility_rounded, size: 12, color: Colors.white70),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        FormatUtil.formatCount(post.viewsCount),
+                                        style: GoogleFonts.dmSans(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.white70),
+                                      ),
                                     ],
                                   ),
                                 ),
@@ -1603,6 +1812,12 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
                       ),
                     ),
                   ), openReels: false),
+                  // Shabdika 3.0 — Translate button on written (poetry) posts.
+                  if ((post.content ?? '').trim().isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                      child: _buildTranslateButton(post),
+                    ),
                 ],
               ],
             ),
@@ -1655,6 +1870,7 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
 
   Widget _buildActionRow(PostModel post) {
     final targetId = post.originalPostId ?? post.id;
+    final isOwnPost = post.authorUid == _supabaseService.currentUid; // Shabdika 3.0 — Boost gating
     final isLikedEff    = _localLiked[post.id]    ?? _likedMap[targetId]    ?? false;
     final isRepostedEff = _localReposted[post.id] ?? _repostedMap[targetId] ?? false;
     final isSavedEff    = _localSaved[post.id]    ?? _savedMap[targetId]    ?? false;
@@ -1712,6 +1928,64 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
                 },
                 isShare: true,
               ),
+              // Shabdika 3.0 — Gift button right beside Share on EVERY post/reel.
+              const SizedBox(width: 16),
+              _buildActionIcon(
+                icon: Icons.card_giftcard_rounded,
+                color: AppConstants.goldColor,
+                count: null,
+                onTap: () async {
+                  final sent = await GiftPickerSheet.show(
+                    context,
+                    targetId,
+                    authorName: post.authorName,
+                    isReel: post.type == 'reel',
+                    initialBalance: _coinBalanceHint,
+                  );
+                  if (sent) _loadEconomyExtras();
+                },
+              ),
+              // Shabdika 3.0 — Boost button on your OWN posts/reels only.
+              if (isOwnPost) ...[
+                const SizedBox(width: 16),
+                GestureDetector(
+                  onTap: () async {
+                    final boosted = await BoostSheet.show(
+                      context,
+                      targetId,
+                      isReel: post.type == 'reel',
+                      initialBalance: _coinBalanceHint,
+                    );
+                    if (boosted) _loadEconomyExtras();
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                          colors: [Color(0xFF4A145C), Color(0xFF6A0DAD)]),
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _isBoosted(post) ? Icons.check_circle_rounded : Icons.rocket_launch_rounded,
+                          size: 13,
+                          color: _isBoosted(post) ? AppConstants.gold2Color : Colors.white,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          _isBoosted(post) ? 'Boosted' : 'Boost',
+                          style: GoogleFonts.dmSans(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.bold,
+                              color: _isBoosted(post) ? AppConstants.gold2Color : Colors.white),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
               const Spacer(),
               IconButton(
                 padding: EdgeInsets.zero,
@@ -1756,6 +2030,103 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
             ),
           ),
       ],
+    );
+  }
+
+  // ── Shabdika 3.0 — Translate button on written posts ────────────────────
+  // Detects Hindi / Urdu / Roman Hindi-Urdu / English and offers the
+  // meaningful translations. The original text is never replaced — the
+  // translation opens in a premium sheet underneath it.
+
+  Widget _buildTranslateButton(PostModel post) {
+    final detected = TranslationService.detect(post.content ?? '');
+    if (detected == PostLanguage.unknown || detected == PostLanguage.english) {
+      return const SizedBox.shrink();
+    }
+    final options = TranslationService.optionsFor(detected);
+    if (options.isEmpty) return const SizedBox.shrink();
+    return GestureDetector(
+      onTap: () => _showTranslateSheet(post, detected, options),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        decoration: BoxDecoration(
+          color: const Color(0xFF6A0DAD).withOpacity(0.08),
+          borderRadius: BorderRadius.circular(99),
+          border: Border.all(color: const Color(0xFF6A0DAD).withOpacity(0.35)),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          const Icon(Icons.translate_rounded,
+              size: 14, color: Color(0xFF6A0DAD)),
+          const SizedBox(width: 6),
+          Text(
+            'Translate (${TranslationService.detectedLabel(detected)})',
+            style: GoogleFonts.dmSans(
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+                color: const Color(0xFF6A0DAD)),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  void _showTranslateSheet(PostModel post, PostLanguage detected,
+      List<TranslationOption> options) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        final col = AppColors.of(ctx);
+        return Container(
+          constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(ctx).size.height * 0.8),
+          decoration: BoxDecoration(
+            color: col.surface,
+            borderRadius:
+                const BorderRadius.vertical(top: Radius.circular(28)),
+          ),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const SizedBox(height: 14),
+            Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                    color: col.border,
+                    borderRadius: BorderRadius.circular(2))),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 14, 24, 6),
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Translate',
+                        style: GoogleFonts.playfairDisplay(
+                            fontSize: 20,
+                            fontWeight: FontWeight.bold,
+                            color: col.text)),
+                    Text(
+                        'Original: ${TranslationService.detectedLabel(detected)}',
+                        style: GoogleFonts.dmSans(
+                            fontSize: 12, color: col.muted)),
+                  ]),
+            ),
+            Flexible(
+              child: ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+                children: [
+                  for (final opt in options)
+                    _TranslateOptionTile(
+                      label: opt.label,
+                      text: post.content ?? '',
+                      target: opt.targetCode,
+                    ),
+                ],
+              ),
+            ),
+          ]),
+        );
+      },
     );
   }
 
@@ -1903,7 +2274,7 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
     );
   }
 
-  Widget _buildActionIcon({required IconData icon, required int count, VoidCallback? onTap, Color? color, bool isShare = false}) {
+  Widget _buildActionIcon({required IconData icon, required int? count, VoidCallback? onTap, Color? color, bool isShare = false}) {
     final iconColor = color ?? AppColors.of(context).ink;
     return GestureDetector(
       onTap: onTap,
@@ -1913,9 +2284,10 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
               ? Transform.rotate(angle: -0.4, child: Icon(icon, size: 26, color: iconColor))
               : Icon(icon, size: 26, color: iconColor),
           const SizedBox(width: 4),
-          Text(
-            FormatUtil.formatCount(count),
-            style: GoogleFonts.dmSans(fontSize: 13, fontWeight: FontWeight.w600, color: iconColor),
+          if (count != null)
+            Text(
+              FormatUtil.formatCount(count),
+              style: GoogleFonts.dmSans(fontSize: 13, fontWeight: FontWeight.w600, color: iconColor),
           ),
         ],
       ),
@@ -2064,6 +2436,123 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
           );
         });
       },
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Shabdika 3.0 — one translation option tile: loads the translation on tap
+// and renders it under the option header. Original text is never replaced.
+// ═══════════════════════════════════════════════════════════════════════════
+
+class _TranslateOptionTile extends StatefulWidget {
+  final String label;
+  final String text;
+  final String target;
+  const _TranslateOptionTile({
+    required this.label,
+    required this.text,
+    required this.target,
+  });
+
+  @override
+  State<_TranslateOptionTile> createState() => _TranslateOptionTileState();
+}
+
+class _TranslateOptionTileState extends State<_TranslateOptionTile> {
+  String? _translated;
+  bool _loading = false;
+  String? _error;
+
+  Future<void> _load() async {
+    if (_translated != null || _loading) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final out = await TranslationService.translate(widget.text, widget.target);
+      if (!mounted) return;
+      setState(() {
+        _translated = out;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'Translation unavailable right now — check your internet';
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final col = AppColors.of(context);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        color: col.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: col.border),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        InkWell(
+          borderRadius:
+              const BorderRadius.vertical(top: Radius.circular(16)),
+          onTap: _load,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Row(children: [
+              const Icon(Icons.translate_rounded,
+                  size: 16, color: Color(0xFF6A0DAD)),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(widget.label,
+                    style: GoogleFonts.dmSans(
+                        fontSize: 14,
+                        fontWeight: FontWeight.bold,
+                        color: col.text)),
+              ),
+              if (_loading)
+                const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2))
+              else
+                Icon(
+                  _translated == null
+                      ? Icons.keyboard_arrow_down_rounded
+                      : Icons.check_circle_rounded,
+                  size: 18,
+                  color: _translated == null
+                      ? col.muted
+                      : Colors.green,
+                ),
+            ]),
+          ),
+        ),
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+            child: Text(_error!,
+                style: GoogleFonts.dmSans(
+                    fontSize: 11.5, color: Colors.redAccent)),
+          ),
+        if (_translated != null)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+            decoration: BoxDecoration(
+              color: col.inputFill,
+              borderRadius:
+                  const BorderRadius.vertical(bottom: Radius.circular(15)),
+            ),
+            child: Text(_translated!,
+                style: GoogleFonts.dmSans(
+                    fontSize: 14, height: 1.7, color: col.text)),
+          ),
+      ]),
     );
   }
 }

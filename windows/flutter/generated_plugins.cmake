@@ -6,8 +6,10 @@ list(APPEND FLUTTER_PLUGIN_LIST
   app_links
   audioplayers_windows
   connectivity_plus
+  ffmpeg_kit_flutter_new_video
   file_selector_windows
   firebase_core
+  gal
   permission_handler_windows
   record_windows
   share_plus

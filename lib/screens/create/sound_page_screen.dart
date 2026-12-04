@@ -289,7 +289,7 @@ class _SoundPageScreenState extends State<SoundPageScreen> {
 
           // ── Reels using this sound ──────────────────────────────────
           Text(
-            'Reels with this sound',
+            'Bites with this sound',
             style: GoogleFonts.dmSans(
                 fontWeight: FontWeight.bold, fontSize: 15, color: col.text),
           ),
@@ -307,7 +307,7 @@ class _SoundPageScreenState extends State<SoundPageScreen> {
                     borderRadius: BorderRadius.circular(16),
                   ),
                   child: Text(
-                    'No reels use this sound yet — be the first!',
+                    'No Bites use this sound yet — be the first!',
                     style: GoogleFonts.dmSans(
                         fontSize: 13, color: col.subtext),
                   ),

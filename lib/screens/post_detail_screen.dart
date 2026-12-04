@@ -19,6 +19,7 @@ import '../models/post_model.dart';
 import '../widgets/soulful_audio_player_widget.dart';
 import '../widgets/comments_bottom_sheet.dart';
 import '../widgets/post_share_sheet.dart'; // Task 46: Instagram-style share
+import 'gifting/gift_picker_sheet.dart'; // Shabdika 3.0 — gifting
 import '../widgets/age_content_gate.dart'; // Task 54: review banners + gates
 import '../screens/profile/user_list_screen.dart';
 import '../services/supabase_service.dart';
@@ -884,6 +885,21 @@ Widget _buildActionButtons() {
           },
           isShare: true,
         ),
+        // Shabdika 3.0 — Gift button beside Share on the detail page too.
+        const SizedBox(width: 24),
+        _buildActionIcon(
+          icon: Icons.card_giftcard_rounded,
+          color: AppConstants.goldColor,
+          count: null,
+          onTap: () {
+            GiftPickerSheet.show(
+              context,
+              originalId,
+              authorName: _post.authorName,
+              isReel: _post.type == 'reel',
+            );
+          },
+        ),
         const Spacer(),
 
         IconButton(
@@ -1023,7 +1039,7 @@ Widget _buildActionButtons() {
   }
 
 
-  Widget _buildActionIcon({required IconData icon, required int count, required VoidCallback onTap, Color? color, bool isShare = false}) {
+  Widget _buildActionIcon({required IconData icon, required int? count, required VoidCallback onTap, Color? color, bool isShare = false}) {
     final col = AppColors.of(context);
     return GestureDetector(
       onTap: onTap,
@@ -1033,7 +1049,7 @@ Widget _buildActionButtons() {
           isShare
               ? Transform.rotate(angle: -0.4, child: Icon(icon, size: 28, color: color ?? col.ink))
               : Icon(icon, size: 28, color: color ?? col.ink),
-          if (count > 0) ...[
+          if (count != null && count > 0) ...[
             const SizedBox(width: 4),
             Text(
               FormatUtil.formatCount(count),

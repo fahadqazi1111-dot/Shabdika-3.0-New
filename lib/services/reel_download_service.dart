@@ -141,6 +141,9 @@ class ReelDownloadService {
       }
 
       // ── 4. Burn the watermark — MANDATORY, encoder fallback chain ──
+      // Shabdika 3.0 — the creator's @username is burned bottom-right while
+      // the Shabdika logo stays bottom-left (TikTok-style branding).
+      final username = _sanitizeUsername(post.authorUsername ?? post.authorName);
       bool burned = false;
       Object? lastError;
       for (final encoder in const ['libopenh264', 'libx264', 'mpeg4']) {
@@ -151,6 +154,7 @@ class ReelDownloadService {
             outPath: outPath,
             encoder: encoder,
             durationSec: durationSec,
+            username: username,
             onProgress: (p) => report(p, ReelDownloadPhase.watermarking),
           )) {
             burned = true;
@@ -163,6 +167,31 @@ class ReelDownloadService {
         }
         final partial = File(outPath);
         if (partial.existsSync()) partial.deleteSync();
+      }
+      if (!burned && username != null) {
+        // One retry WITHOUT the username text (drawtext/fonts can fail on
+        // some devices) — the Shabdika watermark alone still burns in.
+        print('ReelDownload: retrying watermark burn without username');
+        for (final encoder in const ['libopenh264', 'libx264', 'mpeg4']) {
+          try {
+            if (await _burnWithEncoder(
+              rawPath: rawPath,
+              wmPath: wmPath,
+              outPath: outPath,
+              encoder: encoder,
+              durationSec: durationSec,
+              username: null,
+              onProgress: (p) => report(p, ReelDownloadPhase.watermarking),
+            )) {
+              burned = true;
+              break;
+            }
+          } catch (e) {
+            lastError = e;
+          }
+          final partial = File(outPath);
+          if (partial.existsSync()) partial.deleteSync();
+        }
       }
       if (!burned) {
         print('ReelDownload: ALL encoders failed — last error: $lastError');
@@ -203,12 +232,14 @@ class ReelDownloadService {
 
   /// Burns the watermark with [encoder]; true when the output file is valid.
   /// Runs ffmpeg asynchronously and maps encoder statistics to 0.70–0.92.
+  /// [username] (already sanitized) is drawn bottom-right via drawtext.
   Future<bool> _burnWithEncoder({
     required String rawPath,
     required String wmPath,
     required String outPath,
     required String encoder,
     required double? durationSec,
+    required String? username,
     required void Function(double progress) onProgress,
   }) async {
     // Task 52 — cute ANIMATED watermark: the pill (logo + "Shabdika" + gold
@@ -217,10 +248,22 @@ class ReelDownloadService {
     // comma-free so the filter-graph parser can never split them; x/y are
     // evaluated per frame by default (overlay eval=frame), so the watermark
     // really MOVES. Bottom-left keeps the reel's right-side action rail clear.
+    //
+    // Shabdika 3.0 — the creator's @username sits bottom-right in a small,
+    // professional TikTok-style type with a subtle shadow. drawtext uses the
+    // device's Roboto Regular (present on every Android build).
+    final usernameFilter = username != null && username.isNotEmpty
+        ? ";[v1]drawtext=fontfile=/system/fonts/Roboto-Regular.ttf:"
+            "text='@$username':fontcolor=white@0.88:fontsize=h/32:"
+            "x=w-tw-28:y=H-th-40:shadowx=2:shadowy=2:"
+            "shadowcolor=black@0.45[vout]"
+        : ';[v1]null[vout]';
+
     final cmd = '-y -i "$rawPath" -i "$wmPath" '
         '-filter_complex '
         '"[1:v]scale=iw*0.26:-1[wm];[0:v][wm]overlay=x=28+6*sin(t*2*PI/4.4):'
-        'y=H-h-44-12*abs(sin(t*2*PI/3.4)):format=auto" '
+        'y=H-h-44-12*abs(sin(t*2*PI/3.4)):format=auto[v1]$usernameFilter" '
+        '-map "[vout]" -map 0:a? '
         '-c:v $encoder -b:v 3500k -pix_fmt yuv420p -c:a copy '
         '-movflags +faststart "$outPath"';
 
@@ -254,6 +297,17 @@ class ReelDownloadService {
       const Duration(minutes: 6),
       onTimeout: () => false,
     );
+  }
+
+  /// Keeps only safe drawtext characters (letters, digits, dot, underscore)
+  /// and strips '@' prefixes / whitespace — usernames render as @<safe>.
+  String? _sanitizeUsername(String raw) {
+    final cleaned = raw
+        .trim()
+        .replaceFirst('@', '')
+        .replaceAll(RegExp(r"[^A-Za-z0-9._]"), '');
+    if (cleaned.isEmpty) return null;
+    return cleaned.length > 24 ? cleaned.substring(0, 24) : cleaned;
   }
 
   String _galMessage(GalException e) {

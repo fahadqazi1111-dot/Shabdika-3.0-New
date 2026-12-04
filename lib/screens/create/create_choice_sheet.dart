@@ -125,7 +125,7 @@ class CreateChoiceSheet extends StatelessWidget {
                 _buildOption(
                   context: context,
                   icon: Icons.movie_creation_rounded,
-                  label: "Add Reel",
+                  label: "Add Bite",
                   subtitle: "Short videos",
                   color: const Color(0xFFE91E63),
                   onTap: () {

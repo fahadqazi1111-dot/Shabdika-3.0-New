@@ -24,6 +24,10 @@ class ChatBubble extends StatelessWidget {
   final VoidCallback? onLongPress;
   final bool vanish; // Task 58: vanishing message — hourglass chip next to time
 
+  // Shabdika 3.0 — one-time view: a distinctive "view once" chip replaces
+  // the plain hourglass so both sides can tell burn-after-view messages apart.
+  final bool viewOnce;
+
   // Task 68 — Instagram-style quoted story (story reply in DMs).
   final String? quotedStoryText;
   final String? quotedStoryBackgroundKey;
@@ -46,6 +50,7 @@ class ChatBubble extends StatelessWidget {
     this.read = false,
     this.onLongPress,
     this.vanish = false,
+    this.viewOnce = false,
     this.quotedStoryText,
     this.quotedStoryBackgroundKey,
     this.quotedStoryAuthorName,
@@ -155,8 +160,18 @@ class ChatBubble extends StatelessWidget {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  // Task 58: vanish marker — this message disappears after being seen
-                  if (vanish && !deleted) ...[
+                  // Shabdika 3.0: one-time view marker — burns after the
+                  // first view (distinctive from the plain vanish hourglass).
+                  if (viewOnce && !deleted) ...[
+                    Icon(
+                      Icons.visibility_off_rounded,
+                      size: 11,
+                      color: mine
+                          ? Colors.white.withValues(alpha: 0.75)
+                          : Colors.deepOrangeAccent,
+                    ),
+                    const SizedBox(width: 3),
+                  ] else if (vanish && !deleted) ...[
                     Icon(
                       Icons.hourglass_bottom_rounded,
                       size: 11,

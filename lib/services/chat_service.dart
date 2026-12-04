@@ -504,6 +504,26 @@ class ChatService {
 
   // ── Task 58 — vanish mode + presence ─────────────────────────────────────
 
+  /// Shabdika 3.0 — sets the disappearing-messages mode for a conversation
+  /// via the deployed `set_dm_disappear_mode` RPC:
+  ///   'off'  → permanent messages
+  ///   '24h'  → messages auto-delete 24 hours after sending (expires_at)
+  ///   'once' → view-once (vanish) messages that burn after being read
+  /// The server keeps the legacy vanish_mode boolean in sync and posts a
+  /// system notice bubble both sides can see. Returns null on success.
+  Future<String?> setDmDisappearMode(String conversationId, String mode) async {
+    try {
+      await _rpc('set_dm_disappear_mode', {
+        'p_conversation_id': conversationId,
+        'p_mode': mode,
+      });
+      return null;
+    } catch (e) {
+      debugPrint('ChatService.setDmDisappearMode: $e');
+      return 'Could not change disappearing mode';
+    }
+  }
+
   /// Toggles vanish mode for the conversation (both sides see it).
   ///
   /// FIX: the SQL function RETURNS THE NEW MODE STATE (true = on, false =
@@ -628,15 +648,22 @@ class ChatService {
   final Map<String, StreamController<DmMessage>> _dmStreams = {};
 
   /// Live INSERT feed for one conversation.
+  ///
+  /// Shabdika 3.0 — also subscribes to DELETE events so view-once burns and
+  /// 24-hour expiry sweep rows disappear from the open chat immediately,
+  /// instead of lingering until the next reload.
   Stream<DmMessage> watchDmMessages(String conversationId) {
     if (_dmStreams.containsKey(conversationId)) {
       return _dmStreams[conversationId]!.stream;
     }
 
     final controller = StreamController<DmMessage>.broadcast();
+    final deleteController = StreamController<String>.broadcast();
     _dmStreams[conversationId] = controller;
+    _dmDeleteStreams[conversationId] = deleteController;
 
-    final channel = _sb.channel('dm_conv_$conversationId').onPostgresChanges(
+    final channel = _sb.channel('dm_conv_$conversationId')
+        .onPostgresChanges(
       event: PostgresChangeEvent.insert,
       schema: 'public',
       table: 'dm_messages',
@@ -652,17 +679,49 @@ class ChatService {
           debugPrint('watchDmMessages($conversationId): $e');
         }
       },
-    )..subscribe();
+    )
+        .onPostgresChanges(
+      event: PostgresChangeEvent.delete,
+      schema: 'public',
+      table: 'dm_messages',
+      filter: PostgresChangeFilter(
+        type: PostgresChangeFilterType.eq,
+        column: 'conversation_id',
+        value: conversationId,
+      ),
+      callback: (payload) {
+        final old = payload.oldRecord;
+        final id = old['id']?.toString();
+        if (id != null && id.isNotEmpty) {
+          deleteController.add(id);
+        }
+      },
+    )
+        .subscribe();
 
     _dmChannels[conversationId] = channel;
 
     controller.onCancel = () {
       final ch = _dmChannels.remove(conversationId);
+      final del = _dmDeleteStreams.remove(conversationId);
+      del?.close();
       _dmStreams.remove(conversationId);
       if (ch != null) _sb.removeChannel(ch);
     };
     return controller.stream;
   }
+
+  /// Shabdika 3.0 — fires with a message id when that row was hard-deleted
+  /// server-side (view-once burn / 24h expiry sweep / admin cleanup).
+  Stream<String> watchDmMessageDeletes(String conversationId) {
+    // Ensure the shared channel exists (watchDmMessages creates both).
+    if (!_dmDeleteStreams.containsKey(conversationId)) {
+      watchDmMessages(conversationId);
+    }
+    return _dmDeleteStreams[conversationId]!.stream;
+  }
+
+  final Map<String, StreamController<String>> _dmDeleteStreams = {};
 
   /// Conversation-list live feed: fires whenever any of the caller's
   /// conversations change (new message, accepted, etc.). Two filters because
@@ -904,6 +963,11 @@ class DmConversation {
   final bool vanishMode;
   final DateTime? otherLastSeen;
 
+  // Shabdika 3.0 — disappearing modes from the deployed backend:
+  // 'off' | 'once' (view once, vanish after read) | '24h' (expires_at).
+  // The legacy vanish_mode boolean stays in sync server-side.
+  final String disappearMode;
+
   const DmConversation({
     required this.id,
     required this.status,
@@ -919,6 +983,7 @@ class DmConversation {
     this.unreadCount = 0,
     this.vanishMode = false,
     this.otherLastSeen,
+    this.disappearMode = 'off',
   });
 
   bool get isPending => status == 'pending';
@@ -933,7 +998,7 @@ class DmConversation {
     return DateTime.now().toUtc().difference(last).inMinutes < 2;
   }
 
-  DmConversation copyWith({bool? vanishMode, DateTime? otherLastSeen, int? unreadCount}) {
+  DmConversation copyWith({bool? vanishMode, DateTime? otherLastSeen, int? unreadCount, String? disappearMode}) {
     return DmConversation(
       id: id,
       status: status,
@@ -949,6 +1014,7 @@ class DmConversation {
       unreadCount: unreadCount ?? this.unreadCount,
       vanishMode: vanishMode ?? this.vanishMode,
       otherLastSeen: otherLastSeen ?? this.otherLastSeen,
+      disappearMode: disappearMode ?? this.disappearMode,
     );
   }
 
@@ -971,6 +1037,8 @@ class DmConversation {
       otherLastSeen: map['other_last_seen'] == null
           ? null
           : DateTime.tryParse(map['other_last_seen'].toString())?.toUtc(),
+      disappearMode: (map['disappear_mode']?.toString() ??
+              (map['vanish_mode'] == true ? 'once' : 'off')),
     );
   }
 }
@@ -993,6 +1061,16 @@ class DmMessage {
   final bool vanish;
   final bool isSystemNotice;
 
+  // Shabdika 3.0 — disappearing modes. 'once' messages burn after being
+  // read (vanish pipeline + sweep_disappeared_messages cron); '24h' rows
+  // carry an expires_at timestamp the server sweeps every 10 minutes.
+  final DateTime? expiresAt;
+  final String disappearMode;
+
+  /// One-time view message (rendered behind a tap-to-reveal cover).
+  bool get viewOnce => disappearMode == 'once' ||
+      (disappearMode.isEmpty && vanish);
+
   // Task 68 — Instagram-style story reply: the story the reply is about,
   // snapshotted server-side so the quoted card renders even after the
   // 24-hour story expires.
@@ -1012,6 +1090,8 @@ class DmMessage {
     this.vanish = false,
     this.isSystemNotice = false,
     this.storySnapshot,
+    this.expiresAt,
+    this.disappearMode = '',
   });
 
   bool get isVoice => messageType == 'voice' && (mediaUrl ?? '').isNotEmpty;
@@ -1063,6 +1143,10 @@ class DmMessage {
       vanish: map['vanish'] == true,
       isSystemNotice: map['message_type']?.toString() == 'system',
       storySnapshot: storySnapshot,
+      expiresAt: map['expires_at'] == null
+          ? null
+          : DateTime.tryParse(map['expires_at'].toString())?.toUtc(),
+      disappearMode: map['disappear_mode']?.toString() ?? '',
     );
   }
 }

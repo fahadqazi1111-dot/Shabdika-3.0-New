@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart'; // Shabdika 2.0: voice messages
@@ -73,6 +74,16 @@ class _DmChatScreenState extends State<DmChatScreen> {
   // WhatsApp-style contact info page so it renders instantly.
   UserModel? _peerProfile;
   StreamSubscription<DmMessage>? _sub;
+  // Shabdika 3.0 — live DELETE feed (view-once burns / 24h sweep).
+  StreamSubscription<String>? _subDelete;
+
+  // Shabdika 3.0 — one-time-view state: locally revealed message ids.
+  final Set<String> _revealed = {};
+
+  // Shabdika 3.0 — screenshot prevention channel (Android FLAG_SECURE +
+  // API-34+ capture callback). No-ops on iOS by design.
+  static const MethodChannel _secureChannel =
+      MethodChannel('shabdika/secure_window');
 
   // Task 58 — presence ("Active now") + vanish mode
   Timer? _presenceTimer;
@@ -95,14 +106,53 @@ class _DmChatScreenState extends State<DmChatScreen> {
     _chat.touchLastSeen();
     _refreshPeerPresence();
     _presenceTimer = Timer.periodic(const Duration(seconds: 30), (_) => _refreshPeerPresence());
+    // Shabdika 3.0 — block screenshots while disappearing mode is enabled.
+    _secureChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onScreenshotAttempt') {
+        _onScreenshotAttempt();
+      }
+      return null;
+    });
+    _applySecureFlag();
+  }
+
+  /// Shabdika 3.0 — enables/disables OS-level screenshot blocking for this
+  /// chat screen depending on the conversation's disappearing mode.
+  void _applySecureFlag() {
+    final secure = _conv.disappearMode != 'off';
+    _secureChannel.invokeMethod('setSecure', {'enabled': secure}).catchError((_) {});
+    if (secure) {
+      _secureChannel.invokeMethod('observeScreenshots').catchError((_) {});
+    }
+  }
+
+  /// Shabdika 3.0 — fired from the native side when the user attempts a
+  /// screenshot while disappearing mode is on.
+  void _onScreenshotAttempt() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      behavior: SnackBarBehavior.floating,
+      duration: const Duration(seconds: 3),
+      backgroundColor: Colors.black87,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      content: Text(
+        "You can't take screenshots in disappearing message mode.",
+        style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, color: Colors.white),
+      ),
+    ));
   }
 
   @override
   void dispose() {
     _sub?.cancel();
+    _subDelete?.cancel();
     _presenceTimer?.cancel();
     _scroll.dispose();
     _input.dispose();
+    // Shabdika 3.0 — restore screenshots.
+    _secureChannel.setMethodCallHandler(null);
+    _secureChannel.invokeMethod('setSecure', {'enabled': false}).catchError((_) {});
     // Task 58 — vanish mode: leaving the chat deletes messages that were seen.
     if (_messages.any((m) => m.vanish)) {
       unawaited(_chat.cleanupVanishMessages(_conv.id));
@@ -153,26 +203,134 @@ class _DmChatScreenState extends State<DmChatScreen> {
     );
   }
 
-  Future<void> _toggleVanishMode() async {
-    final next = !_conv.vanishMode;
-    final ok = await _chat.setDmVanishMode(_conv.id, next);
+  // ── Shabdika 3.0 — 3-mode disappearing messages picker ──────────────────
+  Future<void> _showDisappearModeSheet() async {
+    final col = AppColors.of(context);
+    final modes = <String, (IconData, String, String)>{
+      'off': (Icons.all_inclusive_rounded, 'Off',
+          'Messages stay in the chat until deleted'),
+      '24h': (Icons.schedule_rounded, '24 Hours',
+          'New messages automatically disappear after 24 hours'),
+      'once': (Icons.visibility_off_rounded, 'One-Time View',
+          'Messages can only be viewed once, then disappear'),
+    };
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: col.surface,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(28))),
+      builder: (sheetCtx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                    color: col.border,
+                    borderRadius: BorderRadius.circular(2))),
+            const SizedBox(height: 16),
+            Text('Disappearing Messages',
+                style: GoogleFonts.playfairDisplay(
+                    fontSize: 19,
+                    fontWeight: FontWeight.bold,
+                    color: col.text)),
+            const SizedBox(height: 4),
+            Text('Applies to new messages in this chat',
+                style: GoogleFonts.dmSans(
+                    fontSize: 12, color: col.muted)),
+            const SizedBox(height: 14),
+            ...modes.entries.map((e) {
+              final mode = e.key;
+              final (icon, label, subtitle) = e.value;
+              final selected = _conv.disappearMode == mode;
+              return ListTile(
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14)),
+                leading: Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? Colors.deepOrangeAccent.withValues(alpha: 0.12)
+                        : col.inputFill,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(icon,
+                      size: 19,
+                      color: selected
+                          ? Colors.deepOrangeAccent
+                          : col.subtext),
+                ),
+                title: Text(label,
+                    style: GoogleFonts.dmSans(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14.5,
+                        color: selected
+                            ? Colors.deepOrangeAccent
+                            : col.text)),
+                subtitle: Text(subtitle,
+                    style: GoogleFonts.dmSans(
+                        fontSize: 11.5, color: col.muted)),
+                trailing: selected
+                    ? const Icon(Icons.check_circle_rounded,
+                        color: Colors.deepOrangeAccent)
+                    : null,
+                onTap: () async {
+                  Navigator.pop(sheetCtx);
+                  await _setDisappearMode(mode);
+                },
+              );
+            }),
+            const SizedBox(height: 6),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: col.inputFill,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(children: [
+                const Icon(Icons.shield_rounded,
+                    size: 15, color: Colors.deepOrangeAccent),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Screenshots are blocked while disappearing mode is on.',
+                    style: GoogleFonts.dmSans(
+                        fontSize: 11, color: col.subtext),
+                  ),
+                ),
+              ]),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _setDisappearMode(String mode) async {
+    final error = await _chat.setDmDisappearMode(_conv.id, mode);
     if (!mounted) return;
-    if (ok) {
-      setState(() => _conv = _conv.copyWith(vanishMode: next));
+    if (error == null) {
+      setState(() => _conv = _conv.copyWith(
+          disappearMode: mode,
+          vanishMode: mode == 'once'));
+      _applySecureFlag();
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         behavior: SnackBarBehavior.floating,
         duration: const Duration(seconds: 2),
         content: Text(
-          next
-              ? 'Vanish mode on — new messages disappear after being seen.'
-              : 'Vanish mode off.',
+          mode == 'off'
+              ? 'Disappearing messages turned off.'
+              : mode == '24h'
+                  ? 'New messages will disappear after 24 hours.'
+                  : 'New messages can be viewed once only.',
           style: GoogleFonts.dmSans(fontWeight: FontWeight.bold),
         ),
       ));
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         behavior: SnackBarBehavior.floating,
-        content: Text('Could not change vanish mode. Please try again.'),
+        content: Text(error),
       ));
     }
   }
@@ -210,6 +368,26 @@ class _DmChatScreenState extends State<DmChatScreen> {
     }
 
     _sub = _chat.watchDmMessages(_conv.id).listen(_onIncoming);
+    // Shabdika 3.0 — burned/expired messages disappear live for both sides.
+    _subDelete = _chat.watchDmMessageDeletes(_conv.id).listen(_onMessageDeleted);
+  }
+
+  void _onMessageDeleted(String messageId) {
+    if (!mounted || !_ids.contains(messageId)) return;
+    setState(() {
+      _ids.remove(messageId);
+      _messages.removeWhere((m) => m.id == messageId);
+      _revealed.remove(messageId);
+    });
+  }
+
+  /// Shabdika 3.0 — receiver taps a one-time message to reveal it. The
+  /// server's vanish pipeline (mark_dm_read + sweep_disappeared_messages)
+  /// burns the row once it's read; the realtime DELETE event removes the
+  /// bubble from both sides.
+  void _revealViewOnce(DmMessage msg) {
+    if (_revealed.contains(msg.id)) return;
+    setState(() => _revealed.add(msg.id));
   }
 
   void _onIncoming(DmMessage msg) {
@@ -851,19 +1029,19 @@ class _DmChatScreenState extends State<DmChatScreen> {
           ],
         ),
         actions: [
-          // Task 58 — vanish mode toggle (Instagram-style disappearing messages)
+          // Shabdika 3.0 — 3-mode disappearing messages picker.
           if (_isActive)
             IconButton(
               icon: Icon(
-                _conv.vanishMode
+                _conv.disappearMode != 'off'
                     ? Icons.auto_delete_rounded
                     : Icons.auto_delete_outlined,
-                color: _conv.vanishMode
+                color: _conv.disappearMode != 'off'
                     ? Colors.deepOrangeAccent
                     : col.subtext,
               ),
-              tooltip: _conv.vanishMode ? 'Vanish mode is on' : 'Vanish mode',
-              onPressed: _toggleVanishMode,
+              tooltip: 'Disappearing messages',
+              onPressed: _showDisappearModeSheet,
             ),
           IconButton(
             icon: Icon(
@@ -940,8 +1118,8 @@ class _DmChatScreenState extends State<DmChatScreen> {
       ),
       body: Column(
         children: [
-          // Task 58 — vanish-mode banner
-          if (_conv.vanishMode)
+          // Shabdika 3.0 — disappearing-mode banner (per mode) + screenshot note.
+          if (_conv.disappearMode != 'off')
             Container(
               width: double.infinity,
               color: Colors.deepOrangeAccent.withValues(alpha: 0.10),
@@ -953,7 +1131,9 @@ class _DmChatScreenState extends State<DmChatScreen> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Vanish mode on — messages disappear after being seen.',
+                      _conv.disappearMode == '24h'
+                          ? 'Disappearing on — messages vanish after 24 hours. Screenshots blocked.'
+                          : 'One-time view — messages vanish after being seen. Screenshots blocked.',
                       style: GoogleFonts.dmSans(
                           fontSize: 11.5,
                           color: Colors.deepOrangeAccent,
@@ -1075,6 +1255,92 @@ class _DmChatScreenState extends State<DmChatScreen> {
         final index = i - ((_loadingOlder || _hasMore) ? 1 : 0);
         final msg = _messages[index];
         final mine = msg.senderUid == _chat.currentUid;
+
+        // ── Shabdika 3.0 — One-Time View messages ───────────────────────────
+        // The receiver sees a locked cover until they tap to reveal; the
+        // server's vanish sweep deletes the row once it's read and the
+        // realtime DELETE event removes it from both sides. The sender sees
+        // a small "view once" chip on their sent message.
+        if (msg.viewOnce && !msg.isDeleted) {
+          final revealed = _revealed.contains(msg.id);
+          if (mine) {
+            return ChatBubble(
+              content: msg.content,
+              mine: true,
+              deleted: false,
+              createdAt: msg.createdAt,
+              read: msg.isRead,
+              onLongPress: () => _showMessageOptions(msg),
+              vanish: true,
+              viewOnce: true,
+              quotedStoryId: msg.hasStory ? msg.storyId : null,
+              quotedStoryText: msg.hasStory ? msg.storyContent : null,
+              quotedStoryBackgroundKey: msg.hasStory ? msg.storyBackgroundKey : null,
+              onQuotedStoryTap: msg.hasStory
+                  ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => ProfileScreen(uid: msg.storyAuthorUid)))
+                  : null,
+            );
+          }
+          if (!revealed) {
+            return GestureDetector(
+              onTap: () => _revealViewOnce(msg),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Container(
+                  margin: const EdgeInsets.symmetric(vertical: 5),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
+                  decoration: BoxDecoration(
+                    color: col.card,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: col.border),
+                  ),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: Colors.deepOrangeAccent.withValues(alpha: 0.12),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(Icons.visibility_off_rounded,
+                          size: 16, color: Colors.deepOrangeAccent),
+                    ),
+                    const SizedBox(width: 10),
+                    Flexible(
+                      child: Text(
+                        msg.isVoice
+                            ? 'One-time voice message — tap to listen'
+                            : 'One-time message — tap to view',
+                        style: GoogleFonts.dmSans(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: col.subtext),
+                      ),
+                    ),
+                  ]),
+                ),
+              ),
+            );
+          }
+          // Revealed: show the content with a burning countdown chip; the
+          // bubble disappears entirely when the burn completes.
+          return ChatBubble(
+            content: msg.content,
+            mine: false,
+            deleted: false,
+            createdAt: msg.createdAt,
+            read: msg.isRead,
+            onLongPress: () {},
+            vanish: true,
+            viewOnce: true,
+            quotedStoryId: msg.hasStory ? msg.storyId : null,
+            quotedStoryText: msg.hasStory ? msg.storyContent : null,
+            quotedStoryBackgroundKey: msg.hasStory ? msg.storyBackgroundKey : null,
+            onQuotedStoryTap: msg.hasStory
+                ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => ProfileScreen(uid: msg.storyAuthorUid)))
+                : null,
+          );
+        }
 
         // Task 58 — system notices ("Vanish mode turned on/off") render as a
         // centered pill, never as a chat bubble.

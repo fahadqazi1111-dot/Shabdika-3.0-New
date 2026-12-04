@@ -7,12 +7,14 @@ import 'package:video_player/video_player.dart';
 import '../../models/post_model.dart';
 import '../../services/auth_service.dart';
 import '../../services/supabase_service.dart';
+import '../../services/coin_service.dart'; // Shabdika 3.0: gifting + views
 import '../../utils/image_util.dart';
 import '../../utils/constants.dart';
 import '../../utils/app_font_controller.dart'; // Task 60: per-post caption font
 import '../../widgets/comments_bottom_sheet.dart';
 import '../../widgets/post_options_sheet.dart';
 import '../../widgets/post_share_sheet.dart'; // Task 46: Instagram-style share
+import '../gifting/gift_picker_sheet.dart'; // Shabdika 3.0: gift rail button
 import '../../widgets/age_content_gate.dart'; // Task 54: age gate
 import '../../widgets/reel_download_banner.dart'; // Task 49: global download pill
 import '../../widgets/user_avatar.dart';
@@ -73,6 +75,16 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
     _future.then((reels) async {
       if (!mounted) return;
       setState(() => _reels = reels);
+      // Shabdika 3.0 — record a view for the first bite shown (the page
+      // controller's onPageChanged never fires for the initial index).
+      if (reels.isNotEmpty) {
+        final initialIdx = (widget.initialPostId != null)
+            ? reels.indexWhere((r) => r.id == widget.initialPostId)
+            : 0;
+        if (initialIdx >= 0) {
+          CoinService.instance.recordPostView(reels[initialIdx].id);
+        }
+      }
       if (reels.isNotEmpty && uid != null) {
         try {
           final state = await _supabaseService
@@ -162,12 +174,20 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
     PostShareSheet.show(context, post);
   }
 
+  // Shabdika 3.0 — gift the bite's creator straight from the action rail.
+  Future<void> _gift(PostModel post) async {
+    await GiftPickerSheet.show(
+      context,
+      post.originalPostId ?? post.id,
+      authorName: post.authorName,
+      isReel: true,
+    );
+  }
+
   // Task 49 — TikTok-style download: the global ReelDownloadController runs
   // the job and the root-mounted progress pill shows live progress; the
-  // video keeps playing underneath.
-  void _downloadReel(PostModel post) {
-    ReelDownloadController.instance.start(post);
-  }
+  // video keeps playing underneath. (Shabdika 3.0 — the rail button moved
+  // into the three-dot menu as "Download Bite"; the controller stays.)
 
   void _openAuthorProfile(PostModel post) {
     Navigator.push(
@@ -197,13 +217,13 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
                     const Icon(Icons.movie_filter_outlined,
                         size: 56, color: Colors.white24),
                     const SizedBox(height: 12),
-                    Text('No reels yet',
+                    Text('No Bites yet',
                         style: GoogleFonts.dmSans(
                             fontSize: 15,
                             fontWeight: FontWeight.w600,
                             color: Colors.white70)),
                     const SizedBox(height: 4),
-                    Text('Be the first — tap + and pick "Add Reel"',
+                    Text('Be the first — tap + and pick "Add Bite"',
                         style: GoogleFonts.dmSans(
                             fontSize: 12, color: Colors.white38)),
                   ],
@@ -221,7 +241,13 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
                 // current one plays — swiping down never shows a loader.
                 allowImplicitScrolling: true,
                 itemCount: _reels.length,
-                onPageChanged: (i) => setState(() => _activeIndex = i),
+                onPageChanged: (i) {
+                  setState(() => _activeIndex = i);
+                  // Shabdika 3.0 — record a view for the newly active bite.
+                  if (i < _reels.length) {
+                    CoinService.instance.recordPostView(_reels[i].id);
+                  }
+                },
                 itemBuilder: (context, i) {
                   final post = _reels[i];
                   return _ReelPage(
@@ -234,7 +260,7 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
                     onToggleLike: () => _toggleLike(post),
                     onOpenComments: () => _openComments(post),
                     onShare: () => _share(post),
-                    onDownload: () => _downloadReel(post),
+                    onGift: () => _gift(post),
                     onOpenProfile: () => _openAuthorProfile(post),
                     onOpenOptions: () => _openReelOptions(post),
                   );
@@ -251,7 +277,7 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
                           color: Colors.white, size: 24),
                     ),
                     const SizedBox(width: 4),
-                    Text('Reels',
+                    Text('Bites',
                         style: GoogleFonts.dmSans(
                             fontSize: 18,
                             fontWeight: FontWeight.bold,
@@ -292,7 +318,7 @@ class _ReelPage extends StatefulWidget {
   final VoidCallback onToggleLike;
   final VoidCallback onOpenComments;
   final VoidCallback onShare;
-  final VoidCallback onDownload; // Task 47: save-to-gallery
+  final VoidCallback onGift; // Shabdika 3.0 — replaces the download rail button
   final VoidCallback onOpenProfile;
   final VoidCallback onOpenOptions;
 
@@ -306,7 +332,7 @@ class _ReelPage extends StatefulWidget {
     required this.onToggleLike,
     required this.onOpenComments,
     required this.onShare,
-    required this.onDownload,
+    required this.onGift,
     required this.onOpenProfile,
     required this.onOpenOptions,
   });
@@ -588,12 +614,27 @@ class _ReelPageState extends State<_ReelPage> {
                       ],
                       // Task 58 — exact upload date & time
                       const SizedBox(height: 6),
-                      Text(
-                        'Posted ${TimeUtil.formatExactShort(post.createdAt)}',
-                        style: GoogleFonts.dmSans(
-                            fontSize: 10.5,
+                      Row(children: [
+                        Text(
+                          'Posted ${TimeUtil.formatExactShort(post.createdAt)}',
+                          style: GoogleFonts.dmSans(
+                              fontSize: 10.5,
+                              color: Colors.white.withValues(alpha: 0.75)),
+                        ),
+                        // Shabdika 3.0 — TikTok-style view count on every bite.
+                        const SizedBox(width: 10),
+                        Icon(Icons.visibility_rounded,
+                            size: 12,
                             color: Colors.white.withValues(alpha: 0.75)),
-                      ),
+                        const SizedBox(width: 4),
+                        Text(
+                          '${_formatCount(post.viewsCount)} views',
+                          style: GoogleFonts.dmSans(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white.withValues(alpha: 0.75)),
+                        ),
+                      ]),
                       // Task 58 — sound ticker → sound page (TikTok-style)
                       if (post.soundId != null) ...[
                         const SizedBox(height: 8),
@@ -663,27 +704,12 @@ class _ReelPageState extends State<_ReelPage> {
                 onTap: widget.onShare,
               ),
               const SizedBox(height: 18),
-              // Task 49 — TikTok-style download (watermark ALWAYS burned in,
-              // live progress in the global bottom pill). The rail button
-              // reflects the active download via the controller listener.
-              ListenableBuilder(
-                listenable: ReelDownloadController.instance,
-                builder: (context, _) {
-                  final c = ReelDownloadController.instance;
-                  final busy = c.busy && c.reelId == post.id;
-                  return _railButton(
-                    icon: busy
-                        ? Icons.downloading_rounded
-                        : Icons.download_rounded,
-                    color: busy
-                        ? const Color(0xFFD4AF37)
-                        : Colors.white,
-                    label: busy ? 'Saving' : 'Save',
-                    onTap: busy
-                        ? () {}
-                        : () => ReelDownloadController.instance.start(post),
-                  );
-                },
+              // Shabdika 3.0 — Gift button on the bite action rail (gold).
+              _railButton(
+                icon: Icons.card_giftcard_rounded,
+                color: const Color(0xFFD4AF37),
+                label: 'Gift',
+                onTap: widget.onGift,
               ),
               const SizedBox(height: 18),
               _railButton(
