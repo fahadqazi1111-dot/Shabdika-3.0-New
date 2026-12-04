@@ -119,7 +119,7 @@ class _BlueTickApplySheetState extends State<BlueTickApplySheet> {
     final app = status?['application'];
     bool pending = rawStatus == 'pending' || status?['has_pending'] == true;
     if (!pending && app is Map) {
-      final appStatus = (app as Map)['status']?.toString();
+      final appStatus = app['status']?.toString();
       pending = appStatus == 'pending';
     }
     bool hasTick = status?['has_tick'] == true || status?['verified'] == true;
