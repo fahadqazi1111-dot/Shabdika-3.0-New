@@ -105,7 +105,7 @@ class _BoostSheetState extends State<BoostSheet> {
   @override
   Widget build(BuildContext context) {
     final col = AppColors.of(context);
-    final kindLabel = widget.isReel ? 'Bite' : 'Post';
+    final kindLabel = widget.isReel ? 'Byte' : 'Post';
     return Container(
       constraints:
           BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.82),

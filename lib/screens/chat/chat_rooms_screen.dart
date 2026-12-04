@@ -7,6 +7,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../../services/chat_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/constants.dart';
+import '../support/support_screen.dart'; // Shabdika 3.0: Customer Support entry
 import 'create_room_screen.dart';
 import 'dm_list_screen.dart';
 import 'room_chat_screen.dart';
@@ -187,6 +188,17 @@ class _ChatRoomsScreenState extends State<ChatRoomsScreen>
                       ),
                     ),
                 ],
+              ),
+              // Shabdika 3.0 — Customer Support entry (requirement #9).
+              IconButton(
+                icon: Icon(Icons.support_agent_rounded, color: col.text),
+                tooltip: 'Support',
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const SupportScreen()),
+                  );
+                },
               ),
               const SizedBox(width: 4),
             ],

@@ -15,7 +15,7 @@ import '../utils/format_util.dart';
 // ═══════════════════════════════════════════════════════════════════════════
 // Shabdika 3.0 — Post of the Day (auto-featured)
 //
-// The server picks the post/bite that collected the most likes in the last
+// The server picks the post/Byte that collected the most likes in the last
 // 24 h (get_post_of_the_day RPC). The feed injects this premium featured
 // card after every two-three regular posts. Zero admin intervention.
 // ═══════════════════════════════════════════════════════════════════════════
@@ -144,7 +144,7 @@ class PostOfTheDayCard extends StatelessWidget {
                               size: 12,
                               color: AppConstants.goldColor),
                           const SizedBox(width: 4),
-                          Text(post.type == 'reel' ? 'Bite' : 'Post',
+                          Text(post.type == 'reel' ? 'Byte' : 'Post',
                               style: GoogleFonts.dmSans(
                                   fontSize: 10.5,
                                   fontWeight: FontWeight.bold,

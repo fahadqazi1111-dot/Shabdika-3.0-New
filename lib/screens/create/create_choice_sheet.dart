@@ -7,13 +7,14 @@ import '../../utils/app_theme.dart';
 
 import 'poetry_editor_screen.dart';
 import 'audio_recorder_screen.dart';
-import 'media_upload_flow.dart'; // Shabdika 2.0: photo posts + reels
+import 'media_upload_flow.dart'; // Shabdika 2.0: photo posts + Bytes
 import '../audio/live_room_entry_screen.dart';
 import '../main/home_feed_screen.dart';
 import '../../services/firestore_service.dart';
 import '../../services/supabase_service.dart';
 import '../../models/post_model.dart';
 import '../../widgets/age_content_gate.dart'; // Task 54: pending-review popup
+import '../../widgets/restriction_popup.dart'; // Shabdika 3.0: restriction popup
 
 
 
@@ -109,7 +110,7 @@ class CreateChoiceSheet extends StatelessWidget {
                   color: const Color(0xFF4CAF50),
                   onTap: () => _handlePoetryCreate(context, 'Story'),
                 ),
-                // Shabdika 2.0: gallery photo posts + Instagram-style reels
+                // Shabdika 2.0: gallery photo posts + Instagram-style Bytes
                 _buildOption(
                   context: context,
                   icon: Icons.photo_rounded,
@@ -125,7 +126,7 @@ class CreateChoiceSheet extends StatelessWidget {
                 _buildOption(
                   context: context,
                   icon: Icons.movie_creation_rounded,
-                  label: "Add Bite",
+                  label: "Add Byte",
                   subtitle: "Short videos",
                   color: const Color(0xFFE91E63),
                   onTap: () {
@@ -156,7 +157,26 @@ class CreateChoiceSheet extends StatelessWidget {
     if (result != null && result is PostModel) {
       // Trigger Background Uploader
       if (result.status == 'draft') {
-        await SupabaseService.instance.saveDraft(result);
+        try {
+          await SupabaseService.instance.saveDraft(result);
+        } catch (e) {
+          // Shabdika 3.0 — restriction wiring (requirement #4/#5): the server
+          // blocks draft saves for restricted accounts (posts insert). Show
+          // the premium restriction popup and stop (no extra snackbar).
+          debugPrint('saveDraft: $e');
+          if (nav.context.mounted &&
+              RestrictionPopup.maybeShowFromError(nav.context, e)) {
+            return;
+          }
+          if (nav.context.mounted) {
+            ScaffoldMessenger.of(nav.context).showSnackBar(
+              const SnackBar(
+                content: Text('Could not save the draft. Please try again.'),
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+          }
+        }
       } else {
         HomeFeedScreen.pendingUpload.value = result;
         try {
@@ -169,6 +189,13 @@ class CreateChoiceSheet extends StatelessWidget {
           // Task 54 hotfix — a failed publish used to escape uncaught
           // (silent nothing). Always tell the user what happened.
           debugPrint('poetry publish: $e');
+          // Shabdika 3.0 — restriction wiring (requirement #4/#5): the
+          // server raises ACCOUNT_RESTRICTED for restricted publishers;
+          // show the premium popup and stop (no extra snackbar on top).
+          if (nav.context.mounted &&
+              RestrictionPopup.maybeShowFromError(nav.context, e)) {
+            return;
+          }
           if (nav.context.mounted) {
             ScaffoldMessenger.of(nav.context).showSnackBar(
               const SnackBar(

@@ -93,8 +93,18 @@ class VoiceCallService {
   /// Start a call to a mutual follower. Returns the fresh ringing row
   /// (call id + ZEGO room id + quota). Throws [VoiceCallException] with a
   /// user-presentable message on any server-side guard.
-  Future<VoiceCallModel> startCall(String calleeUid) async {
-    final res = await _rpc('start_voice_call', {'p_callee_uid': calleeUid});
+  ///
+  /// Shabdika 3.0 — [kind] 'voice' (default) or 'video'. Video calls carry
+  /// kind='video' on the voice_calls row (the gold trigger trg_voice_calls_gold
+  /// enforces Gold/Pro on BOTH sides and grants unlimited duration —
+  /// max_seconds NULL — to premium callers, which [VoiceCallModel.maxSeconds]
+  /// now represents as null). The p_kind param is only sent for video so the
+  /// existing voice path keeps hitting the exact same RPC shape as before.
+  Future<VoiceCallModel> startCall(String calleeUid, {String kind = 'voice'}) async {
+    final res = await _rpc('start_voice_call', {
+      'p_callee_uid': calleeUid,
+      if (kind == 'video') 'p_kind': 'video',
+    });
     final map = _mapOf(res) ?? const {};
     final myUid = currentUid;
     final me = AuthService.instance.currentProfile;
@@ -109,6 +119,7 @@ class VoiceCallService {
       'caller_uid': myUid ?? '',
       'caller_name': (me?.name.isNotEmpty == true) ? me!.name : 'Writer',
       'caller_image': me?.profileImageUrl,
+      'kind': kind, // the ringing RPC response has no kind column yet
     });
 
     // Shabdika 2.0: wake the callee's device. The server RPC only inserts a
@@ -224,6 +235,10 @@ class VoiceCallService {
 /// One voice_calls row (or the start_voice_call response subset).
 /// Defensive fromMap — every field is null-safe, because rows arrive both
 /// from RPC json and realtime payloads.
+///
+/// Shabdika 3.0 — [maxSeconds] is nullable: NULL means UNLIMITED (the gold
+/// trigger grants premium callers max_seconds = null), and [kind] carries
+/// 'voice' | 'video' so the call screen renders the matching stage.
 class VoiceCallModel {
   final String id;
   final String callerUid;
@@ -234,7 +249,8 @@ class VoiceCallModel {
   final String? calleeImage;
   final String status; // ringing | accepted | declined | cancelled | missed | ended
   final String roomId;
-  final int maxSeconds;
+  final int? maxSeconds; // null = unlimited (premium/video calls)
+  final String kind;     // 'voice' | 'video'
   final DateTime? startedAt;
   final DateTime? endedAt;
   final int? durationSeconds;
@@ -251,6 +267,7 @@ class VoiceCallModel {
     required this.status,
     required this.roomId,
     required this.maxSeconds,
+    this.kind = 'voice',
     this.startedAt,
     this.endedAt,
     this.durationSeconds,
@@ -260,6 +277,8 @@ class VoiceCallModel {
   bool get isActive => status == 'ringing' || status == 'accepted';
   bool get isRinging => status == 'ringing';
   bool get isAccepted => status == 'accepted';
+  bool get isVideo => kind == 'video';
+  bool get isUnlimited => maxSeconds == null;
 
   String otherUid(String myUid) => callerUid == myUid ? calleeUid : callerUid;
   String otherName(String myUid) =>
@@ -279,7 +298,12 @@ class VoiceCallModel {
       calleeImage: map['callee_image']?.toString(),
       status: map['status']?.toString() ?? 'ringing',
       roomId: map['room_id']?.toString() ?? '',
-      maxSeconds: (map['max_seconds'] as num?)?.toInt() ?? 300,
+      // NULL max_seconds = UNLIMITED (gold trigger sets it for premium
+      // callers) — never fall back to a hard 300 cap anymore.
+      maxSeconds: (map['max_seconds'] as num?)?.toInt(),
+      kind: (map['kind']?.toString().isEmpty ?? true)
+          ? 'voice'
+          : map['kind'].toString(),
       // TimeUtil handles tz-less Supabase stamps (stamps them as UTC) —
       // the quota ring compares these against DateTime.now().toUtc().
       startedAt: map['started_at'] == null
@@ -307,6 +331,7 @@ class VoiceCallModel {
         status: status ?? this.status,
         roomId: roomId,
         maxSeconds: maxSeconds,
+        kind: kind,
         startedAt: startedAt,
         endedAt: endedAt,
         durationSeconds: durationSeconds,

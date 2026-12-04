@@ -9,6 +9,8 @@ import 'package:speech_to_text/speech_to_text.dart';
 import 'finalize_post_screen.dart';
 import '../../services/auth_service.dart';
 import '../../services/supabase_service.dart';
+import '../../services/restriction_service.dart'; // Shabdika 3.0: restriction pre-check
+import '../../widgets/restriction_popup.dart'; // Shabdika 3.0: restriction popup
 import '../../models/post_model.dart';
 import '../../models/user_model.dart';
 import '../../widgets/badge_icon.dart';
@@ -794,6 +796,30 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
   }
 
   Future<void> _finalPublish(String status, bool isPublic) async {
+    // Shabdika 3.0 — restriction pre-flight (requirement #4/#5): the server
+    // blocks posts inserts for restricted accounts with ACCOUNT_RESTRICTED.
+    // Failing at the END of the editor loses the writer's work context, so
+    // check FIRST and surface the premium restriction popup instead of
+    // proceeding. Fetch failure never blocks publishing (defaults to
+    // not-restricted, and the createPost catch below is the authority).
+    try {
+      final restriction = await RestrictionService.instance.fetchMyRestriction();
+      if (restriction['restricted'] == true && mounted) {
+        final expiresRaw = restriction['expires_at']?.toString();
+        await RestrictionPopup.show(
+          context,
+          message: restriction['reason']?.toString(),
+          expiresAt: expiresRaw == null
+              ? null
+              : (DateTime.tryParse(expiresRaw) ??
+                  DateTime.tryParse('${expiresRaw}Z')),
+        );
+        return; // do not pop the post — publishing stays blocked
+      }
+    } catch (e) {
+      debugPrint('restriction pre-check: $e');
+    }
+
     Navigator.pop(context); // Close sheet
 
     final uid = _auth.currentUid!;

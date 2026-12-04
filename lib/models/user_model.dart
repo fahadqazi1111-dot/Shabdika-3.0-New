@@ -60,6 +60,11 @@ class UserModel {
   /// Total gifts received (count).
   final int totalGiftsReceived;
 
+  /// Shabdika Gold — the GOLDEN badge flag (users.is_gold). Active Gold
+  /// subscribers (and admins) show the gold verification tick beside their
+  /// name; the blue tick stays independent (users.is_verified).
+  final bool isGold;
+
   UserModel({
     required this.uid,
     required this.name,
@@ -96,6 +101,7 @@ class UserModel {
     this.earningsBalanceUsd = 0,
     this.totalEarningsUsd = 0,
     this.totalGiftsReceived = 0,
+    this.isGold = false,
   });
 
   /// Full factory from Supabase public.users row.
@@ -152,6 +158,7 @@ class UserModel {
       earningsBalanceUsd: _toDouble(data['earnings_balance_usd']),
       totalEarningsUsd: _toDouble(data['total_earnings_usd']),
       totalGiftsReceived: data['total_gifts_received'] as int? ?? 0,
+      isGold: data['is_gold'] as bool? ?? false,
     );
   }
 
@@ -192,6 +199,7 @@ class UserModel {
     double? earningsBalanceUsd,
     double? totalEarningsUsd,
     int? totalGiftsReceived,
+    bool? isGold,
   }) {
     return UserModel(
       uid: uid,
@@ -228,6 +236,7 @@ class UserModel {
       earningsBalanceUsd: earningsBalanceUsd ?? this.earningsBalanceUsd,
       totalEarningsUsd: totalEarningsUsd ?? this.totalEarningsUsd,
       totalGiftsReceived: totalGiftsReceived ?? this.totalGiftsReceived,
+      isGold: isGold ?? this.isGold,
     );
   }
 
@@ -293,6 +302,7 @@ class UserModel {
       'earnings_balance_usd': earningsBalanceUsd,
       'total_earnings_usd': totalEarningsUsd,
       'total_gifts_received': totalGiftsReceived,
+      'is_gold': isGold,
     };
   }
 }

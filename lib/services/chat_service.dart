@@ -808,6 +808,38 @@ class ChatService {
         'p_reason': reason,
         'p_details': details,
       });
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // GOLD GATES (Shabdika 3.0 Phase 2)
+  // ═════════════════════════════════════════════════════════════════════════
+
+  /// Does [uid] hold an active Shabdika Gold plan? Backs the video-call
+  /// button gating in DMs (both sides must be Gold for the button to show).
+  /// The authoritative enforcement stays SERVER-SIDE
+  /// (trg_voice_calls_gold on voice_calls) — this only drives the UI.
+  Future<bool> peerIsGold(String uid) async {
+    try {
+      final res = await _sb.rpc('is_gold_member', params: {'p_uid': uid});
+      return res == true;
+    } catch (e) {
+      debugPrint('ChatService.peerIsGold($uid): $e');
+      return false;
+    }
+  }
+
+  /// Am I on Gold (or an admin — status 'admin' counts as Gold)? Reads the
+  /// `my_gold_status()` RPC: {is_gold, is_pro, status: none|active|expired|admin, …}.
+  Future<bool> currentUserIsGold() async {
+    try {
+      final res = await _sb.rpc('my_gold_status');
+      final map = _mapOf(res) ?? const {};
+      if (map['status']?.toString() == 'admin') return true;
+      return map['is_gold'] == true;
+    } catch (e) {
+      debugPrint('ChatService.currentUserIsGold: $e');
+      return false;
+    }
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

@@ -1,7 +1,10 @@
 // ignore_for_file: use_build_context_synchronously
 
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../models/commerce_models.dart';
@@ -15,10 +18,16 @@ import '../../utils/time_util.dart';
 //
 // Wired to the deployed shop admin RPCs:
 //   • admin_list_shop_products()  — every listing (active or not)
-//   • admin_upsert_shop_product() — edit / restore listings
+//   • admin_upsert_shop_product() — add new admin listings (p_id = null,
+//     NO coin listing fee — that fee only lives in the user-facing
+//     shop_list_product_wallet RPC) / edit / restore listings
 //   • admin_delete_shop_product() — remove a listing permanently
 //   • the coin listing fee lives in v3_settings.shop_listing_coins
 //     (editable from Coin Store Management — mirrored here for quick access)
+//   • product images upload to the same shop storage pattern the user-facing
+//     listing flow uses: bucket post_media, path shop/products/<owner>
+//     (see CoinService.createShopProduct) — admin products therefore appear
+//     in the same shop grid.
 // ═══════════════════════════════════════════════════════════════════════════
 
 class ShopProductsAdminPage extends StatefulWidget {
@@ -188,6 +197,244 @@ class _ShopProductsAdminPageState extends State<ShopProductsAdminPage> {
     }
   }
 
+  /// Admin "Add Product" — a brand-new listing created directly by the
+  /// admin. Saved through admin_upsert_shop_product with p_id = null
+  /// (no coin listing fee — that fee is only charged by the user-facing
+  /// shop_list_product_wallet RPC). Image uploads reuse the exact shop
+  /// storage pattern (bucket post_media, path shop/products/<owner>), so
+  /// admin products appear in the same shop grid.
+  Future<void> _addProduct() async {
+    final titleCtrl = TextEditingController();
+    final descCtrl = TextEditingController();
+    final storeCtrl = TextEditingController();
+    final priceCtrl = TextEditingController();
+    final buyCtrl = TextEditingController();
+    final sortCtrl = TextEditingController(text: '100');
+    String currency = 'INR';
+    File? imageFile;
+    bool active = true;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) {
+          Future<void> pickImage() async {
+            final picked = await ImagePicker().pickImage(
+              source: ImageSource.gallery,
+              maxWidth: 1440,
+              imageQuality: 88,
+            );
+            if (picked == null) return;
+            setD(() => imageFile = File(picked.path));
+          }
+
+          return AlertDialog(
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            title: Text('Add Product',
+                style: GoogleFonts.playfairDisplay(
+                    fontSize: 19, fontWeight: FontWeight.bold)),
+            content: SizedBox(
+              width: 420,
+              child: SingleChildScrollView(
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  // ── Image picker (same storage pattern as user listings) ──
+                  GestureDetector(
+                    onTap: pickImage,
+                    child: Container(
+                      height: 110,
+                      width: double.infinity,
+                      decoration: BoxDecoration(
+                        color: _pickerFill(),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                            color: AppConstants.goldColor
+                                .withValues(alpha: 0.4)),
+                      ),
+                      child: imageFile != null
+                          ? ClipRRect(
+                              borderRadius: BorderRadius.circular(12),
+                              child: Image.file(imageFile!,
+                                  fit: BoxFit.cover))
+                          : Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                const Icon(Icons.add_photo_alternate_rounded,
+                                    color: AppConstants.goldColor, size: 28),
+                                const SizedBox(height: 6),
+                                Text('Pick product image',
+                                    style: GoogleFonts.dmSans(
+                                        fontSize: 11.5, color: Colors.grey)),
+                              ],
+                            ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                      controller: titleCtrl,
+                      decoration:
+                          const InputDecoration(labelText: 'Title')),
+                  const SizedBox(height: 10),
+                  TextField(
+                      controller: storeCtrl,
+                      decoration:
+                          const InputDecoration(labelText: 'Store name')),
+                  const SizedBox(height: 10),
+                  Row(children: [
+                    Expanded(
+                      child: TextField(
+                          controller: priceCtrl,
+                          keyboardType:
+                              const TextInputType.numberWithOptions(decimal: true),
+                          decoration: const InputDecoration(
+                              labelText: 'Price value')),
+                    ),
+                    const SizedBox(width: 10),
+                    // Currency selector — price label is composed the same
+                    // way the user listing flow does it (CoinService).
+                    Expanded(
+                      child: SegmentedButton<String>(
+                        segments: const [
+                          ButtonSegment(value: 'INR', label: Text('₹ INR')),
+                          ButtonSegment(value: 'USD', label: Text('\$ USD')),
+                        ],
+                        selected: {currency},
+                        onSelectionChanged: (s) =>
+                            setD(() => currency = s.first),
+                        style: ButtonStyle(
+                          textStyle: WidgetStatePropertyAll(
+                              GoogleFonts.dmSans(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold)),
+                        ),
+                      ),
+                    ),
+                  ]),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Price label (auto-composed): ${_composePriceLabel(currency, double.tryParse(priceCtrl.text) ?? 0)}',
+                    style: GoogleFonts.dmSans(
+                        fontSize: 11,
+                        color: AppConstants.goldColor,
+                        fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                      controller: buyCtrl,
+                      decoration: const InputDecoration(
+                          labelText: 'Purchase URL (store link)')),
+                  const SizedBox(height: 10),
+                  TextField(
+                      controller: descCtrl,
+                      maxLines: 2,
+                      decoration:
+                          const InputDecoration(labelText: 'Description')),
+                  const SizedBox(height: 10),
+                  TextField(
+                      controller: sortCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration:
+                          const InputDecoration(labelText: 'Sort order')),
+                  const SizedBox(height: 6),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text('Active',
+                        style: GoogleFonts.dmSans(fontSize: 14)),
+                    value: active,
+                    activeColor: AppConstants.goldColor,
+                    onChanged: (v) => setD(() => active = v),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Admin-created products carry no coin listing fee.',
+                    style: GoogleFonts.dmSans(
+                        fontSize: 10.5,
+                        color: Colors.grey,
+                        fontStyle: FontStyle.italic),
+                  ),
+                ]),
+              ),
+            ),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Cancel')),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                    backgroundColor: AppConstants.goldColor,
+                    foregroundColor: Colors.black),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Publish Product'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (ok != true || !mounted) return;
+
+    final title = titleCtrl.text.trim();
+    final buyUrl = buyCtrl.text.trim();
+    final price = double.tryParse(priceCtrl.text.trim());
+    if (title.isEmpty || buyUrl.isEmpty || price == null || price < 0) {
+      _toast('Title, purchase URL and a valid price are required', error: true);
+      return;
+    }
+
+    // Price label — composed exactly like the user listing flow does it.
+    final priceLabel = _composePriceLabel(currency, price);
+
+    setState(() => _busyId = 'new');
+    String? imageUrl;
+    if (imageFile != null) {
+      try {
+        final owner =
+            _sb.auth.currentUser?.id ?? 'admin';
+        imageUrl = await SupabaseService.instance.uploadMedia(
+          file: imageFile!,
+          path: 'shop/products/$owner',
+          bucket: 'post_media',
+        );
+      } catch (e) {
+        debugPrint('ShopProductsAdmin image upload: $e');
+        _toast('Image upload failed — publishing without an image');
+      }
+    }
+
+    try {
+      await _sb.rpc('admin_upsert_shop_product', params: {
+        'p_id': null,
+        'p_title': title,
+        'p_description':
+            descCtrl.text.trim().isEmpty ? null : descCtrl.text.trim(),
+        'p_price_label': priceLabel,
+        'p_price_value': price,
+        'p_image_url': imageUrl,
+        'p_buy_url': buyUrl,
+        'p_is_active': active,
+        'p_is_sold_out': false,
+        'p_sort': int.tryParse(sortCtrl.text.trim()) ?? 100,
+        'p_currency': currency,
+        'p_store_name': storeCtrl.text.trim(),
+      });
+      _toast('Product published — it is live in the shop grid');
+      await _load();
+    } catch (e) {
+      _toast('Publish failed: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _busyId = null);
+    }
+  }
+
+  /// Same price-label composition the shop uses (CoinService.createShopProduct):
+  /// USD → \$12.34, INR → ₹1234.
+  String _composePriceLabel(String currency, double price) {
+    if (currency == 'USD') return '\$${price.toStringAsFixed(2)}';
+    return '₹${price.toStringAsFixed(0)}';
+  }
+
+  Color _pickerFill() => AppColors.of(context).inputFill;
+
   Future<void> _deleteProduct(ShopProduct p) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -278,6 +525,24 @@ class _ShopProductsAdminPageState extends State<ShopProductsAdminPage> {
               style: GoogleFonts.dmSans(fontSize: 11, color: col.muted)),
           const SizedBox(height: 10),
           Row(children: [
+            SizedBox(
+              height: 40,
+              child: ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppConstants.goldColor,
+                  foregroundColor: Colors.black,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                ),
+                onPressed: _addProduct,
+                icon: const Icon(Icons.add_rounded, size: 18),
+                label: Text('Add Product',
+                    style: GoogleFonts.dmSans(
+                        fontWeight: FontWeight.bold, fontSize: 12.5)),
+              ),
+            ),
+            const SizedBox(width: 8),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
               decoration: BoxDecoration(

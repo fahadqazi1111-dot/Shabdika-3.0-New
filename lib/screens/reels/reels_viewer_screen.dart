@@ -23,21 +23,21 @@ import '../../utils/time_util.dart'; // Task 58: exact date/time
 import '../create/sound_page_screen.dart'; // Task 58: sound page
 
 /// ─────────────────────────────────────────────────────────────────────────
-/// SHABDIKA 2.0 — Reels viewer (Instagram-style).
+/// SHABDIKA 2.0 — Bytes viewer (Instagram-style).
 ///   • Full-screen vertical snap pager of `type='reel'` posts
 ///   • Video plays on the ACTIVE page only (loop, tap = play/pause,
 ///     double-tap = like); neighbours stay on their thumbnail
 ///   • Reuses the whole posts social graph: like / comments / share
 ///   • [authorUid] — when opened from a PROFILE grid, the pager is locked
-///     to that author's reels only (no other users' reels in the scroll).
+///     to that author's Bytes only (no other users' Bytes in the scroll).
 /// ─────────────────────────────────────────────────────────────────────────
 
 class ReelsViewerScreen extends StatefulWidget {
-  /// Optional: scroll to this reel when the viewer opens (profile-grid taps).
+  /// Optional: scroll to this Byte when the viewer opens (profile-grid taps).
   final String? initialPostId;
 
   /// Optional: profile entry point — restrict the scroll to this author's
-  /// reels. Null (home feed, notifications, sound page) keeps the global feed.
+  /// Bytes. Null (home feed, notifications, sound page) keeps the global feed.
   final String? authorUid;
 
   const ReelsViewerScreen({super.key, this.initialPostId, this.authorUid});
@@ -68,14 +68,14 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
     // Task 41 — stale-while-revalidate: paint the cached list on frame ONE
     // (no full-screen loader), then refresh in the background.
     // Author-scoped viewers read the author cache — never the global feed —
-    // so a profile reel never starts inside someone else's scroll.
+    // so a profile Byte never starts inside someone else's scroll.
     final cached = _supabaseService.getCachedReels(authorUid: widget.authorUid);
     if (cached != null && cached.isNotEmpty) _reels = List<PostModel>.from(cached);
     _future = _supabaseService.getReelsPosts(authorUid: widget.authorUid);
     _future.then((reels) async {
       if (!mounted) return;
       setState(() => _reels = reels);
-      // Shabdika 3.0 — record a view for the first bite shown (the page
+      // Shabdika 3.0 — record a view for the first Byte shown (the page
       // controller's onPageChanged never fires for the initial index).
       if (reels.isNotEmpty) {
         final initialIdx = (widget.initialPostId != null)
@@ -92,7 +92,7 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
           if (mounted) setState(() => _liked.addAll(state['liked'] ?? {}));
         } catch (_) {}
       }
-      // Jump to the tapped reel (profile grid entry point).
+      // Jump to the tapped Byte (profile grid entry point).
       final target = widget.initialPostId;
       if (target != null && !_jumped && mounted) {
         final idx = reels.indexWhere((r) => r.id == target);
@@ -174,7 +174,7 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
     PostShareSheet.show(context, post);
   }
 
-  // Shabdika 3.0 — gift the bite's creator straight from the action rail.
+  // Shabdika 3.0 — gift the Byte's creator straight from the action rail.
   Future<void> _gift(PostModel post) async {
     await GiftPickerSheet.show(
       context,
@@ -187,7 +187,7 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
   // Task 49 — TikTok-style download: the global ReelDownloadController runs
   // the job and the root-mounted progress pill shows live progress; the
   // video keeps playing underneath. (Shabdika 3.0 — the rail button moved
-  // into the three-dot menu as "Download Bite"; the controller stays.)
+  // into the three-dot menu as "Download Byte"; the controller stays.)
 
   void _openAuthorProfile(PostModel post) {
     Navigator.push(
@@ -217,13 +217,13 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
                     const Icon(Icons.movie_filter_outlined,
                         size: 56, color: Colors.white24),
                     const SizedBox(height: 12),
-                    Text('No Bites yet',
+                    Text('No Bytes yet',
                         style: GoogleFonts.dmSans(
                             fontSize: 15,
                             fontWeight: FontWeight.w600,
                             color: Colors.white70)),
                     const SizedBox(height: 4),
-                    Text('Be the first — tap + and pick "Add Bite"',
+                    Text('Be the first — tap + and pick "Add Byte"',
                         style: GoogleFonts.dmSans(
                             fontSize: 12, color: Colors.white38)),
                   ],
@@ -243,7 +243,7 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
                 itemCount: _reels.length,
                 onPageChanged: (i) {
                   setState(() => _activeIndex = i);
-                  // Shabdika 3.0 — record a view for the newly active bite.
+                  // Shabdika 3.0 — record a view for the newly active Byte.
                   if (i < _reels.length) {
                     CoinService.instance.recordPostView(_reels[i].id);
                   }
@@ -277,7 +277,7 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
                           color: Colors.white, size: 24),
                     ),
                     const SizedBox(width: 4),
-                    Text('Bites',
+                    Text('Bytes',
                         style: GoogleFonts.dmSans(
                             fontSize: 18,
                             fontWeight: FontWeight.bold,
@@ -306,7 +306,7 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// One full-screen reel page
+// One full-screen Byte page
 // ═══════════════════════════════════════════════════════════════════════════
 
 class _ReelPage extends StatefulWidget {
@@ -346,10 +346,10 @@ class _ReelPageState extends State<_ReelPage> {
   bool _ready = false;
   bool _failed = false;
   bool _showPlayIcon = false;
-  // Task 54 — age gate: age-restricted reels stay blurred until the viewer
+  // Task 54 — age gate: age-restricted Bytes stay blurred until the viewer
   // passes the one-time 18+ verification (video never loads while locked).
   bool _locked = false;
-  // Task 58 — expandable reel description
+  // Task 58 — expandable Byte description
   bool _captionExpanded = false;
 
   @override
@@ -582,7 +582,7 @@ class _ReelPageState extends State<_ReelPage> {
                       ),
                       if ((post.caption ?? post.title ?? '').trim().isNotEmpty) ...[
                         const SizedBox(height: 8),
-                        // Task 58 — expandable reel description
+                        // Task 58 — expandable Byte description
                         GestureDetector(
                           onTap: () =>
                               setState(() => _captionExpanded = !_captionExpanded),
@@ -590,7 +590,7 @@ class _ReelPageState extends State<_ReelPage> {
                             (post.caption ?? post.title!).trim(),
                             maxLines: _captionExpanded ? 24 : 3,
                             overflow: TextOverflow.ellipsis,
-                            // Task 60 — reel description uses the author's
+                            // Task 60 — Byte description uses the author's
                             // per-post font picked on the finalize screen.
                             style: AppFontController.resolveFont(
                                 post.fontStyle ?? 'DM Sans',
@@ -621,7 +621,7 @@ class _ReelPageState extends State<_ReelPage> {
                               fontSize: 10.5,
                               color: Colors.white.withValues(alpha: 0.75)),
                         ),
-                        // Shabdika 3.0 — TikTok-style view count on every bite.
+                        // Shabdika 3.0 — TikTok-style view count on every Byte.
                         const SizedBox(width: 10),
                         Icon(Icons.visibility_rounded,
                             size: 12,
@@ -704,7 +704,7 @@ class _ReelPageState extends State<_ReelPage> {
                 onTap: widget.onShare,
               ),
               const SizedBox(height: 18),
-              // Shabdika 3.0 — Gift button on the bite action rail (gold).
+              // Shabdika 3.0 — Gift button on the Byte action rail (gold).
               _railButton(
                 icon: Icons.card_giftcard_rounded,
                 color: const Color(0xFFD4AF37),

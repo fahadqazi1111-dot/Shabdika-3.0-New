@@ -12,14 +12,18 @@ import '../../services/auth_service.dart';
 import '../../services/coin_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/constants.dart';
+import 'shop_product_detail_sheet.dart';
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Shabdika 3.0 — The Shabdika Shop
+// Shabdika 3.0 — The Shabdika Shop (premium marketplace)
 //
 // A premium marketplace grid inside Shabdika, backed by the deployed
 // shop_products table + shop_list_product_wallet RPC:
 //   • Browse every listed product (image, title, price, store)
-//   • "Visit Store" opens the seller's purchase link
+//   • Tapping a product opens the detail sheet (ShopProductDetailSheet) with
+//     the COMPLETE image at its original proportions — never cropped
+//   • "Buy Now" opens the seller's purchase link
+//   • Search + sort on top of the All / My Listings filters
 //   • Sellers list their own products for a coin listing fee (default 100
 //     coins, admin-managed via v3_settings.shop_listing_coins)
 // ═══════════════════════════════════════════════════════════════════════════
@@ -37,6 +41,8 @@ class _ShopScreenState extends State<ShopScreen> {
   int _myBalance = 0;
   int _fee = 100;
   String? _filter; // null = all, 'mine' = my listings
+  String _query = ''; // search text (title / store / description)
+  String _sort = 'new'; // 'new' | 'price_asc' | 'price_desc'
 
   @override
   void initState() {
@@ -80,6 +86,26 @@ class _ShopScreenState extends State<ShopScreen> {
     } catch (_) {
       _toast('Could not open the store link', error: true);
     }
+  }
+
+  /// The products the grid should render after search + sort are applied.
+  List<ShopProduct> get _visibleProducts {
+    var list = _products ?? const <ShopProduct>[];
+    final q = _query.trim().toLowerCase();
+    if (q.isNotEmpty) {
+      list = list
+          .where((p) =>
+              p.title.toLowerCase().contains(q) ||
+              p.storeName.toLowerCase().contains(q) ||
+              (p.description ?? '').toLowerCase().contains(q))
+          .toList();
+    }
+    if (_sort == 'price_asc') {
+      list = [...list]..sort((a, b) => a.priceValue.compareTo(b.priceValue));
+    } else if (_sort == 'price_desc') {
+      list = [...list]..sort((a, b) => b.priceValue.compareTo(a.priceValue));
+    }
+    return list; // 'new' keeps the DB's created_at DESC order
   }
 
   @override
@@ -144,21 +170,51 @@ class _ShopScreenState extends State<ShopScreen> {
                 GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 13.5)),
       ),
       body: Column(children: [
-        // Filter chips
+        // Search
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-          child: Row(children: [
-            _filterChip(col, 'All Products', null),
-            const SizedBox(width: 8),
-            _filterChip(col, 'My Listings', 'mine'),
-          ]),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+          child: TextField(
+            onChanged: (v) => setState(() => _query = v),
+            style: GoogleFonts.dmSans(color: col.text, fontSize: 14),
+            decoration: InputDecoration(
+              hintText: 'Search products or stores…',
+              hintStyle: GoogleFonts.dmSans(color: col.muted, fontSize: 13.5),
+              prefixIcon:
+                  const Icon(Icons.search_rounded, size: 20, color: Colors.grey),
+              isDense: true,
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            ),
+          ),
+        ),
+        // Filter + sort chips (horizontally scrollable — never overflows)
+        SizedBox(
+          height: 42,
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
+            child: Row(children: [
+              _filterChip(col, 'All Products', null),
+              const SizedBox(width: 8),
+              _filterChip(col, 'My Listings', 'mine'),
+              const SizedBox(width: 12),
+              Container(
+                  width: 1, height: 20, color: col.border),
+              const SizedBox(width: 12),
+              _sortChip(col, 'Newest', 'new'),
+              const SizedBox(width: 8),
+              _sortChip(col, 'Price ↑', 'price_asc'),
+              const SizedBox(width: 8),
+              _sortChip(col, 'Price ↓', 'price_desc'),
+            ]),
+          ),
         ),
         Expanded(
           child: _loading
               ? const Center(
                   child:
                       CircularProgressIndicator(color: AppConstants.goldColor))
-              : _products == null || _products!.isEmpty
+              : _visibleProducts.isEmpty
                   ? _buildEmpty(col)
                   : RefreshIndicator(
                       color: AppConstants.goldColor,
@@ -167,13 +223,13 @@ class _ShopScreenState extends State<ShopScreen> {
                         padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
                         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                           crossAxisCount: crossAxis,
-                          childAspectRatio: 0.68,
-                          crossAxisSpacing: 12,
-                          mainAxisSpacing: 12,
+                          childAspectRatio: 0.66,
+                          crossAxisSpacing: 14,
+                          mainAxisSpacing: 14,
                         ),
-                        itemCount: _products!.length,
+                        itemCount: _visibleProducts.length,
                         itemBuilder: (ctx, i) =>
-                            _buildProductCard(col, _products![i]),
+                            _buildProductCard(col, _visibleProducts[i]),
                       ),
                     ),
         ),
@@ -205,18 +261,53 @@ class _ShopScreenState extends State<ShopScreen> {
     );
   }
 
+  Widget _sortChip(AppColors col, String label, String value) {
+    final sel = _sort == value;
+    return GestureDetector(
+      onTap: () => setState(() => _sort = value),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: sel ? col.ink.withOpacity(0.10) : col.surface,
+          borderRadius: BorderRadius.circular(99),
+          border: Border.all(color: sel ? col.ink : col.border),
+        ),
+        child: Text(label,
+            style: GoogleFonts.dmSans(
+                fontSize: 11.5,
+                fontWeight: sel ? FontWeight.bold : FontWeight.w500,
+                color: sel ? col.ink : col.muted)),
+      ),
+    );
+  }
+
   Widget _buildEmpty(AppColors col) {
     return ListView(
       children: [
         const SizedBox(height: 60),
         Center(
           child: Column(children: [
-            const Text('🛍️', style: TextStyle(fontSize: 52)),
-            const SizedBox(height: 12),
+            Container(
+              width: 84,
+              height: 84,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: AppConstants.goldColor.withOpacity(0.10),
+                border:
+                    Border.all(color: AppConstants.goldColor.withOpacity(0.4)),
+              ),
+              child: const Icon(Icons.storefront_rounded,
+                  size: 38, color: AppConstants.goldColor),
+            ),
+            const SizedBox(height: 16),
             Text(
                 _filter == 'mine'
-                    ? 'You have no listings yet'
-                    : 'The shop shelves are empty',
+                    ? (_query.isEmpty
+                        ? 'You have no listings yet'
+                        : 'No matching listings')
+                    : (_query.isEmpty
+                        ? 'The shop shelves are empty'
+                        : 'Nothing found'),
                 style: GoogleFonts.playfairDisplay(
                     fontSize: 18,
                     fontWeight: FontWeight.bold,
@@ -224,8 +315,13 @@ class _ShopScreenState extends State<ShopScreen> {
             const SizedBox(height: 6),
             Text(
               _filter == 'mine'
-                  ? 'Tap "Sell a Product" to list your first item'
-                  : 'Be the first to list a product for the community',
+                  ? (_query.isEmpty
+                      ? 'Tap "Sell a Product" to list your first item'
+                      : 'Try a different search term')
+                  : (_query.isEmpty
+                      ? 'Be the first to list a product for the community'
+                      : 'Try a different search term or clear the filters'),
+              textAlign: TextAlign.center,
               style: GoogleFonts.dmSans(fontSize: 12.5, color: col.muted),
             ),
           ]),
@@ -234,108 +330,99 @@ class _ShopScreenState extends State<ShopScreen> {
     );
   }
 
+  // ─────────────────────────────────────────────────────────────────────────
+  // PRODUCT CARD — premium rounded-2xl tile. The image ALWAYS renders with
+  // BoxFit.contain inside a fixed-height, subtly-tinted container, so the
+  // complete picture is visible at its original proportions (the old
+  // BoxFit.cover cropped tall product photos top/bottom).
+  // ─────────────────────────────────────────────────────────────────────────
   Widget _buildProductCard(AppColors col, ShopProduct p) {
     return GestureDetector(
-      onTap: () => _openProduct(p),
+      onTap: () {
+        ShopProductDetailSheet.show(context, p);
+      },
       child: Container(
         decoration: BoxDecoration(
           color: col.card,
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(20),
           border: Border.all(color: col.border),
           boxShadow: [
             BoxShadow(
-                color: Colors.black.withOpacity(0.04),
-                blurRadius: 8,
-                offset: const Offset(0, 3)),
+                color: Colors.black.withOpacity(0.06),
+                blurRadius: 14,
+                offset: const Offset(0, 4)),
           ],
         ),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          // Image
-          Expanded(
-            flex: 5,
-            child: ClipRRect(
-              borderRadius:
-                  const BorderRadius.vertical(top: Radius.circular(17)),
-              child: Stack(fit: StackFit.expand, children: [
-                if (p.imageUrl != null)
-                  Image.network(
-                    p.imageUrl!,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) => Container(
-                      color: col.inputFill,
-                      child: const Icon(Icons.image_rounded,
+        child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+          // Image — fixed height, contain, subtle background.
+          SizedBox(
+            height: 150,
+            width: double.infinity,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Container(
+                  color: col.inputFill,
+                  padding: const EdgeInsets.all(10),
+                  child: p.imageUrl != null
+                      ? Image.network(
+                          p.imageUrl!,
+                          fit: BoxFit.contain,
+                          errorBuilder: (_, __, ___) => const Icon(
+                              Icons.image_rounded,
+                              color: Colors.grey,
+                              size: 34),
+                          loadingBuilder: (ctx, child, progress) =>
+                              progress == null
+                                  ? child
+                                  : const Center(
+                                      child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: AppConstants.goldColor)),
+                        )
+                      : const Icon(Icons.image_rounded,
                           color: Colors.grey, size: 34),
-                    ),
-                    loadingBuilder: (ctx, child, progress) => progress == null
-                        ? child
-                        : Container(
-                            color: col.inputFill,
-                            child: const Center(
-                                child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: AppConstants.goldColor))),
-                          )
-                else
-                  Container(
-                    color: col.inputFill,
-                    child: const Icon(Icons.image_rounded,
-                        color: Colors.grey, size: 34),
-                  ),
-                Positioned(
-                  top: 8,
-                  right: 8,
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withOpacity(0.55),
-                      borderRadius: BorderRadius.circular(99),
-                    ),
-                    child: Text(p.priceText,
-                        style: GoogleFonts.dmSans(
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                            color: AppConstants.gold2Color)),
-                  ),
                 ),
                 if (p.isSoldOut)
-                  Positioned.fill(
+                  Container(
+                    color: Colors.black.withOpacity(0.45),
+                    alignment: Alignment.center,
                     child: Container(
-                      color: Colors.black.withOpacity(0.45),
-                      alignment: Alignment.center,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: Colors.black87,
-                          borderRadius: BorderRadius.circular(99),
-                        ),
-                        child: Text('SOLD OUT',
-                            style: GoogleFonts.dmSans(
-                                fontSize: 11,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.white,
-                                letterSpacing: 1)),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: Colors.black87,
+                        borderRadius: BorderRadius.circular(99),
                       ),
+                      child: Text('SOLD OUT',
+                          style: GoogleFonts.dmSans(
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white,
+                              letterSpacing: 1)),
                     ),
                   ),
-              ]),
+              ],
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
-            child: Column(
+          // Body — title, store, then price + Buy pinned to the bottom.
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+              child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(p.title,
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: GoogleFonts.dmSans(
-                          fontSize: 13,
+                          fontSize: 13.5,
                           fontWeight: FontWeight.bold,
-                          color: col.text)),
-                  const SizedBox(height: 3),
+                          color: col.text,
+                          height: 1.25)),
+                  const SizedBox(height: 5),
                   Row(children: [
                     const Icon(Icons.storefront_rounded,
                         size: 11, color: Colors.grey),
@@ -351,31 +438,59 @@ class _ShopScreenState extends State<ShopScreen> {
                               fontSize: 10.5, color: col.muted)),
                     ),
                   ]),
-                  const SizedBox(height: 8),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 30,
-                    child: ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: p.isSoldOut
-                            ? Colors.grey.shade400
-                            : AppConstants.goldColor,
-                        foregroundColor:
-                            p.isSoldOut ? Colors.white : Colors.black,
-                        elevation: 0,
-                        padding: EdgeInsets.zero,
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10)),
+                  const Spacer(),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      // Price — the hero of the card.
+                      Expanded(
+                        child: Text(p.priceText,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.dmSans(
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                                color: AppConstants.goldColor)),
                       ),
-                      onPressed:
-                          p.isSoldOut ? null : () => _openProduct(p),
-                      icon: const Icon(Icons.open_in_new_rounded, size: 13),
-                      label: Text('Visit Store',
-                          style: GoogleFonts.dmSans(
-                              fontSize: 11, fontWeight: FontWeight.bold)),
-                    ),
+                      // Buy affordance.
+                      GestureDetector(
+                        onTap: p.isSoldOut ? null : () => _openProduct(p),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: p.isSoldOut
+                                ? Colors.grey.shade400
+                                : AppConstants.goldColor,
+                            borderRadius: BorderRadius.circular(99),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(p.isSoldOut
+                                  ? Icons.do_not_disturb_rounded
+                                  : Icons.open_in_new_rounded,
+                                  size: 12,
+                                  color: p.isSoldOut
+                                      ? Colors.white
+                                      : Colors.black),
+                              const SizedBox(width: 4),
+                              Text(p.isSoldOut ? 'Sold' : 'Buy',
+                                  style: GoogleFonts.dmSans(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.bold,
+                                      color: p.isSoldOut
+                                          ? Colors.white
+                                          : Colors.black)),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ]),
+                ],
+              ),
+            ),
           ),
         ]),
       ),
@@ -577,7 +692,7 @@ class _SellProductSheetState extends State<_SellProductSheet> {
                         : ClipRRect(
                             borderRadius: BorderRadius.circular(13),
                             child: Stack(fit: StackFit.expand, children: [
-                              Image.file(File(_image!.path), fit: BoxFit.cover),
+                              Image.file(File(_image!.path), fit: BoxFit.contain),
                               Positioned(
                                 top: 6,
                                 right: 6,

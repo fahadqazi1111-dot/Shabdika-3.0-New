@@ -18,9 +18,11 @@ import '../../utils/constants.dart';
 import '../../widgets/chat_bubble.dart';
 import '../../widgets/report_sheet.dart';
 import '../../widgets/shared_post_bubble.dart'; // Task 46: rich shared-post cards
+import '../../widgets/restriction_popup.dart'; // Shabdika 3.0: account-restriction popup
 import '../../widgets/voice_message_bubble.dart';
 import '../../utils/time_util.dart'; // Task 58: last seen formatting
 import '../call/voice_call_screen.dart';
+import '../gifting/gold_screen.dart'; // Shabdika 3.0: Gold upsell (cross-contract Agent A)
 import '../profile/profile_screen.dart'; // Task 68: quoted story card tap
 import 'contact_info_screen.dart'; // Task 61: WhatsApp-style contact info
 
@@ -70,6 +72,14 @@ class _DmChatScreenState extends State<DmChatScreen> {
   // Task 38 — peer's calls privacy (null = not yet fetched). Drives the
   // dimmed call icon; the authoritative check is server-side.
   bool? _peerCallsEnabled;
+  // Shabdika 3.0 — Gold gating for the VIDEO call button: both sides must
+  // hold Gold for the button to show. null = not yet fetched.
+  bool? _peerIsGold;
+  bool _iAmGold = false;
+  // Shabdika 3.0 — the DM daily-limit Gold upsell card (requirement 2B):
+  // shown IN-CHAT when a send fails with DM_LIMIT_REACHED (never a plain
+  // snackbar), dismissed manually or hidden after a successful send.
+  bool _showDmLimitCard = false;
   // Task 61 — the peer's profile fetched during bootstrap; reused by the
   // WhatsApp-style contact info page so it renders instantly.
   UserModel? _peerProfile;
@@ -348,6 +358,9 @@ class _DmChatScreenState extends State<DmChatScreen> {
       }
     } catch (_) {}
 
+    // Shabdika 3.0 — Gold statuses (video-call button + DM limit upsell).
+    unawaited(_loadGoldStatuses());
+
     final newest = await _chat.getDmMessages(_conv.id, limit: 50);
     if (!mounted) return;
     setState(() {
@@ -370,6 +383,20 @@ class _DmChatScreenState extends State<DmChatScreen> {
     _sub = _chat.watchDmMessages(_conv.id).listen(_onIncoming);
     // Shabdika 3.0 — burned/expired messages disappear live for both sides.
     _subDelete = _chat.watchDmMessageDeletes(_conv.id).listen(_onMessageDeleted);
+  }
+
+  /// Shabdika 3.0 — Gold status of BOTH sides. Drives the video-call button
+  /// visibility (peer Gold + my Gold) and the in-chat upsell card CTA.
+  Future<void> _loadGoldStatuses() async {
+    try {
+      final peer = await _chat.peerIsGold(_conv.otherUid);
+      final mine = await _chat.currentUserIsGold();
+      if (!mounted) return;
+      setState(() {
+        _peerIsGold = peer;
+        _iAmGold = mine;
+      });
+    } catch (_) {}
   }
 
   void _onMessageDeleted(String messageId) {
@@ -722,6 +749,7 @@ class _DmChatScreenState extends State<DmChatScreen> {
       if (!mounted) return;
       if (!_ids.contains(id)) {
         setState(() {
+          _showDmLimitCard = false;
           _messages.add(DmMessage(
             id: id,
             conversationId: _conv.id,
@@ -739,7 +767,16 @@ class _DmChatScreenState extends State<DmChatScreen> {
         _scrollToBottom();
       }
     } on ChatException catch (e) {
-      if (mounted) _toast(e.message, error: true);
+      if (mounted) {
+        // Shabdika 3.0 — account-restriction errors open the premium popup.
+        if (RestrictionPopup.maybeShowFromError(context, e)) return;
+        // Shabdika 3.0 — DM daily limit (requirement 2B): in-chat Gold card.
+        if (e.message.contains('DM_LIMIT_REACHED')) {
+          setState(() => _showDmLimitCard = true);
+          return;
+        }
+        _toast(e.message, error: true);
+      }
     } catch (e) {
       debugPrint('sendVoice: $e');
       if (mounted) _toast('Couldn\'t send the voice message', error: true);
@@ -767,6 +804,7 @@ class _DmChatScreenState extends State<DmChatScreen> {
       if (!mounted) return;
       if (!_ids.contains(id)) {
         setState(() {
+          _showDmLimitCard = false; // Shabdika 3.0 — limit cleared, hide upsell
           _messages.add(DmMessage(
             id: id,
             conversationId: _conv.id,
@@ -782,6 +820,18 @@ class _DmChatScreenState extends State<DmChatScreen> {
       }
     } on ChatException catch (e) {
       if (mounted) {
+        // Shabdika 3.0 — account-restriction errors open the premium popup.
+        if (RestrictionPopup.maybeShowFromError(context, e)) {
+          _input.text = text;
+          return;
+        }
+        // Shabdika 3.0 — DM daily limit (requirement 2B): surface the
+        // in-chat Gold upgrade card instead of a plain snackbar.
+        if (e.message.contains('DM_LIMIT_REACHED')) {
+          setState(() => _showDmLimitCard = true);
+          _input.text = text;
+          return;
+        }
         _input.text = text;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -967,6 +1017,301 @@ class _DmChatScreenState extends State<DmChatScreen> {
     }
   }
 
+  // ═════════════════════════════════════════════════════════════════════════
+  // SHABDIKA 3.0 — GOLD VIDEO CALLS (requirement #7)
+  // ═════════════════════════════════════════════════════════════════════════
+
+  /// Video-call button visibility rule (requirement #7):
+  ///   • the OTHER user must hold Gold → else the button is NOT shown at all
+  ///   • I must hold Gold → else only the voice button shows (as today)
+  /// Admins count as Gold (my_gold_status status == 'admin').
+  bool get _canShowVideoCall => _peerIsGold == true && _iAmGold;
+
+  /// Start a 1:1 video call (Gold feature). Client dialogs mirror the
+  /// server-side trigger guards (trg_voice_calls_gold) for snappy UX; the
+  /// server remains the authority and its error prefixes are mapped below.
+  Future<void> _startVideoCall() async {
+    if (_iBlockedThem || _theyBlockedMe) {
+      _toast('Call not available');
+      return;
+    }
+    final uid = _chat.currentUid;
+    if (uid == null) return;
+
+    // Gate 1 — I lack Gold (deep-link / long-press path): upgrade dialog.
+    if (!_iAmGold) {
+      _showVideoGoldRequiredDialog();
+      return;
+    }
+    // Gate 2 — the peer lacks Gold.
+    if (_peerIsGold == false) {
+      _showPeerNotGoldDialog();
+      return;
+    }
+
+    // Same pre-flight as voice calls: calls privacy + mic permission + limits.
+    final peer = await SupabaseService.instance.getUserProfile(_conv.otherUid);
+    if (peer != null && !peer.callsEnabled) {
+      if (mounted) {
+        setState(() => _peerCallsEnabled = false);
+        _toast('${_peerName ?? 'This user'} has turned off calls', error: true);
+      }
+      return;
+    }
+    final micOk = await ensureMicPermission(context: context, feature: 'calls');
+    if (!micOk) return;
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const Center(
+        child: CircularProgressIndicator(color: AppConstants.goldColor),
+      ),
+    );
+    try {
+      final limits = await VoiceCallService.instance.getLimits();
+      if (limits == null || limits['enabled'] != true) {
+        if (mounted) {
+          Navigator.pop(context);
+          _toast('Calls are temporarily off');
+        }
+        return;
+      }
+      final call = await VoiceCallService.instance
+          .startCall(_conv.otherUid, kind: 'video');
+      if (!mounted) return;
+      Navigator.pop(context);
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => VoiceCallScreen(call: call, myUid: uid, isCaller: true),
+        ),
+      );
+    } on VoiceCallException catch (e) {
+      if (!mounted) return;
+      Navigator.pop(context);
+      // Map the server's gold-trigger prefixes to the exact dialogs.
+      if (e.message.contains('VIDEO_GOLD_REQUIRED')) {
+        _showVideoGoldRequiredDialog();
+      } else if (e.message.contains('VIDEO_PEER_NOT_GOLD')) {
+        _showPeerNotGoldDialog();
+      } else {
+        _toast(e.message, error: true);
+      }
+    } catch (e) {
+      debugPrint('startVideoCall: $e');
+      if (mounted) {
+        Navigator.pop(context);
+        _toast('Couldn\'t start the call — please try again in a moment',
+            error: true);
+      }
+    }
+  }
+
+  /// EXACT dialog copy for “caller lacks Gold”.
+  void _showVideoGoldRequiredDialog() {
+    final col = AppColors.of(context);
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: col.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 64,
+              height: 64,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: AppConstants.goldColor.withValues(alpha: 0.12),
+                border: Border.all(
+                    color: AppConstants.goldColor.withValues(alpha: 0.4)),
+              ),
+              child: const Icon(Icons.videocam_off_rounded,
+                  color: AppConstants.goldColor, size: 30),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'Upgrade to Shabdika Gold to use video calls.',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.dmSans(
+                  fontSize: 15,
+                  fontWeight: FontWeight.bold,
+                  color: col.text,
+                  height: 1.4),
+            ),
+          ],
+        ),
+        actionsAlignment: MainAxisAlignment.center,
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text('Not now',
+                style: GoogleFonts.dmSans(color: col.muted)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppConstants.goldColor,
+              foregroundColor: Colors.black,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+            onPressed: () {
+              Navigator.pop(ctx);
+              GoldScreen.show(context);
+            },
+            child: Text('Get Gold',
+                style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// EXACT dialog copy for “peer lacks Gold”.
+  void _showPeerNotGoldDialog() {
+    final col = AppColors.of(context);
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: col.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 64,
+              height: 64,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: col.inputFill,
+                border: Border.all(color: col.border),
+              ),
+              child: Icon(Icons.person_off_outlined,
+                  color: col.subtext, size: 30),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'This user is not subscribed to Shabdika Gold.',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.dmSans(
+                  fontSize: 15,
+                  fontWeight: FontWeight.bold,
+                  color: col.text,
+                  height: 1.4),
+            ),
+          ],
+        ),
+        actionsAlignment: MainAxisAlignment.center,
+        actions: [
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: col.ink,
+              foregroundColor: Colors.white,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+            onPressed: () => Navigator.pop(ctx),
+            child: Text('Okay',
+                style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Shabdika 3.0 — requirement 2B: the DM-limit upgrade card. Gold-bordered,
+  /// lock icon, EXACT copy, with a “Get Gold” action opening GoldScreen.
+  Widget _dmLimitUpgradeCard(AppColors col) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(14, 10, 14, 4),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.85),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+            color: AppConstants.goldColor.withValues(alpha: 0.75), width: 1.4),
+        boxShadow: [
+          BoxShadow(
+            color: AppConstants.goldColor.withValues(alpha: 0.12),
+            blurRadius: 18,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: AppConstants.goldColor.withValues(alpha: 0.14),
+              border: Border.all(
+                  color: AppConstants.goldColor.withValues(alpha: 0.5)),
+            ),
+            child: const Icon(Icons.lock_rounded,
+                color: AppConstants.goldColor, size: 20),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Upgrade to Shabdika Gold for unlimited messages.',
+                  style: GoogleFonts.dmSans(
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                      height: 1.35),
+                ),
+                const SizedBox(height: 8),
+                GestureDetector(
+                  onTap: () => GoldScreen.show(context),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 7),
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                        colors: [
+                          AppConstants.goldColor,
+                          AppConstants.gold2Color,
+                        ],
+                      ),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.workspace_premium_rounded,
+                            size: 14, color: Colors.black),
+                        const SizedBox(width: 5),
+                        Text('Get Gold',
+                            style: GoogleFonts.dmSans(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.black)),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          GestureDetector(
+            onTap: () => setState(() => _showDmLimitCard = false),
+            child: Icon(Icons.close_rounded,
+                size: 18, color: Colors.white.withValues(alpha: 0.5)),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final col = AppColors.of(context);
@@ -1055,6 +1400,15 @@ class _DmChatScreenState extends State<DmChatScreen> {
                 : 'Voice call',
             onPressed: _startVoiceCall,
           ),
+          // Shabdika 3.0 — Gold video call (requirement #7): shown BESIDE the
+          // voice button ONLY when BOTH sides hold Gold. Admins count as Gold.
+          if (_canShowVideoCall)
+            IconButton(
+              icon: const Icon(Icons.videocam_rounded,
+                  color: AppConstants.goldColor),
+              tooltip: 'Video call (Gold)',
+              onPressed: _startVideoCall,
+            ),
           PopupMenuButton<String>(
             icon: Icon(Icons.more_vert_rounded, color: col.text),
             color: col.surface,
@@ -1118,6 +1472,8 @@ class _DmChatScreenState extends State<DmChatScreen> {
       ),
       body: Column(
         children: [
+          // Shabdika 3.0 — DM daily-limit Gold upsell card (requirement 2B).
+          if (_showDmLimitCard) _dmLimitUpgradeCard(col),
           // Shabdika 3.0 — disappearing-mode banner (per mode) + screenshot note.
           if (_conv.disappearMode != 'off')
             Container(

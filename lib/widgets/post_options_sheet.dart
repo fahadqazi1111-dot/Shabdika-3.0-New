@@ -7,6 +7,7 @@ import '../utils/constants.dart';
 import '../utils/app_theme.dart';
 import '../screens/edit_post_screen.dart';
 import 'reel_download_banner.dart'; // Shabdika 3.0: Download Bite
+import 'restriction_popup.dart'; // Shabdika 3.0: account-restriction popup
 
 /// Shared post options bottom sheet — used by HomeFeedScreen, PostDetailScreen,
 /// and any future screen that displays posts. Handles:
@@ -86,7 +87,7 @@ class PostOptionsSheet {
                                 color: AppConstants.goldColor),
                       ),
                       title: Text(
-                        busy ? "Saving Bite..." : "Download Bite",
+                        busy ? "Saving Byte..." : "Download Byte",
                         style: GoogleFonts.dmSans(
                             fontWeight: FontWeight.bold,
                             fontSize: 15,
@@ -191,6 +192,15 @@ class PostOptionsSheet {
                       Navigator.pop(sheetCtx);
                       final (ok, pinned, error) = await svc.togglePinPost(post.id);
                       if (!context.mounted) return;
+                      // Shabdika 3.0 — pinning is a posts UPDATE; the server
+                      // restriction trigger blocks it for restricted accounts.
+                      // Restriction errors open the premium popup and STOP
+                      // (no extra snackbar on top of it).
+                      if (!ok &&
+                          error != null &&
+                          RestrictionPopup.maybeShowFromError(context, error)) {
+                        return;
+                      }
                       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
                         behavior: SnackBarBehavior.floating,
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -219,8 +229,25 @@ class PostOptionsSheet {
                     Navigator.pop(sheetCtx);
                     final confirm = await _confirmDelete(context);
                     if (confirm == true) {
-                      await svc.deletePost(post.id);
-                      onDeleted?.call(post.id);
+                      try {
+                        await svc.deletePost(post.id);
+                        onDeleted?.call(post.id);
+                      } catch (e) {
+                        // Shabdika 3.0 — if the server blocked the delete
+                        // because of an account restriction, show the premium
+                        // restriction popup (no extra snackbar on top).
+                        if (context.mounted &&
+                            RestrictionPopup.maybeShowFromError(context, e)) {
+                          return;
+                        }
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                            content: Text("Could not delete the post. Please try again.",
+                                style: GoogleFonts.dmSans()),
+                            backgroundColor: Colors.red,
+                          ));
+                        }
+                      }
                     }
                   },
                 ),

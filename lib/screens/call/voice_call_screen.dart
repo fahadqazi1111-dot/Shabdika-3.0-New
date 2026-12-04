@@ -5,10 +5,12 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show RealtimeChannel;
 import 'package:zego_express_engine/zego_express_engine.dart';
 
 import '../../utils/mic_permission.dart'; // Shabdika 2.0: iOS-safe mic gate
+import '../../services/auth_service.dart'; // Shabdika 3.0: my profile for video PiP
 import '../../services/voice_call_service.dart';
 import '../../services/call_keep_alive.dart'; // Task 54 hotfix: FGS keeps call audio alive on lock
 import '../../services/notification_service.dart'; // Shabdika 2.0: stop ring loop
@@ -83,6 +85,21 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
   String? _peerStreamId;
   String? _playingStreamId;
   RealtimeChannel? _callChannel;
+
+  // ── Shabdika 3.0 — video call state (kind == 'video') ───────────────────
+  // Voice flow is untouched: every video branch below is gated on [_isVideo].
+  bool get _isVideo => _call.isVideo;
+  bool _cameraOn = true;
+  // Canvas views created via ZegoExpressEngine.createCanvasView (texture
+  // mode → viewId resolves synchronously inside onViewCreated; platform-view
+  // mode → viewId arrives once the widget mounts, handled by the same
+  // callback).
+  Widget? _localVideoView;
+  Widget? _remoteVideoView;
+  int? _localViewId;
+  int? _remoteViewId;
+  bool _localPreviewStarted = false;
+  bool _playingWithCanvas = false;
 
   // RINGING pulse/glow loop (1.6s repeat-reverse, per spec).
   late final AnimationController _pulse;
@@ -294,6 +311,9 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
   /// Quota exhausted — driven by _AvatarWithQuota.onQuotaReached.
   Future<void> _onQuotaReached() async {
     if (_finished || _state != CallUiState.connected) return;
+    // Gold/Pro callers (and every video call) have max_seconds = NULL on the
+    // server — unlimited. Never end those calls locally.
+    if (_call.maxSeconds == null) return;
     await _endCallOnServer(VoiceCallService.reasonEnded);
     _finish('time_limit');
   }
@@ -360,7 +380,7 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
   }
 
   // ═════════════════════════════════════════════════════════════════════════
-  // ZEGO ENGINE (audio-only)
+  // ZEGO ENGINE (voice always; + video when kind == 'video')
   // ═════════════════════════════════════════════════════════════════════════
 
   Future<void> _startEngine() async {
@@ -381,6 +401,22 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
       rethrow;
     }
 
+    // Shabdika 3.0 — best-effort CAMERA permission for video calls. Never
+    // aborts the call (audio still works, Zego prompts natively too); a
+    // denial just degrades to an audio-only stream with a status hint.
+    if (_isVideo) {
+      try {
+        var st = await Permission.camera.status;
+        if (!st.isGranted) st = await Permission.camera.request();
+        if (!st.isGranted && mounted) {
+          setState(() => _statusLine =
+              'Camera permission is off — your video will be unavailable.');
+        }
+      } catch (e) {
+        debugPrint('camera permission: $e');
+      }
+    }
+
     // Task 54 hotfix — hold a microphone-type foreground service for the
     // whole call so locking the screen / backgrounding the app does NOT
     // silence the call (Android 11+ kills background mics without it).
@@ -394,7 +430,9 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
     try {
       await ZegoExpressEngine.createEngineWithProfile(ZegoEngineProfile(
         ZegoConfig.appId,
-        ZegoScenario.StandardVoiceCall,
+        // Video calls use the standard video-call scenario (encoder + camera
+        // pipeline); voice keeps the exact previous scenario.
+        _isVideo ? ZegoScenario.StandardVideoCall : ZegoScenario.StandardVoiceCall,
         appSign: ZegoConfig.appSign,
       ));
     } catch (e) {
@@ -424,6 +462,16 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
     await ZegoExpressEngine.instance.enableANS(true);
     await ZegoExpressEngine.instance.setAudioRouteToSpeaker(_speakerOn);
 
+    // Shabdika 3.0 — video path: 360p preset, camera on, canvas views for
+    // local preview + remote render. Voice path stays EXACTLY as before.
+    if (_isVideo) {
+      await ZegoExpressEngine.instance.setVideoConfig(
+          ZegoVideoConfig.preset(ZegoVideoConfigPreset.Preset360P));
+      await ZegoExpressEngine.instance.enableCamera(true);
+      await _createVideoCanvasViews();
+      await _startLocalPreview();
+    }
+
     // Publish mine; play the peer's deterministic stream. The realtime ADD
     // handler below is the double-guard if the peer publishes later.
     await ZegoExpressEngine.instance
@@ -431,10 +479,87 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
     await _playPeerStream(_peerStreamId!);
   }
 
-  Future<void> _playPeerStream(String streamId) async {
-    if (_playingStreamId == streamId) return;
+  // ── Shabdika 3.0 — video canvas helpers ──────────────────────────────────
+
+  /// Creates the two canvas views used to render local + remote video.
+  /// Texture renderer mode (this screen's default engine profile) resolves
+  /// the viewIds synchronously inside onViewCreated; platform-view mode
+  /// resolves them on first mount — both are handled by the callbacks.
+  Future<void> _createVideoCanvasViews() async {
+    final engine = ZegoExpressEngine.instance;
+    if (_localVideoView == null) {
+      try {
+        _localVideoView = await engine.createCanvasView((viewId) {
+          _localViewId = viewId;
+          // Platform-view mode: the id arrives on mount — start the preview
+          // here if the engine is already publishing.
+          if (_engineStarted &&
+              !_localPreviewStarted &&
+              _state == CallUiState.connected) {
+            _startLocalPreview();
+          }
+        });
+      } catch (e) {
+        debugPrint('createCanvasView(local): $e');
+      }
+    }
+    if (_remoteVideoView == null) {
+      try {
+        _remoteVideoView = await engine.createCanvasView((viewId) {
+          _remoteViewId = viewId;
+          // If the peer's stream is already playing WITHOUT a canvas
+          // (platform-view id was late), rebind it now.
+          _rebindPeerCanvas();
+        });
+      } catch (e) {
+        debugPrint('createCanvasView(remote): $e');
+      }
+    }
+  }
+
+  Future<void> _startLocalPreview() async {
+    if (_localPreviewStarted || _localViewId == null || !_isVideo) return;
     try {
-      await ZegoExpressEngine.instance.startPlayingStream(streamId);
+      await ZegoExpressEngine.instance.startPreview(
+          canvas: ZegoCanvas(_localViewId!, viewMode: ZegoViewMode.AspectFill));
+      _localPreviewStarted = true;
+    } catch (e) {
+      debugPrint('startPreview: $e');
+    }
+  }
+
+  /// Rebinds the peer stream onto the remote canvas once its viewId exists
+  /// (needed only in platform-view mode where startPlayingStream ran before
+  /// the canvas was mounted).
+  Future<void> _rebindPeerCanvas() async {
+    final id = _playingStreamId;
+    if (!_isVideo ||
+        id == null ||
+        _playingWithCanvas ||
+        _remoteViewId == null ||
+        _finished) {
+      return;
+    }
+    try {
+      await ZegoExpressEngine.instance.stopPlayingStream(id);
+      await _playPeerStream(id, force: true);
+    } catch (e) {
+      debugPrint('rebindPeerCanvas: $e');
+    }
+  }
+
+  Future<void> _playPeerStream(String streamId, {bool force = false}) async {
+    if (_playingStreamId == streamId && !force) return;
+    try {
+      if (_isVideo && _remoteViewId != null) {
+        // Video: bind the playing stream to the remote canvas in one call.
+        await ZegoExpressEngine.instance.startPlayingStream(streamId,
+            canvas: ZegoCanvas(_remoteViewId!, viewMode: ZegoViewMode.AspectFill));
+        _playingWithCanvas = true;
+      } else {
+        await ZegoExpressEngine.instance.startPlayingStream(streamId);
+        _playingWithCanvas = false;
+      }
       _playingStreamId = streamId;
     } catch (e) {
       debugPrint('startPlayingStream($streamId): $e');
@@ -511,7 +636,24 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
     unawaited(CallKeepAlive.stop()); // Task 54 hotfix: release the call FGS
     _clearZegoHandlers();
     final engine = ZegoExpressEngine.instance;
+    final localViewId = _localViewId;
+    final remoteViewId = _remoteViewId;
     Future<void>(() async {
+      try {
+        if (_localPreviewStarted) {
+          await engine.stopPreview();
+        }
+      } catch (_) {}
+      try {
+        if (localViewId != null) {
+          await engine.destroyCanvasView(localViewId);
+        }
+      } catch (_) {}
+      try {
+        if (remoteViewId != null) {
+          await engine.destroyCanvasView(remoteViewId);
+        }
+      } catch (_) {}
       try {
         if (_myStreamId != null) {
           await engine.stopPublishingStream(channel: ZegoPublishChannel.Main);
@@ -564,6 +706,27 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
     }
   }
 
+  /// Shabdika 3.0 — toggle my outgoing VIDEO (video calls only). Mirrors the
+  /// camera chip in every mainstream calling app; voice calls never show it.
+  Future<void> _toggleCamera() async {
+    final turningOn = !_cameraOn;
+    setState(() => _cameraOn = turningOn);
+    try {
+      await ZegoExpressEngine.instance.mutePublishStreamVideo(!turningOn);
+      if (turningOn) {
+        await ZegoExpressEngine.instance.enableCamera(true);
+        await _startLocalPreview();
+      } else {
+        await ZegoExpressEngine.instance.stopPreview();
+        _localPreviewStarted = false;
+        await ZegoExpressEngine.instance.enableCamera(false);
+      }
+    } catch (e) {
+      debugPrint('toggleCamera: $e');
+      if (mounted) setState(() => _cameraOn = !turningOn);
+    }
+  }
+
   // ═════════════════════════════════════════════════════════════════════════
   // UI
   // ═════════════════════════════════════════════════════════════════════════
@@ -593,9 +756,18 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
               child: Column(
                 children: [
                   Align(alignment: Alignment.topCenter, child: _headerPill()),
-                  const Spacer(),
-                  _centerStage(),
-                  const Spacer(),
+                  Expanded(
+                    child: (_isVideo && _state == CallUiState.connected)
+                        // Shabdika 3.0 — live video stage (remote fill + local PiP)
+                        ? _videoStage()
+                        : Column(
+                            children: [
+                              const Spacer(),
+                              _centerStage(),
+                              const Spacer(),
+                            ],
+                          ),
+                  ),
                   _bottomControls(),
                 ],
               ),
@@ -689,6 +861,127 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
             onTimeout: _onRingTimeout,
           ),
       ],
+    );
+  }
+
+  /// Shabdika 3.0 — CONNECTED video stage: the peer's stream fills the card,
+  /// my camera renders as a rounded picture-in-picture, with the name and
+  /// live duration overlaid (the duration ticker also enforces a server
+  /// quota when one exists — unlimited calls never trigger it).
+  Widget _videoStage() {
+    final myProfile = AuthService.instance.currentProfile;
+    final myImage = myProfile?.profileImageUrl ?? '';
+    final myName =
+        (myProfile?.name.isNotEmpty == true) ? myProfile!.name : 'You';
+    final remoteLive = _playingStreamId != null && _remoteVideoView != null;
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(24),
+      child: Container(
+        color: Colors.black.withValues(alpha: 0.45),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            // Remote video — fills the stage the moment the canvas exists.
+            if (_remoteVideoView != null)
+              Positioned.fill(child: _remoteVideoView!),
+
+            // Fallback while the peer's first frame has not arrived.
+            if (!remoteLive)
+              Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 128,
+                      height: 128,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: Colors.black.withValues(alpha: 0.5),
+                        border: Border.all(
+                          color: AppConstants.goldColor.withValues(alpha: 0.55),
+                          width: 2,
+                        ),
+                      ),
+                      child: UserAvatar(
+                        name: _peerName.isEmpty ? 'Writer' : _peerName,
+                        imageUrl: _peerImage,
+                        radius: 62,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      _peerName.isEmpty ? 'Writer' : _peerName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.playfairDisplay(
+                          fontSize: 22,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white),
+                    ),
+                  ],
+                ),
+              ),
+
+            // Top overlay — peer name + live duration (quota-aware).
+            Positioned(
+              top: 14,
+              left: 16,
+              right: 16,
+              child: Column(
+                children: [
+                  Text(
+                    _peerName.isEmpty ? 'Writer' : _peerName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: GoogleFonts.playfairDisplay(
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.white),
+                  ),
+                  const SizedBox(height: 4),
+                  _CallDurationTicker(
+                    maxSeconds: _call.maxSeconds,
+                    startedAt: _startedAt,
+                    onQuotaReached: _onQuotaReached,
+                  ),
+                ],
+              ),
+            ),
+
+            // Local picture-in-picture (mirrored feel via preview default).
+            Positioned(
+              right: 12,
+              bottom: 12,
+              child: Container(
+                width: 108,
+                height: 148,
+                decoration: BoxDecoration(
+                  color: Colors.black,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                      color: AppConstants.goldColor.withValues(alpha: 0.45),
+                      width: 1.4),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: (_cameraOn && _localVideoView != null)
+                    ? _localVideoView!
+                    : Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          UserAvatar(name: myName, imageUrl: myImage, radius: 30),
+                          const SizedBox(height: 8),
+                          Text('Camera off',
+                              style: GoogleFonts.dmSans(
+                                  fontSize: 10.5, color: Colors.white60)),
+                        ],
+                      ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -802,7 +1095,7 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
       );
     }
 
-    // CONNECTED: mute / speaker / end — all ≥ 56px touch targets.
+    // CONNECTED: mute / (video: camera) / speaker / end — all ≥ 56px targets.
     return Padding(
       padding: const EdgeInsets.only(bottom: 20),
       child: Column(
@@ -830,6 +1123,20 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
                 size: 60,
                 onTap: _toggleMute,
               ),
+              // Shabdika 3.0 — camera toggle on video calls only.
+              if (_isVideo)
+                _roundButton(
+                  icon: _cameraOn
+                      ? Icons.videocam_rounded
+                      : Icons.videocam_off_rounded,
+                  color: _cameraOn
+                      ? Colors.white.withValues(alpha: 0.14)
+                      : Colors.white24,
+                  iconColor: _cameraOn ? Colors.white : Colors.white60,
+                  label: _cameraOn ? 'Camera' : 'Camera off',
+                  size: 60,
+                  onTap: _toggleCamera,
+                ),
               _roundButton(
                 icon: _speakerOn
                     ? Icons.volume_up_rounded
@@ -955,10 +1262,14 @@ class _RingCountdownPillState extends State<_RingCountdownPill> {
 /// that depletes with the server quota (remaining/max), plus the live
 /// duration text (MM:SS → H:MM:SS past 1h). Owns the 1s Timer; fires
 /// [onQuotaReached] exactly once when the quota is exhausted.
+///
+/// Shabdika 3.0 — [maxSeconds] may be NULL (= unlimited, gold trigger sets
+/// max_seconds null for premium callers): the ring stays full, the fire
+/// never happens, and a small "Unlimited" tag shows instead.
 class _AvatarWithQuota extends StatefulWidget {
   final String name;
   final String imageUrl;
-  final int maxSeconds;
+  final int? maxSeconds; // null = unlimited
   final DateTime? startedAt;
   final Future<void> Function() onQuotaReached;
 
@@ -985,7 +1296,8 @@ class _AvatarWithQuotaState extends State<_AvatarWithQuota> {
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       setState(() => _fallbackTicks += 1);
-      if (!_fired && elapsedSeconds >= widget.maxSeconds) {
+      final max = widget.maxSeconds;
+      if (!_fired && max != null && elapsedSeconds >= max) {
         _fired = true;
         _timer?.cancel();
         widget.onQuotaReached();
@@ -1018,8 +1330,10 @@ class _AvatarWithQuotaState extends State<_AvatarWithQuota> {
 
   @override
   Widget build(BuildContext context) {
-    final max = widget.maxSeconds <= 0 ? 1 : widget.maxSeconds;
-    final remainingRatio = (1.0 - elapsedSeconds / max).clamp(0.0, 1.0);
+    final unlimited = widget.maxSeconds == null;
+    final max = unlimited ? 1 : widget.maxSeconds!;
+    final remainingRatio =
+        unlimited ? 1.0 : (1.0 - elapsedSeconds / max).clamp(0.0, 1.0);
     const size = 168.0;
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -1030,7 +1344,8 @@ class _AvatarWithQuotaState extends State<_AvatarWithQuota> {
           child: Stack(
             alignment: Alignment.center,
             children: [
-              // Thin depleting ring: remaining / max quota.
+              // Thin depleting ring: remaining / max quota (full + static
+              // when the call is unlimited).
               SizedBox(
                 width: size,
                 height: size,
@@ -1070,7 +1385,123 @@ class _AvatarWithQuotaState extends State<_AvatarWithQuota> {
             color: Colors.white,
           ),
         ),
+        // Unlimited tag for gold/pro rows (max_seconds = null).
+        if (unlimited) ...[
+          const SizedBox(height: 6),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+            decoration: BoxDecoration(
+              color: AppConstants.goldColor.withValues(alpha: 0.15),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.all_inclusive_rounded,
+                    size: 13, color: AppConstants.goldColor),
+                const SizedBox(width: 4),
+                Text('Unlimited',
+                    style: GoogleFonts.dmSans(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: AppConstants.goldColor)),
+              ],
+            ),
+          ),
+        ],
       ],
+    );
+  }
+}
+
+/// Shabdika 3.0 — compact 1Hz duration ticker for the VIDEO stage overlay.
+/// Renders the live call duration and enforces a server quota when one
+/// exists (fires [onQuotaReached] exactly once); unlimited calls
+/// (max_seconds null) never trigger it.
+class _CallDurationTicker extends StatefulWidget {
+  final int? maxSeconds; // null = unlimited
+  final DateTime? startedAt;
+  final Future<void> Function() onQuotaReached;
+
+  const _CallDurationTicker({
+    required this.maxSeconds,
+    required this.startedAt,
+    required this.onQuotaReached,
+  });
+
+  @override
+  State<_CallDurationTicker> createState() => _CallDurationTickerState();
+}
+
+class _CallDurationTickerState extends State<_CallDurationTicker> {
+  Timer? _timer;
+  int _fallbackTicks = 0;
+  bool _fired = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      setState(() => _fallbackTicks += 1);
+      final max = widget.maxSeconds;
+      if (!_fired && max != null && elapsedSeconds >= max) {
+        _fired = true;
+        _timer?.cancel();
+        widget.onQuotaReached();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  int get elapsedSeconds {
+    final started = widget.startedAt;
+    if (started == null) return _fallbackTicks;
+    final e = DateTime.now().toUtc().difference(started).inSeconds;
+    return e < 0 ? 0 : e;
+  }
+
+  String get _durationText {
+    final s = elapsedSeconds;
+    final h = s ~/ 3600;
+    final m = (s % 3600) ~/ 60;
+    final sec = s % 60;
+    String two(int v) => v.toString().padLeft(2, '0');
+    return h > 0 ? '$h:${two(m)}:${two(sec)}' : '${two(m)}:${two(sec)}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            _durationText,
+            style: GoogleFonts.dmSans(
+              fontSize: 13,
+              fontWeight: FontWeight.bold,
+              letterSpacing: 1.2,
+              color: Colors.white,
+            ),
+          ),
+          if (widget.maxSeconds == null) ...[
+            const SizedBox(width: 6),
+            const Icon(Icons.all_inclusive_rounded,
+                size: 13, color: AppConstants.goldColor),
+          ],
+        ],
+      ),
     );
   }
 }

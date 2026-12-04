@@ -25,7 +25,7 @@ class ReelDownloadException implements Exception {
   String toString() => message;
 }
 
-/// Task 49 — saves a reel to the phone's gallery with a TikTok-style
+/// Task 49 — saves a Byte to the phone's gallery with a TikTok-style
 /// Shabdika watermark ALWAYS burned into the video, with live progress.
 ///
 /// Pipeline (progress is reported across the WHOLE job):
@@ -44,7 +44,7 @@ class ReelDownloadService {
   static const String albumName = 'Shabdika';
   static const String _wmAsset = 'assets/images/watermark.png';
 
-  /// Downloads [post]'s reel and saves it watermarked to the gallery.
+  /// Downloads [post]'s Byte and saves it watermarked to the gallery.
   /// Reports overall progress (0.0–1.0; a negative value = indeterminate)
   /// through [onProgress] a few times per second.
   Future<void> download(
@@ -57,7 +57,7 @@ class ReelDownloadService {
 
     final url = post.videoUrl;
     if (url == null || url.isEmpty) {
-      throw ReelDownloadException('This reel has no video link');
+      throw ReelDownloadException('This Byte has no video link');
     }
 
     final tmp = await getTemporaryDirectory();
@@ -247,7 +247,7 @@ class ReelDownloadService {
     // with different periods (Lissajous drift). The expressions are written
     // comma-free so the filter-graph parser can never split them; x/y are
     // evaluated per frame by default (overlay eval=frame), so the watermark
-    // really MOVES. Bottom-left keeps the reel's right-side action rail clear.
+    // really MOVES. Bottom-left keeps the Byte's right-side action rail clear.
     //
     // Shabdika 3.0 — the creator's @username sits bottom-right in a small,
     // professional TikTok-style type with a subtle shadow. drawtext uses the

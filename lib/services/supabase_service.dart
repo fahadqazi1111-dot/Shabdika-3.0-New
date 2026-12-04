@@ -4021,7 +4021,7 @@ class SupabaseService {
           break;
         // Task 64 — a reel/photo is not "a post": use accurate wording.
         case 'new_reel':
-          title = '$senderName posted a new reel 🎬';
+          title = '$senderName posted a new Byte 🎬';
           body = (content != null && content.isNotEmpty) ? '"$content"' : 'Tap to watch';
           break;
         case 'new_photo':

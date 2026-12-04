@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:intl/intl.dart'; // Shabdika Gold — expiry date formatting
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/auth_service.dart';
@@ -26,7 +27,10 @@ import '../services/chat_service.dart';
 import '../screens/chat/dm_chat_screen.dart';
 import '../screens/reels/reels_viewer_screen.dart'; // Shabdika 2.0: reels
 import '../services/coin_service.dart'; // Shabdika 3.0 — economy
+import '../services/gold_service.dart'; // Shabdika Gold — premium status
+import '../screens/gifting/gold_screen.dart'; // Shabdika Gold — premium screen
 import '../screens/gifting/wallet_screen.dart'; // Shabdika 3.0 — wallet & earnings
+import '../widgets/golden_badge.dart'; // Shabdika Gold — golden tick
 import '../widgets/birthday_balloons_overlay.dart'; // Shabdika 3.0 — birthday
 import '../services/stories_service.dart';
 import '../screens/stories/story_viewer_screen.dart';
@@ -65,6 +69,12 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
   // Shabdika 3.0 — birthday celebration flag (privacy-safe: only a boolean
   // is exposed by the RPC; the raw date of birth never leaves the database).
   bool _isBirthday = false;
+
+  // ── Shabdika Gold — membership status for the premium profile card.
+  // Loaded LAZILY (first time the card builds / profile refresh) so the
+  // profile build never blocks on the RPC. Owner profile only.
+  Map<String, dynamic>? _goldStatus;
+  bool _goldStatusRequested = false;
 
   // Task 61 — bounded retries for the uid resolution wait.
   int _uidRetries = 0;
@@ -133,6 +143,8 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     if (mounted) setState(() => _streamRefreshCount++);
     // Pull-to-refresh also re-checks the story ring state.
     _loadTargetStory();
+    // Shabdika Gold — pull-to-refresh re-checks the membership card too.
+    _ensureGoldStatus(force: true);
   }
 
   void _onPostMadePrivate() {
@@ -1370,7 +1382,7 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                 _buildInstagramGrid(_targetUid!,
                     privacy: 'public',
                     postType: 'reel',
-                    emptyLabel: 'No Bites yet'),
+                    emptyLabel: 'No Bytes yet'),
                 _buildRepostsGrid(_targetUid!),
                 if (_isOwner) ...[
                   _buildInstagramGrid(_targetUid!, privacy: 'private'),
@@ -1623,6 +1635,10 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
               if (user.role == 'admin' && !user.badges.contains('admin'))
                 const Padding(padding: EdgeInsets.only(left: 4), child: BadgeIcon(badgeId: 'admin', size: 16)),
               ...user.badges.where((b) => b != 'verified' && b != 'moderator').map((b) => Padding(padding: const EdgeInsets.only(left: 4), child: BadgeIcon(badgeId: b, size: 16))),
+              // Shabdika Gold — the GOLDEN tick for Gold subscribers
+              // (users.is_gold). Visually distinct from the blue tick.
+              if (user.isGold)
+                const Padding(padding: EdgeInsets.only(left: 4), child: GoldenBadge(size: 16)),
               // Shabdika 3.0 — Happy Birthday pill beside the name.
               if (_isBirthday) ...[
                 const SizedBox(width: 6),
@@ -1723,6 +1739,15 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                           _MessageButton(targetUid: user.uid),
                         ],
                       ),
+          // Shabdika 3.0 — commerce & premium cards (Phase 2 design
+          // reference #2): the Coin Wallet card first, the Shabdika Gold
+          // premium card right after it.
+          if (_isOwner) ...[
+            const SizedBox(height: 16),
+            _buildCoinWalletCard(user),
+            const SizedBox(height: 12),
+            _buildGoldCard(),
+          ],
           const SizedBox(height: 10),
         ],
       ),
@@ -1792,6 +1817,142 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
 
   void _openRewards() {
     Navigator.push(context, MaterialPageRoute(builder: (_) => const RewardsDashboardScreen()));
+  }
+
+  // ── Shabdika Gold — premium profile cards (Phase 2 design ref #2) ────────
+
+  /// Full-width dark premium row card: gold circular icon left, gold title,
+  /// one-line gray subtitle, chevron right. Deliberately dark in BOTH themes
+  /// so the premium cards stand out on the cream background.
+  Widget _buildPremiumRowCard({
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(18),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            color: const Color(0xFF1C1C2A),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+                color: AppConstants.goldColor.withValues(alpha: 0.45)),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.22),
+                blurRadius: 12,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: const BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      Color(0xFFF9E27D),
+                      AppConstants.goldColor,
+                      Color(0xFF8A6D1B),
+                    ],
+                  ),
+                ),
+                child: Icon(icon, size: 22, color: Colors.black),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title,
+                        style: GoogleFonts.dmSans(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.bold,
+                            color: AppConstants.gold2Color),
+                        overflow: TextOverflow.ellipsis),
+                    const SizedBox(height: 2),
+                    Text(subtitle,
+                        style: GoogleFonts.dmSans(
+                            fontSize: 11.5, color: Colors.white60),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              const Icon(Icons.arrow_forward_ios_rounded,
+                  size: 13, color: Colors.white38),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Coin Wallet card — balance from the users row; the full ledger,
+  /// earnings and payouts live in WalletScreen.
+  Widget _buildCoinWalletCard(UserModel user) {
+    return _buildPremiumRowCard(
+      icon: Icons.account_balance_wallet_rounded,
+      title: 'Coin Wallet',
+      subtitle:
+          'Balance: ${FormatUtil.formatCount(user.coinBalance)} coins · Buy coins, earnings & payouts',
+      onTap: () => Navigator.push(
+          context, MaterialPageRoute(builder: (_) => const WalletScreen())),
+    );
+  }
+
+  /// Shabdika Gold card — the premium entry point (requirement #2).
+  /// Subtitle flips to "Active until [date]" once subscribed; status loads
+  /// lazily so the profile never blocks on the RPC.
+  Widget _buildGoldCard() {
+    _ensureGoldStatus();
+    final status = _goldStatus?['status']?.toString();
+    final expiresAt = _goldStatus?['expiresAt'] as DateTime?;
+    final String subtitle;
+    if (status == 'admin') {
+      subtitle = 'Admin — all Gold privileges unlocked';
+    } else if (status == 'active') {
+      subtitle = expiresAt != null
+          ? 'Active until ${DateFormat('d MMM y').format(expiresAt.toLocal())}'
+          : 'Active — all Gold privileges unlocked';
+    } else {
+      subtitle = 'Unlimited Bytes uploads · Golden badge · More';
+    }
+    return _buildPremiumRowCard(
+      icon: Icons.workspace_premium_rounded,
+      title: 'Shabdika Gold',
+      subtitle: subtitle,
+      onTap: () async {
+        await GoldScreen.show(context);
+        // Returning from the Gold screen (maybe just purchased) — refresh.
+        if (mounted) _ensureGoldStatus(force: true);
+      },
+    );
+  }
+
+  /// Fetches the caller's Gold status once (and on [force]) without ever
+  /// blocking a build. Uses the auth uid directly instead of the late
+  /// `_isOwner` field so early refresh notifications cannot crash.
+  void _ensureGoldStatus({bool force = false}) {
+    if (_goldStatusRequested && !force) return;
+    final uid = AuthService.instance.currentUid;
+    if (uid == null || uid.isEmpty) return;
+    if (_targetUid != null && _targetUid != uid) return; // visitor profile
+    _goldStatusRequested = true;
+    GoldService.instance.fetchStatus().then((s) {
+      if (mounted) setState(() => _goldStatus = s);
+    });
   }
 
   Widget _buildTabBar() {

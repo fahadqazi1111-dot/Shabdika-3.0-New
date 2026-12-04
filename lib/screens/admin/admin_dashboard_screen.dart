@@ -29,6 +29,13 @@ import '../../screens/admin/coin_store_admin_page.dart';
 import '../../screens/admin/boost_plans_admin_page.dart';
 import '../../screens/admin/withdrawals_admin_page.dart';
 import '../../screens/admin/shop_products_admin_page.dart';
+// Shabdika 3.0 phase 2 — premium admin sections (wave 2)
+import '../../screens/admin/gold_admin_page.dart';
+import '../../screens/admin/subscriptions_admin_page.dart';
+import '../../screens/admin/restriction_admin_page.dart';
+import '../../screens/admin/support_admin_page.dart';
+import '../../screens/admin/growth_admin_page.dart';
+import '../../screens/admin/blue_tick_admin_page.dart';
 
 class AdminDashboardScreen extends StatefulWidget {
   final bool isSuperAdmin;
@@ -52,7 +59,7 @@ class AdminDashboardScreen extends StatefulWidget {
   State<AdminDashboardScreen> createState() => _AdminDashboardScreenState();
 }
 
-enum AdminPage { overview, reports, users, challenges, adminManagement, evergreen, content, announcements, sendNotification, topUsers, competitions, monthlyAwards, certificates, ageReview, bgm, wallpapers, coinStore, boostPlans, withdrawals, shopProducts }
+enum AdminPage { overview, reports, users, challenges, adminManagement, evergreen, content, announcements, sendNotification, topUsers, competitions, monthlyAwards, certificates, ageReview, bgm, wallpapers, coinStore, boostPlans, withdrawals, shopProducts, goldAdmin, subscriptions, restrictions, support, blueTick, growth }
 
 /// Task 64 — human-readable labels for the staff access grid. Whatever is
 /// ticked is exactly what that admin/moderator can open in the dashboard.
@@ -169,6 +176,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     for (final s in _subs) { s.cancel(); }
     _userSearchController.dispose();
     _notifUserSearchCtrl.dispose();
+    _sectionSearchCtrl.dispose();
     super.dispose();
   }
 
@@ -338,7 +346,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       case AdminPage.challenges: return "Challenges";
       case AdminPage.adminManagement: return "Admin Management";
       case AdminPage.evergreen: return "Evergreen Posts";
-      case AdminPage.content: return "Bites & Photos";
+      case AdminPage.content: return "Bytes & Photos";
       case AdminPage.announcements: return "Announcements";
       case AdminPage.sendNotification: return "Send Notification";
       case AdminPage.topUsers: return "Top Users";
@@ -352,6 +360,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       case AdminPage.boostPlans: return "Boost Plans";
       case AdminPage.withdrawals: return "Withdrawals & Earnings";
       case AdminPage.shopProducts: return "Shop Products";
+      case AdminPage.goldAdmin: return "Shabdika Gold";
+      case AdminPage.subscriptions: return "Subscription Management";
+      case AdminPage.restrictions: return "Restriction Management";
+      case AdminPage.support: return "Customer Support";
+      case AdminPage.blueTick: return "Blue Tick Verification";
+      case AdminPage.growth: return "Growth & Earnings";
     }
   }
 
@@ -411,26 +425,38 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                   if (_isSuperAdmin)
                     _buildDrawerItem(AdminPage.adminManagement, Icons.manage_accounts_rounded, "Admin Management"),
                   _buildDrawerItem(AdminPage.evergreen, Icons.auto_awesome_rounded, "Evergreen Posts"),
-                  _buildDrawerItem(AdminPage.content, Icons.movie_filter_rounded, "Bites & Photos"),
+                  _buildDrawerItem(AdminPage.content, Icons.movie_filter_rounded, "Bytes & Photos"),
                   _buildDrawerItem(AdminPage.announcements, Icons.campaign_rounded, "Announcements"),
                   if (_isSuperAdmin || _hasRole('users'))
                     _buildDrawerItem(AdminPage.sendNotification, Icons.notifications_active_rounded, "Send Notification"),
                   if (_isSuperAdmin || _hasRole('users'))
                     _buildDrawerItem(AdminPage.topUsers, Icons.leaderboard_rounded, "Top Users"),
-                    _buildDrawerItem(AdminPage.competitions, Icons.workspace_premium_rounded, "Competitions & Certificates"),
-                    _buildDrawerItem(AdminPage.monthlyAwards, Icons.emoji_events_rounded, "Monthly Awards"),
-                    _buildDrawerItem(AdminPage.certificates, Icons.card_membership_rounded, "Certificates"),
-                    // Task 54 — age-restricted post review queue (all admins)
-                    _buildDrawerItem(AdminPage.ageReview, Icons.no_adult_content_outlined, "Age-Restricted Review"),
-                    // Task 55 — admin-managed background music library
-                    _buildDrawerItem(AdminPage.bgm, Icons.library_music_rounded, "Background Music"),
-                    // Task 66 — admin-managed mood wallpapers (poetry editor)
-                    _buildDrawerItem(AdminPage.wallpapers, Icons.wallpaper_rounded, "Mood Wallpapers"),
+                    _buildDrawerSectionHeader("Subscriptions"),
+                    // Shabdika 3.0 phase 2 — subscriptions
+                    _buildDrawerItem(AdminPage.goldAdmin, Icons.workspace_premium_rounded, "Shabdika Gold"),
+                    _buildDrawerItem(AdminPage.subscriptions, Icons.card_giftcard_rounded, "Subscription Management"),
+                    _buildDrawerSectionHeader("Economy"),
                     // Shabdika 3.0 — coin economy management
                     _buildDrawerItem(AdminPage.coinStore, Icons.monetization_on_rounded, "Coin Store Management"),
                     _buildDrawerItem(AdminPage.boostPlans, Icons.rocket_launch_rounded, "Boost Plans"),
                     _buildDrawerItem(AdminPage.withdrawals, Icons.request_quote_rounded, "Withdrawals & Earnings"),
                     _buildDrawerItem(AdminPage.shopProducts, Icons.storefront_rounded, "Shop Products"),
+                    _buildDrawerSectionHeader("Growth"),
+                    _buildDrawerItem(AdminPage.growth, Icons.trending_up_rounded, "Growth & Earnings"),
+                    _buildDrawerSectionHeader("Verification & Safety"),
+                    _buildDrawerItem(AdminPage.blueTick, Icons.verified_rounded, "Blue Tick Verification"),
+                    // Task 54 — age-restricted post review queue (all admins)
+                    _buildDrawerItem(AdminPage.ageReview, Icons.no_adult_content_outlined, "Age-Restricted Review"),
+                    _buildDrawerItem(AdminPage.restrictions, Icons.block_rounded, "Restriction Management"),
+                    _buildDrawerItem(AdminPage.certificates, Icons.card_membership_rounded, "Certificates"),
+                    _buildDrawerItem(AdminPage.monthlyAwards, Icons.emoji_events_rounded, "Monthly Awards"),
+                    _buildDrawerSectionHeader("Community"),
+                    _buildDrawerItem(AdminPage.support, Icons.support_agent_rounded, "Customer Support"),
+                    _buildDrawerItem(AdminPage.competitions, Icons.workspace_premium_rounded, "Competitions & Certificates"),
+                    // Task 55 — admin-managed background music library
+                    _buildDrawerItem(AdminPage.bgm, Icons.library_music_rounded, "Background Music"),
+                    // Task 66 — admin-managed mood wallpapers (poetry editor)
+                    _buildDrawerItem(AdminPage.wallpapers, Icons.wallpaper_rounded, "Mood Wallpapers"),
                 ],
               ),
             ),
@@ -505,6 +531,22 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     );
   }
 
+  /// Phase 2 — small uppercase group label inside the drawer.
+  Widget _buildDrawerSectionHeader(String label) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 4),
+      child: Text(
+        label.toUpperCase(),
+        style: GoogleFonts.dmSans(
+          fontSize: 10,
+          fontWeight: FontWeight.bold,
+          letterSpacing: 1.2,
+          color: AppColors.of(context).muted.withValues(alpha: 0.75),
+        ),
+      ),
+    );
+  }
+
   Widget _buildCurrentPage() {
     switch (_currentPage) {
       case AdminPage.overview: return _buildOverviewTab();
@@ -541,6 +583,19 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         return const WithdrawalsAdminPage();
       case AdminPage.shopProducts:
         return const ShopProductsAdminPage();
+      // Shabdika 3.0 phase 2 — premium admin sections
+      case AdminPage.goldAdmin:
+        return const GoldAdminPage();
+      case AdminPage.subscriptions:
+        return const SubscriptionsAdminPage();
+      case AdminPage.restrictions:
+        return const RestrictionAdminPage();
+      case AdminPage.support:
+        return const SupportAdminPage();
+      case AdminPage.blueTick:
+        return const BlueTickAdminPage();
+      case AdminPage.growth:
+        return const GrowthAdminPage();
     }
   }
 
@@ -1900,14 +1955,182 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   //  REMAINING TABS (Reports, Verifications, Challenges - updated for standard UX)
   // ─────────────────────────────────────────────────────────────
 
+  // ── Phase 2 — dashboard home: searchable section grid ────────────────────
+  final TextEditingController _sectionSearchCtrl = TextEditingController();
+
+  /// All management sections, grouped logically for the dashboard home grid.
+  /// The staff-access rules are unchanged — every capability stays reachable
+  /// and the drawer remains the master navigation with the same _hasRole
+  /// gating it had before this redesign.
+  List<_AdminSectionGroup> get _sectionGroups => [
+        _AdminSectionGroup(
+          title: 'Subscriptions',
+          icon: Icons.workspace_premium_rounded,
+          sections: [
+            _AdminSection(AdminPage.goldAdmin, Icons.workspace_premium_rounded, 'Shabdika Gold',
+                'Overview stats · plan editor · subscribers · grant & revoke', AppConstants.goldColor),
+            _AdminSection(AdminPage.subscriptions, Icons.card_giftcard_rounded, 'Subscription Management',
+                'Gold + Pro overview · plan editor link · pricing settings', Colors.deepPurple),
+          ],
+        ),
+        _AdminSectionGroup(
+          title: 'Economy',
+          icon: Icons.currency_exchange_rounded,
+          sections: [
+            _AdminSection(AdminPage.coinStore, Icons.monetization_on_rounded, 'Coin Store',
+                'Gifts · coin packs · purchases · fees & commission', AppConstants.goldColor),
+            _AdminSection(AdminPage.boostPlans, Icons.rocket_launch_rounded, 'Boost Plans',
+                'Promotion packages · paid-boost activation queue', AppConstants.inkColor),
+            _AdminSection(AdminPage.withdrawals, Icons.request_quote_rounded, 'Withdrawals & Earnings',
+                'Payout requests · creator earnings · gifts finance', Colors.green),
+            _AdminSection(AdminPage.shopProducts, Icons.storefront_rounded, 'Shop Products',
+                'Add admin products · moderate listings · listing fee', Colors.teal),
+          ],
+        ),
+        _AdminSectionGroup(
+          title: 'Verification & Safety',
+          icon: Icons.verified_user_rounded,
+          sections: [
+            _AdminSection(AdminPage.blueTick, Icons.verified_rounded, 'Blue Tick',
+                'Applications queue · verified users · tier pricing', Colors.blue),
+            _AdminSection(AdminPage.restrictions, Icons.block_rounded, 'Restrictions',
+                'Restrict users · lift / extend · automatic history', Colors.redAccent),
+            _AdminSection(AdminPage.ageReview, Icons.no_adult_content_outlined, 'Age Review',
+                'Review 18+ flagged posts before they go public', Colors.deepOrange),
+            _AdminSection(AdminPage.certificates, Icons.card_membership_rounded, 'Certificates',
+                'Issue and manage member certificates', AppConstants.inkColor),
+            _AdminSection(AdminPage.monthlyAwards, Icons.emoji_events_rounded, 'Awards',
+                'Monthly award winners, certificates & payouts', AppConstants.goldColor),
+          ],
+        ),
+        _AdminSectionGroup(
+          title: 'Community',
+          icon: Icons.diversity_3_rounded,
+          sections: [
+            _AdminSection(AdminPage.support, Icons.support_agent_rounded, 'Support',
+                'Answer tickets · set status · Gold members flagged', AppConstants.goldColor),
+            _AdminSection(AdminPage.competitions, Icons.workspace_premium_rounded, 'Competitions',
+                'Contests, entries, winners & certificates', Colors.purple),
+            _AdminSection(AdminPage.wallpapers, Icons.wallpaper_rounded, 'Wallpapers',
+                'Mood wallpapers for the poetry editor', Colors.pink),
+            _AdminSection(AdminPage.bgm, Icons.library_music_rounded, 'BGM',
+                'Admin-managed background music library', AppConstants.inkColor),
+          ],
+        ),
+        _AdminSectionGroup(
+          title: 'Growth',
+          icon: Icons.trending_up_rounded,
+          sections: [
+            _AdminSection(AdminPage.growth, Icons.trending_up_rounded, 'Growth & Earnings',
+                'Simulated metrics (test data) · finance analytics', Colors.orange),
+          ],
+        ),
+        _AdminSectionGroup(
+          title: 'Content & Moderation',
+          icon: Icons.tune_rounded,
+          sections: [
+            _AdminSection(AdminPage.reports, Icons.flag_rounded, 'Reports',
+                'Review flagged posts · warn or remove', Colors.red),
+            _AdminSection(AdminPage.users, Icons.people_alt_rounded, 'User Management',
+                'Search users · verify · suspend · delete', Colors.blue),
+            _AdminSection(AdminPage.challenges, Icons.emoji_events_rounded, 'Challenges',
+                'Community challenges & countdowns', Colors.amber),
+            _AdminSection(AdminPage.evergreen, Icons.auto_awesome_rounded, 'Evergreen Posts',
+                'Curate the 100-post evergreen feed', Colors.green),
+            _AdminSection(AdminPage.content, Icons.movie_filter_rounded, 'Bytes & Photos',
+                'Media control over every Byte and photo post', Colors.deepPurple),
+            _AdminSection(AdminPage.announcements, Icons.campaign_rounded, 'Announcements',
+                'Publish in-app announcements', AppConstants.inkColor),
+            _AdminSection(AdminPage.sendNotification, Icons.notifications_active_rounded, 'Send Notification',
+                'Push notifications to users with templates', Colors.indigo),
+            _AdminSection(AdminPage.topUsers, Icons.leaderboard_rounded, 'Top Users',
+                'Leaderboards by posts, likes, comments', AppConstants.goldColor),
+            if (_isSuperAdmin)
+              _AdminSection(AdminPage.adminManagement, Icons.manage_accounts_rounded, 'Admin Management',
+                  'Staff team · admins & moderators · access grid', AppConstants.inkColor),
+          ],
+        ),
+      ];
+
+  /// Mirrors the drawer's staff-access gating so the dashboard grid never
+  /// offers a moderator a section their access box does not cover.
+  bool _sectionAllowed(AdminPage page) {
+    switch (page) {
+      case AdminPage.reports:
+        return _hasRole('reports');
+      case AdminPage.users:
+        return _hasRole('users');
+      case AdminPage.challenges:
+        return _hasRole('challenges');
+      case AdminPage.adminManagement:
+        return _isSuperAdmin;
+      case AdminPage.sendNotification:
+      case AdminPage.topUsers:
+        return _isSuperAdmin || _hasRole('users');
+      default:
+        return true;
+    }
+  }
+
   Widget _buildOverviewTab() {
     final evCount = _evergreenPosts.length;
     final evAtGoal = evCount >= 100;
+    final query = _sectionSearchCtrl.text.trim().toLowerCase();
+    final groups = _sectionGroups
+        .map((g) => _AdminSectionGroup(
+              title: g.title,
+              icon: g.icon,
+              sections: g.sections
+                  .where((s) =>
+                      _sectionAllowed(s.page) &&
+                      (query.isEmpty ||
+                      s.title.toLowerCase().contains(query) ||
+                      s.subtitle.toLowerCase().contains(query) ||
+                      g.title.toLowerCase().contains(query)))
+                  .toList(),
+            ))
+        .where((g) => g.sections.isNotEmpty)
+        .toList();
+
     return SingleChildScrollView(
       padding: const EdgeInsets.all(20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // ── Greeting ─────────────────────────────────────────────────
+          Text(
+            "Welcome back${widget.adminName != null ? ', ${widget.adminName}' : ''}",
+            style: GoogleFonts.playfairDisplay(fontSize: 22, fontWeight: FontWeight.bold, color: AppColors.of(context).text),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            "Every Shabdika management section, one tap away.",
+            style: GoogleFonts.dmSans(fontSize: 12.5, color: AppColors.of(context).muted),
+          ),
+          const SizedBox(height: 14),
+          // ── Section search ───────────────────────────────────────────
+          TextField(
+            controller: _sectionSearchCtrl,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              hintText: "Search sections — gold, shop, support, restrictions…",
+              hintStyle: GoogleFonts.dmSans(color: AppColors.of(context).muted, fontSize: 13),
+              prefixIcon: Icon(Icons.search_rounded, color: AppColors.of(context).muted, size: 20),
+              filled: true,
+              fillColor: AppColors.of(context).card,
+              contentPadding: const EdgeInsets.symmetric(vertical: 0),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(color: AppColors.of(context).border),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(color: AppColors.of(context).border),
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          // ── Platform stat cards (existing) ───────────────────────────
           Row(
             children: [
               Expanded(child: _buildStatCard("Active Users", "${_stats['totalUsers'] ?? 0}", Icons.person, Colors.blue)),
@@ -1958,6 +2181,57 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             ),
           ),
           const SizedBox(height: 24),
+          // ── Section grid — grouped, premium cards ────────────────────
+          for (final group in groups) ...[
+            Row(
+              children: [
+                Container(
+                  width: 30,
+                  height: 30,
+                  decoration: BoxDecoration(
+                    color: AppConstants.goldColor.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: Icon(group.icon, size: 16, color: AppConstants.goldColor),
+                ),
+                const SizedBox(width: 9),
+                Text(
+                  group.title,
+                  style: GoogleFonts.playfairDisplay(fontSize: 16, fontWeight: FontWeight.bold, color: AppColors.of(context).text),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            LayoutBuilder(builder: (context, constraints) {
+              // 2 columns on phones, 3 on wide tablets / desktop.
+              final crossAxisCount = constraints.maxWidth > 720 ? 3 : 2;
+              return GridView.count(
+                crossAxisCount: crossAxisCount,
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                mainAxisSpacing: 10,
+                crossAxisSpacing: 10,
+                childAspectRatio: constraints.maxWidth > 720 ? 2.4 : 1.55,
+                children: [for (final s in group.sections) _buildSectionCard(s)],
+              );
+            }),
+            const SizedBox(height: 18),
+          ],
+          if (groups.isEmpty)
+            Container(
+              padding: const EdgeInsets.all(24),
+              decoration: BoxDecoration(
+                color: AppColors.of(context).card,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: AppColors.of(context).border),
+              ),
+              child: Center(
+                child: Text("No sections match “${_sectionSearchCtrl.text}”.",
+                    textAlign: TextAlign.center,
+                    style: GoogleFonts.dmSans(fontSize: 12.5, color: AppColors.of(context).muted)),
+              ),
+            ),
+          const SizedBox(height: 6),
           _buildActivityChart(),
           const SizedBox(height: 24),
           _buildCategoryDistribution(),
@@ -1966,6 +2240,61 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           const SizedBox(height: 24),
           _buildRecentActivity(),
         ],
+      ),
+    );
+  }
+
+  /// One grid tile on the dashboard home: icon + title + subtitle, tapping
+  /// opens the page through the existing history-aware navigation.
+  Widget _buildSectionCard(_AdminSection section) {
+    final col = AppColors.of(context);
+    return InkWell(
+      onTap: () => _openAdminPage(section.page),
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: col.card,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: col.border, width: 0.8),
+          boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 10, offset: const Offset(0, 3))],
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: section.accent.withValues(alpha: 0.13),
+                borderRadius: BorderRadius.circular(11),
+              ),
+              child: Icon(section.icon, color: section.accent, size: 20),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    section.title,
+                    style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 12.5, color: col.text),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    section.subtitle,
+                    style: GoogleFonts.dmSans(fontSize: 9.5, color: col.muted, height: 1.25),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+            Icon(Icons.arrow_forward_ios_rounded, size: 12, color: col.muted.withValues(alpha: 0.6)),
+          ],
+        ),
       ),
     );
   }
@@ -2184,7 +2513,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Text('Remove this ${post.type == 'reel' ? 'reel' : 'photo'}?',
+        title: Text('Remove this ${post.type == 'reel' ? 'Byte' : 'photo'}?',
             style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
         content: Text(
           'It will be removed from the app for everyone. The author '
@@ -2206,7 +2535,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       setState(() => _allPosts = _allPosts.where((p) => p.id != post.id).toList());
       try {
         await _supabaseService.adminDeletePost(post.id);
-        if (mounted) _snack('Removed. The author will no longer see this ${post.type}.');
+        if (mounted) {
+          _snack('Removed. The author will no longer see this ${post.type == 'reel' ? 'Byte' : post.type}.');
+        }
       } catch (e) {
         if (mounted) _snack('Remove failed: $e');
       }
@@ -2249,7 +2580,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                   const SizedBox(width: 8),
                   Text("Media Control", style: GoogleFonts.playfairDisplay(fontSize: 17, fontWeight: FontWeight.bold)),
                   const Spacer(),
-                  Text("${reels.length} reels · ${photos.length} photos",
+                  Text("${reels.length} Bytes · ${photos.length} photos",
                       style: GoogleFonts.dmSans(fontSize: 11.5, color: AppColors.of(context).muted)),
                 ],
               ),
@@ -2257,7 +2588,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
               SegmentedButton<String>(
                 segments: const [
                   ButtonSegment(value: 'All', label: Text("All")),
-                  ButtonSegment(value: 'Reels', label: Text("Bites"), icon: Icon(Icons.movie_rounded, size: 14)),
+                  ButtonSegment(value: 'Reels', label: Text("Bytes"), icon: Icon(Icons.movie_rounded, size: 14)),
                   ButtonSegment(value: 'Photos', label: Text("Photos"), icon: Icon(Icons.image_rounded, size: 14)),
                 ],
                 selected: {_contentFilter},
@@ -2271,7 +2602,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         ),
         Expanded(
           child: display.isEmpty
-              ? _buildEmptyState(Icons.movie_filter_outlined, "No ${_contentFilter == 'All' ? 'media posts' : _contentFilter.toLowerCase()} yet.")
+              ? _buildEmptyState(Icons.movie_filter_outlined, "No ${_contentFilter == 'All' ? 'media posts' : _contentFilter == 'Reels' ? 'Bytes' : 'photos'} yet.")
               : ListView.separated(
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
                   itemCount: display.length,
@@ -2342,7 +2673,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                           borderRadius: BorderRadius.circular(20),
                         ),
                         child: Text(
-                          isReel ? 'REEL' : 'PHOTO',
+                          isReel ? 'BYTE' : 'PHOTO',
                           style: GoogleFonts.dmSans(
                               fontSize: 9.5,
                               fontWeight: FontWeight.bold,
@@ -4394,4 +4725,26 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   }
 
   String _fmtDate(DateTime d) => '${d.day}/${d.month}/${d.year}';
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Phase 2 — dashboard-home section grid models
+// ═══════════════════════════════════════════════════════════════════════════
+
+class _AdminSection {
+  final AdminPage page;
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final Color accent;
+
+  const _AdminSection(this.page, this.icon, this.title, this.subtitle, this.accent);
+}
+
+class _AdminSectionGroup {
+  final String title;
+  final IconData icon;
+  final List<_AdminSection> sections;
+
+  const _AdminSectionGroup({required this.title, required this.icon, required this.sections});
 }

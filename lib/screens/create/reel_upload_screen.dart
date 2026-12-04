@@ -18,9 +18,9 @@ import '../../data/bgm_catalog.dart';
 import 'reel_sound_picker_sheet.dart';
 
 /// ─────────────────────────────────────────────────────────────────────────
-/// SHABDIKA 2.0 — Reel upload studio.
+/// SHABDIKA 2.0 — Byte upload studio.
 ///   gallery video (≤60 s) → preview → compress to 720p H.264 (storage
-///   friendly: ~5–15 MB for a 60 s reel) → JPEG thumbnail → upload both to
+///   friendly: ~5–15 MB for a 60 s Byte) → JPEG thumbnail → upload both to
 ///   the `post_media` bucket → hand a ready-to-publish PostModel back.
 /// ─────────────────────────────────────────────────────────────────────────
 
@@ -51,7 +51,7 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
   BgmSelection? _bgm;
   bool _showMixSliders = false;
   double _musicVol = 0.35; // 0.0 – 1.0 (music volume)
-  double _videoVol = 1.0;  // 0.0 – 1.0 (original reel sound)
+  double _videoVol = 1.0;  // 0.0 – 1.0 (original Byte sound)
 
   @override
   void initState() {
@@ -84,7 +84,7 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
   }
 
   /// Frame picker: scrub through the video with a slider, live preview,
-  /// confirm to use that frame as the reel's thumbnail.
+  /// confirm to use that frame as the Byte's thumbnail.
   Future<void> _pickFrame() async {
     final controller = _controller;
     if (controller == null || !controller.value.isInitialized) return;
@@ -266,7 +266,7 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
       // 60 s cap: longer videos are silently trimmed during compression.
       final int? trimMs = srcMs > 61000 ? 60000 : null;
 
-      // 1) Compress — 720p cap keeps reels ~5–15 MB (Supabase-storage
+      // 1) Compress — 720p cap keeps Bytes ~5–15 MB (Supabase-storage
       //    friendly). The plugin returns NULL when the native transcoder
       //    fails (it swallows the real error), so we use a fallback chain:
       //    a) exact-720p cap → b) plugin default strategy → c) original file
@@ -313,7 +313,7 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
 
       // 1.5) Task 58 — TikTok-style music mix. Music volume 0 → keep the
       //      original audio untouched. Mixing failure NEVER blocks publishing:
-      //      the reel simply goes out with its original sound.
+      //      the Byte simply goes out with its original sound.
       //      Task 60: remember the PRE-MIX file so the finalize screen can
       //      still swap the audio (mix again from a clean base + re-upload).
       final String preMixPath = compressed.path;
@@ -357,7 +357,7 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
       // 3) Uploads.
       if (mounted) {
         setState(() {
-          _phase = 'Uploading reel…';
+          _phase = 'Uploading Byte…';
           _progress = 0;
         });
       }
@@ -553,7 +553,7 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
         backgroundColor: Colors.black,
         elevation: 0,
         iconTheme: const IconThemeData(color: Colors.white),
-        title: Text('New Reel',
+        title: Text('New Byte',
             style: GoogleFonts.dmSans(
                 fontWeight: FontWeight.bold, color: Colors.white)),
         actions: [

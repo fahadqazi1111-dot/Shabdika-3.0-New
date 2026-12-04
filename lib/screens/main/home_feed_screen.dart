@@ -24,7 +24,7 @@ import '../../utils/sound_util.dart';
 import '../profile/user_list_screen.dart';
 import '../post_detail_screen.dart';
 import '../audio/live_explore_screen.dart';
-import '../reels/reels_viewer_screen.dart'; // Shabdika 2.0: reels
+import '../reels/reels_viewer_screen.dart'; // Shabdika 2.0: Bytes (B-Y-T-E-S) viewer
 import 'user_search_screen.dart';
 import '../edit_post_screen.dart';
 import '../../widgets/badge_icon.dart';
@@ -43,6 +43,7 @@ import '../gifting/gift_picker_sheet.dart';
 import '../gifting/boost_sheet.dart';
 import '../gifting/wallet_screen.dart';
 import '../shop/shop_screen.dart';
+import '../profile/blue_tick_apply_sheet.dart'; // Shabdika 3.0: Blue Tick apply flow
 import '../../widgets/post_of_the_day_card.dart';
 import '../../widgets/birthday_balloons_overlay.dart';
 
@@ -136,6 +137,12 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
   Set<String> _activeBoostIds = {};
   int _coinBalanceHint = 0;
 
+  // ── Shabdika 3.0 — Blue Tick suggestion card (feed) ──
+  // Shown near the top of the feed for users WITHOUT the blue tick.
+  // Session-only state: dismissed cards never persist across restarts.
+  bool _hasBlueTick = false;
+  bool _blueTickCardDismissed = false;
+
   Future<void> _loadDmBadge() async {
     final results = await Future.wait<int>([
       _chatService.totalUnreadDmCount(),
@@ -150,6 +157,150 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
   }
 
   bool _isFollowing(String uid) => _myFollowing.any((u) => u.uid == uid);
+
+  /// Shabdika 3.0 — re-evaluates whether the Blue Tick suggestion card
+  /// should render (users WITHOUT blue verification, until they dismiss it
+  /// or get verified). Never persisted — a fresh session starts clean.
+  void _syncBlueTickSuggestion() {
+    final profile = AuthService.instance.profileNotifier.value ??
+        AuthService.instance.currentProfile;
+    if (!mounted) return;
+    setState(() => _hasBlueTick = profile?.isVerified ?? false);
+  }
+
+  /// True while the Blue Tick suggestion card should occupy a feed slot.
+  bool get _showBlueTickSuggestionCard => !_hasBlueTick && !_blueTickCardDismissed;
+
+  /// Shabdika 3.0 — attractive one-time feed card inviting users WITHOUT the
+  /// blue verification tick to apply. Includes a small profile-style preview
+  /// so the user sees exactly how the badge will look on their own profile.
+  Widget _buildBlueTickSuggestionCard() {
+    final col = AppColors.of(context);
+    final profile = AuthService.instance.currentProfile;
+    const blue = Color(0xFF1D9BF0);
+    final name = (profile?.name.isNotEmpty ?? false) ? profile!.name : 'You';
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: col.card,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: blue.withValues(alpha: 0.35), width: 1.2),
+        boxShadow: [
+          BoxShadow(
+              color: blue.withValues(alpha: 0.08),
+              blurRadius: 14,
+              offset: const Offset(0, 4)),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Profile-style preview — avatar + name + BLUE tick, exactly
+              // like the badge will appear on the user's own posts.
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  UserAvatar(
+                    name: name,
+                    imageUrl: profile?.profileImageUrl,
+                    radius: 22,
+                  ),
+                  Positioned(
+                    right: -2,
+                    bottom: -2,
+                    child: Container(
+                      padding: const EdgeInsets.all(2),
+                      decoration: BoxDecoration(
+                        color: col.card,
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(Icons.verified_rounded,
+                          color: blue, size: 16),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.dmSans(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 14,
+                                color: col.text),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        const Icon(Icons.verified_rounded,
+                            color: blue, size: 15),
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      'Get verified on Shabdika',
+                      style: GoogleFonts.dmSans(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13.5,
+                          color: col.text),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Show everyone your content is authentic',
+                      style: GoogleFonts.dmSans(
+                          fontSize: 11.5, color: col.muted),
+                    ),
+                  ],
+                ),
+              ),
+              // Dismiss — session-only, never persisted.
+              GestureDetector(
+                onTap: () =>
+                    setState(() => _blueTickCardDismissed = true),
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 6, top: 2),
+                  child: Icon(Icons.close_rounded,
+                      size: 16, color: col.muted),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            height: 40,
+            child: ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: blue,
+                foregroundColor: Colors.white,
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
+              ),
+              onPressed: () => BlueTickApplySheet.show(context),
+              icon: const Icon(Icons.verified_rounded, size: 17),
+              label: Text(
+                'Apply for Blue Tick',
+                style: GoogleFonts.dmSans(
+                    fontWeight: FontWeight.bold, fontSize: 13),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   /// Shabdika 3.0 — fetches the Post of the Day (auto-featured by likes),
   /// today's birthday UIDs (feed pills), the ACTIVE boost campaign ids
@@ -220,6 +371,11 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
     _startSlowLoadTimer();
     _loadDmBadge(); // Shabdika 2.0: inbox badge on home header
     _loadEconomyExtras(); // Shabdika 3.0: Post of the Day + birthdays + balance
+
+    // Shabdika 3.0 — Blue Tick suggestion: track the current user's verified
+    // flag reactively (profile may still be loading when initState runs).
+    AuthService.instance.profileNotifier.addListener(_syncBlueTickSuggestion);
+    _syncBlueTickSuggestion();
 
     // Refresh time labels every 60 s so "5m ago" etc. stay current between polls.
     _timeRefreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
@@ -362,6 +518,7 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
     _activeChallengeSubscription?.cancel();
     _followingSubscription?.cancel();
     _suggestedSubscription?.cancel();
+    AuthService.instance.profileNotifier.removeListener(_syncBlueTickSuggestion);
     _scrollController.dispose();
     super.dispose();
   }
@@ -428,127 +585,139 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
     );
   }
 
-  /// Shabdika 3.0 — the big Live button area is now split into TWO premium
-  /// buttons: the existing Live button (unchanged purple gradient) and the
-  /// new Shabdika Shop button in yellow.
+  /// Shabdika 3.0 — the big Live button area is a perfectly matched PAIR of
+  /// premium buttons: "Join Live" (purple) and "Shabdika Shop" (gold).
+  /// Both share identical height, radius, padding, icon size, typography and
+  /// a trailing chevron — only the colors and content differ.
   Widget _buildLiveRoomsBanner() {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Row(
         children: [
           Expanded(
-            child: GestureDetector(
-              onTap: _showLiveRoomsOptions,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [Color(0xFF4A145C), Color(0xFF6A0DAD)],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  borderRadius: BorderRadius.circular(16),
-                  boxShadow: [
-                    BoxShadow(
-                      color: AppConstants.inkColor.withValues(alpha: 0.2),
-                      blurRadius: 12,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: Colors.white.withValues(alpha: 0.15),
-                      ),
-                      child: const Icon(Icons.podcasts_rounded, color: Colors.white, size: 22),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            "Join Live",
-                            style: GoogleFonts.dmSans(
-                              fontSize: 14.5, fontWeight: FontWeight.bold, color: Colors.white,
-                            ),
-                          ),
-                          Text(
-                            "Rooms in real-time",
-                            style: GoogleFonts.dmSans(fontSize: 10.5, color: Colors.white70),
-                            maxLines: 1,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
+            child: _buildTopPairButton(
+              gradient: const LinearGradient(
+                colors: [Color(0xFF4A145C), Color(0xFF6A0DAD)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
               ),
+              shadowColor: AppConstants.inkColor.withValues(alpha: 0.2),
+              iconCircleColor: Colors.white.withValues(alpha: 0.15),
+              // Radio icon — the Live identity.
+              icon: const Icon(Icons.radio_rounded, color: Colors.white, size: 20),
+              title: "Join Live",
+              titleColor: Colors.white,
+              subtitle: "Rooms in real-time",
+              subtitleColor: Colors.white70,
+              chevronColor: Colors.white70,
+              onTap: _showLiveRoomsOptions,
             ),
           ),
           const SizedBox(width: 10),
           Expanded(
-            child: GestureDetector(
-              onTap: () => Navigator.push(
-                  context, MaterialPageRoute(builder: (_) => const ShopScreen())),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [Color(0xFFF9A825), Color(0xFFFFD54F)],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  borderRadius: BorderRadius.circular(16),
-                  boxShadow: [
-                    BoxShadow(
-                      color: const Color(0xFFF9A825).withValues(alpha: 0.3),
-                      blurRadius: 12,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: Colors.black.withValues(alpha: 0.12),
-                      ),
-                      child: const Icon(Icons.storefront_rounded, color: Colors.black87, size: 22),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            "Shabdika Shop",
-                            style: GoogleFonts.dmSans(
-                              fontSize: 14.5, fontWeight: FontWeight.bold, color: Colors.black87,
-                            ),
-                          ),
-                          Text(
-                            "Shop & sell with coins",
-                            style: GoogleFonts.dmSans(fontSize: 10.5, color: Colors.black54),
-                            maxLines: 1,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
+            child: _buildTopPairButton(
+              gradient: const LinearGradient(
+                colors: [Color(0xFFF9A825), Color(0xFFFFD54F)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              shadowColor: const Color(0xFFF9A825).withValues(alpha: 0.3),
+              iconCircleColor: Colors.white.withValues(alpha: 0.85),
+              // The Shabdika logo in a small white circle — the Shop identity.
+              icon: ClipOval(
+                child: Image.asset(
+                  'assets/images/logo.jpeg',
+                  width: 26,
+                  height: 26,
+                  fit: BoxFit.cover,
                 ),
               ),
+              title: "Shabdika Shop",
+              titleColor: Colors.black87,
+              subtitle: "Shop & sell with coins",
+              subtitleColor: Colors.black54,
+              chevronColor: Colors.black54,
+              onTap: () => Navigator.push(
+                  context, MaterialPageRoute(builder: (_) => const ShopScreen())),
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  /// One half of the matched Live/Shop pair. Every metric (padding, radius,
+  /// icon circle, title/subtitle scale, chevron) is fixed here so the two
+  /// halves can never drift apart visually.
+  Widget _buildTopPairButton({
+    required Gradient gradient,
+    required Color shadowColor,
+    required Color iconCircleColor,
+    required Widget icon,
+    required String title,
+    required Color titleColor,
+    required String subtitle,
+    required Color subtitleColor,
+    required Color chevronColor,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        height: 68,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        decoration: BoxDecoration(
+          gradient: gradient,
+          borderRadius: BorderRadius.circular(16),
+          boxShadow: [
+            BoxShadow(
+              color: shadowColor,
+              blurRadius: 12,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: iconCircleColor,
+              ),
+              child: Center(child: icon),
+            ),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    title,
+                    style: GoogleFonts.dmSans(
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold,
+                      color: titleColor,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    style: GoogleFonts.dmSans(fontSize: 10.5, color: subtitleColor),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 4),
+            Icon(Icons.chevron_right_rounded, color: chevronColor, size: 18),
+          ],
+        ),
       ),
     );
   }
@@ -741,10 +910,10 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
             );
           },
         ),
-        // Shabdika 2.0: Reels — Instagram-style vertical video feed,
+        // Shabdika 2.0: Bytes — Instagram-style vertical video feed,
         // placed right BEFORE the inbox (Messages) bubble.
         IconButton(
-          tooltip: 'Bites',
+          tooltip: 'Bytes',
           onPressed: () => Navigator.push(
             context,
             MaterialPageRoute(builder: (_) => const ReelsViewerScreen()),
@@ -1154,7 +1323,10 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
             controller: _scrollController,
             padding: EdgeInsets.zero,
             cacheExtent: 1200,
+            // Shabdika 3.0 — +1 when the Blue Tick suggestion card is showing
+            // (it renders between the stories rail and the first post).
             itemCount: 1 +
+                (_showBlueTickSuggestionCard && !isSuggestedFeed ? 1 : 0) +
                 feedPosts.length +
                 (_isLoadingMore && !isSuggestedFeed && feedPosts.isNotEmpty ? 1 : 0) +
                 (ConnectivityService.isOffline ? 2 : 0),
@@ -1166,7 +1338,14 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
                   child: _guardFeedItem(() => StoryTray(key: _storyTrayKey)),
                 );
               }
-              final postIndex = index - 1;
+              // Shabdika 3.0 — Blue Tick suggestion card right below the
+              // stories rail (the Live/Shop button pair sits above them).
+              if (_showBlueTickSuggestionCard && !isSuggestedFeed && index == 1) {
+                return RepaintBoundary(
+                  child: _guardFeedItem(_buildBlueTickSuggestionCard),
+                );
+              }
+              final postIndex = index - 1 - (_showBlueTickSuggestionCard && !isSuggestedFeed ? 1 : 0);
               if (postIndex >= feedPosts.length) {
                 // Shabdika 2.0: bottom spinner row while the next page loads.
                 if (postIndex == feedPosts.length && _isLoadingMore && !isSuggestedFeed) {
@@ -1551,7 +1730,7 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
             ),
           ),
           
-          // Shabdika 3.0 — premium Sponsored tag on boosted posts/bites.
+          // Shabdika 3.0 — premium Sponsored tag on boosted posts/Bytes.
           if (_isBoosted(post))
             Container(
               margin: const EdgeInsets.fromLTRB(16, 0, 16, 6),
@@ -1596,10 +1775,10 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
                     child: SoulfulAudioPlayer(post: post),
                   ),
                 ] else if (isReel) ...[
-                  // Shabdika 2.0: reel preview — tap opens the Instagram-style
-                  // vertical reels viewer (inner GestureDetector wins the tap).
+                  // Shabdika 2.0: Byte preview — tap opens the Instagram-style
+                  // vertical Bytes viewer (inner GestureDetector wins the tap).
                   // Task 46: the cover renders at its NATURAL ratio — tall
-                  // reel covers are no longer cropped top/bottom in the feed.
+                  // Byte covers are no longer cropped top/bottom in the feed.
                   GestureDetector(
                     onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ReelsViewerScreen(initialPostId: post.id))),
                     child: hasImage
@@ -1646,12 +1825,12 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
                                     children: [
                                       const Icon(Icons.flash_on_rounded, size: 12, color: Colors.white70),
                                       const SizedBox(width: 4),
-                                      Text('BITE', style: GoogleFonts.dmSans(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.white70, letterSpacing: 1)),
+                                      Text('BYTE', style: GoogleFonts.dmSans(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.white70, letterSpacing: 1)),
                                     ],
                                   ),
                                 ),
                               ),
-                              // Shabdika 3.0 — TikTok-style view count on every bite.
+                              // Shabdika 3.0 — TikTok-style view count on every Byte.
                               Positioned(
                                 left: 12,
                                 bottom: 12,
@@ -1928,7 +2107,7 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
                 },
                 isShare: true,
               ),
-              // Shabdika 3.0 — Gift button right beside Share on EVERY post/reel.
+              // Shabdika 3.0 — Gift button right beside Share on EVERY post/Byte.
               const SizedBox(width: 16),
               _buildActionIcon(
                 icon: Icons.card_giftcard_rounded,
@@ -1945,7 +2124,7 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
                   if (sent) _loadEconomyExtras();
                 },
               ),
-              // Shabdika 3.0 — Boost button on your OWN posts/reels only.
+              // Shabdika 3.0 — Boost button on your OWN posts/Bytes only.
               if (isOwnPost) ...[
                 const SizedBox(width: 16),
                 GestureDetector(

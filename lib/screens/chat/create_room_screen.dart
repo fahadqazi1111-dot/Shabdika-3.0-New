@@ -5,6 +5,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../../services/chat_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/constants.dart';
+import '../gifting/gold_screen.dart'; // Shabdika 3.0: Gold upsell (cross-contract Agent A)
 import 'room_chat_screen.dart';
 
 /// SHABDIKA 2.0 — Create a public chat room (text + emoji only).
@@ -55,12 +56,97 @@ class _CreateRoomScreenState extends State<CreateRoomScreen> {
         Navigator.pop(context, true);
       }
     } on ChatException catch (e) {
+      // Shabdika 3.0 — Gold gate (requirement 2E). The server trigger raises
+      // `GOLD_REQUIRED::…` for non-gold creators; surface the upgrade dialog
+      // instead of a plain error toast. Admins pass server-side untouched.
+      if (e.message.contains('GOLD_REQUIRED')) {
+        _showGoldRequiredDialog();
+        if (mounted) setState(() => _creating = false);
+        return;
+      }
       _toast(e.message, error: true);
       if (mounted) setState(() => _creating = false);
     } catch (e) {
       _toast('Could not create the room. Please try again.', error: true);
       if (mounted) setState(() => _creating = false);
     }
+  }
+
+  /// Shabdika 3.0 — requirement 2E: Gold-required upgrade dialog.
+  /// Gold styling, lock icon, “Get Gold” → GoldScreen.
+  void _showGoldRequiredDialog() {
+    final col = AppColors.of(context);
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: col.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 68,
+              height: 68,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: AppConstants.goldColor.withValues(alpha: 0.12),
+                border: Border.all(
+                    color: AppConstants.goldColor.withValues(alpha: 0.45),
+                    width: 1.4),
+                boxShadow: [
+                  BoxShadow(
+                    color: AppConstants.goldColor.withValues(alpha: 0.18),
+                    blurRadius: 22,
+                  ),
+                ],
+              ),
+              child: const Icon(Icons.lock_rounded,
+                  color: AppConstants.goldColor, size: 30),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'Shabdika Gold required',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.playfairDisplay(
+                  fontSize: 19,
+                  fontWeight: FontWeight.bold,
+                  color: AppConstants.goldColor),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Upgrade to Shabdika Gold to create and join exclusive chat rooms.',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.dmSans(
+                  fontSize: 13.5, color: col.subtext, height: 1.5),
+            ),
+          ],
+        ),
+        actionsAlignment: MainAxisAlignment.center,
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text('Not now', style: GoogleFonts.dmSans(color: col.muted)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppConstants.goldColor,
+              foregroundColor: Colors.black,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+            ),
+            onPressed: () {
+              Navigator.pop(ctx);
+              GoldScreen.show(context);
+            },
+            child: Text('Get Gold',
+                style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
   }
 
   void _toast(String msg, {bool error = false}) {

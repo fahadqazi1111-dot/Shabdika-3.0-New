@@ -7,7 +7,7 @@ import '../models/post_model.dart';
 import '../services/reel_download_service.dart';
 import '../utils/constants.dart';
 
-/// Task 49 — TikTok-style global reel-download progress pill.
+/// Task 49 — TikTok-style global Byte-download progress pill.
 ///
 /// [ReelDownloadController] is an app-wide singleton that runs the download
 /// and exposes state; [ReelDownloadBanner] is mounted once at the app root
@@ -23,7 +23,7 @@ class ReelDownloadController extends ChangeNotifier {
   ReelDownloadPhase phase = ReelDownloadPhase.downloading;
   String? message; // final success / failure text
 
-  /// Task 51 — kept so a failed pill can RETRY the exact same reel on tap.
+  /// Task 51 — kept so a failed pill can RETRY the exact same Byte on tap.
   PostModel? _lastPost;
 
   Timer? _hideTimer;
@@ -52,7 +52,7 @@ class ReelDownloadController extends ChangeNotifier {
           notifyListeners();
         },
       );
-      _finish(ReelDownloadUiState.done, 'Reel saved to your gallery 🎉');
+      _finish(ReelDownloadUiState.done, 'Byte saved to your gallery 🎉');
     } on ReelDownloadException catch (e) {
       _finish(ReelDownloadUiState.failed, e.message);
     } catch (_) {
@@ -101,7 +101,7 @@ class ReelDownloadBanner extends StatelessWidget {
   String _phaseLabel(ReelDownloadPhase phase) {
     switch (phase) {
       case ReelDownloadPhase.downloading:
-        return 'Downloading reel…';
+        return 'Downloading Byte…';
       case ReelDownloadPhase.watermarking:
         return 'Adding Shabdika watermark…';
       case ReelDownloadPhase.saving:

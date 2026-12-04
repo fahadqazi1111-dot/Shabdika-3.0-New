@@ -14,8 +14,10 @@ import '../../utils/app_theme.dart';
 import '../../utils/constants.dart';
 import '../../widgets/chat_bubble.dart';
 import '../../widgets/report_sheet.dart';
+import '../../widgets/restriction_popup.dart'; // Shabdika 3.0: restriction popup
 import '../../widgets/user_avatar.dart';
 import '../../widgets/voice_message_bubble.dart';
+import '../gifting/gold_screen.dart'; // Shabdika 3.0: Gold upsell (cross-contract Agent A)
 
 /// ─────────────────────────────────────────────────────────────────────────
 /// SHABDIKA 2.0 — Room chat (Phase 2).
@@ -290,6 +292,8 @@ class _RoomChatScreenState extends State<RoomChatScreen> {
         _scrollToBottom();
       }
     } on ChatException catch (e) {
+      // Shabdika 3.0 — account-restriction errors open the premium popup.
+      if (mounted && RestrictionPopup.maybeShowFromError(context, e)) return;
       if (mounted) {
         _toast(e.message, error: true);
         if (e.message.toLowerCase().contains('banned')) {
@@ -344,6 +348,11 @@ class _RoomChatScreenState extends State<RoomChatScreen> {
       }
     } on ChatException catch (e) {
       if (mounted) {
+        // Shabdika 3.0 — account-restriction errors open the premium popup.
+        if (RestrictionPopup.maybeShowFromError(context, e)) {
+          _input.text = text; // keep draft
+          return;
+        }
         _input.text = text; // keep draft
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -444,6 +453,12 @@ class _RoomChatScreenState extends State<RoomChatScreen> {
         );
       });
     } on ChatException catch (e) {
+      // Shabdika 3.0 — Gold gate (requirement 2E): joining a room without
+      // Gold raises `GOLD_REQUIRED::…` server-side → upgrade dialog.
+      if (mounted && e.message.contains('GOLD_REQUIRED')) {
+        _showGoldRequiredDialog();
+        return;
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -452,6 +467,83 @@ class _RoomChatScreenState extends State<RoomChatScreen> {
         );
       }
     }
+  }
+
+  /// Shabdika 3.0 — requirement 2E: Gold-required upgrade dialog.
+  /// Gold styling, lock icon, “Get Gold” → GoldScreen.
+  void _showGoldRequiredDialog() {
+    final col = AppColors.of(context);
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: col.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 68,
+              height: 68,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: AppConstants.goldColor.withValues(alpha: 0.12),
+                border: Border.all(
+                    color: AppConstants.goldColor.withValues(alpha: 0.45),
+                    width: 1.4),
+                boxShadow: [
+                  BoxShadow(
+                    color: AppConstants.goldColor.withValues(alpha: 0.18),
+                    blurRadius: 22,
+                  ),
+                ],
+              ),
+              child: const Icon(Icons.lock_rounded,
+                  color: AppConstants.goldColor, size: 30),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'Shabdika Gold required',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.playfairDisplay(
+                  fontSize: 19,
+                  fontWeight: FontWeight.bold,
+                  color: AppConstants.goldColor),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Upgrade to Shabdika Gold to create and join exclusive chat rooms.',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.dmSans(
+                  fontSize: 13.5, color: col.subtext, height: 1.5),
+            ),
+          ],
+        ),
+        actionsAlignment: MainAxisAlignment.center,
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text('Not now', style: GoogleFonts.dmSans(color: col.muted)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppConstants.goldColor,
+              foregroundColor: Colors.black,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+            ),
+            onPressed: () {
+              Navigator.pop(ctx);
+              GoldScreen.show(context);
+            },
+            child: Text('Get Gold',
+                style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
   }
 
   // ── Members & moderation ────────────────────────────────────────────────
