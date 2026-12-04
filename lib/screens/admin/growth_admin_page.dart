@@ -10,22 +10,29 @@ import '../../utils/constants.dart';
 import '../../utils/time_util.dart';
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Shabdika 3.0 — ADMIN: Growth & Earnings Management
+// Shabdika 3.0 — ADMIN: Growth & Earnings Management (revision 1 rewrite)
 //
-// Mirrors BoostPlansAdminPage conventions. Wired to the deployed growth RPCs:
-//   • Simulated engagement (clearly labeled TEST DATA):
-//       admin_add_engagement_boost(p_post_id, p_likes, p_views) /
-//       admin_deduct_engagement_boost(p_post_id, p_likes, p_views)
-//       admin_add_followers_boost(p_uid, p_count) /
-//       admin_deduct_followers_boost(p_uid, p_count)
-//     Posts are picked by pasting an ID or searching the posts table by
-//     title; users are picked with the same ilike search as the Gold grant
-//     dialog.
-//   • Simulated metrics log — admin_list_injections(p_limit): every row is
-//     always labeled SIMULATED (never shown to users as genuine engagement).
-//   • Earnings & growth analytics — admin_finance_overview(),
-//     admin_writer_earnings() and admin_earnings_summary() rendered
-//     defensively (scalars → stat chips, lists → tables, maps → sections).
+// This is REAL growth management for actual accounts — not a demo. The admin
+// can manually add followers / likes / views / ghost comments to any user or
+// post, see exactly how much engagement has been added, and remove or reset
+// it at any time. Everything added is tracked SEPARATELY from genuine
+// engagement (admin_followers_count / admin_likes_count / admin_views_count
+// columns + the admin_injections log), so:
+//   • displayed counts include the admin-added amounts
+//   • genuine engagement is never modified
+//   • Reset Individual / Reset All restore the original values
+//
+// Wired RPCs:
+//   admin_engagement_lookup(p_query)      — search user + full breakdown
+//   admin_add_engagement_boost(p_post_id, p_likes, p_views)
+//   admin_deduct_engagement_boost(p_post_id, p_likes, p_views)  (-1 = all)
+//   admin_add_followers_boost(p_uid, p_count)
+//   admin_deduct_followers_boost(p_uid, p_count)                (<=0 = all)
+//   admin_add_ghost_comments(p_post_id, p_count)
+//   admin_reset_post_engagement(p_post_id)
+//   admin_reset_user_engagement(p_uid)
+//   admin_reset_all_engagement()
+//   admin_list_injections(p_limit)        — full add/deduct/reset history
 // ═══════════════════════════════════════════════════════════════════════════
 
 class GrowthAdminPage extends StatefulWidget {
@@ -41,9 +48,18 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
 
   final _sb = Supabase.instance.client;
 
+  // Engagement tab state
+  final _searchCtrl = TextEditingController();
+  bool _searching = false;
+  String? _searchError;
+  Map<String, dynamic>? _lookup; // admin_engagement_lookup result
+  List<Map<String, dynamic>> _posts = const [];
+
+  // Injections log state
   bool _loadingInjections = true;
   List<Map<String, dynamic>> _injections = const [];
 
+  // Finance analytics state
   Map<String, dynamic>? _financeOverview;
   Map<String, dynamic>? _writerEarnings;
   Map<String, dynamic>? _earningsSummary;
@@ -51,8 +67,7 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
   String? _earningsSummaryError;
   bool _loadingFinance = true;
 
-  bool _applyingPost = false;
-  bool _applyingFollowers = false;
+  bool _applying = false; // any mutation in flight
 
   @override
   void initState() {
@@ -67,6 +82,7 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
   @override
   void dispose() {
     _tabs.dispose();
+    _searchCtrl.dispose();
     super.dispose();
   }
 
@@ -78,6 +94,10 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
     ));
   }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // DATA
+  // ─────────────────────────────────────────────────────────────────────────
 
   Future<void> _loadInjections() async {
     setState(() => _loadingInjections = true);
@@ -113,16 +133,13 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
       debugPrint('GrowthAdmin finance: $e');
       if (mounted) setState(() => _loadingFinance = false);
     }
-    // Optional RPCs — render what comes back, surface a quiet note otherwise.
     try {
       final res = await _sb.rpc('admin_writer_earnings');
       if (!mounted) return;
       setState(() => _writerEarnings =
           res is Map ? Map<String, dynamic>.from(res) : null);
     } catch (e) {
-      if (mounted) {
-        setState(() => _writerEarningsError = e.toString());
-      }
+      if (mounted) setState(() => _writerEarningsError = e.toString());
     }
     try {
       final res = await _sb.rpc('admin_earnings_summary');
@@ -130,172 +147,285 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
       setState(() => _earningsSummary =
           res is Map ? Map<String, dynamic>.from(res) : null);
     } catch (e) {
-      if (mounted) {
-        setState(() => _earningsSummaryError = e.toString());
+      if (mounted) setState(() => _earningsSummaryError = e.toString());
+    }
+  }
+
+  /// Search a user by ID, @username, email or display name and load the
+  /// full engagement breakdown (real vs admin-added).
+  Future<void> _searchUser() async {
+    final q = _searchCtrl.text.trim();
+    if (q.isEmpty) {
+      setState(() => _searchError = 'Enter a user ID, @username, email or name');
+      return;
+    }
+    setState(() {
+      _searching = true;
+      _searchError = null;
+    });
+    try {
+      final res = await _sb.rpc('admin_engagement_lookup',
+          params: {'p_query': q});
+      if (!mounted) return;
+      final map = res is Map ? Map<String, dynamic>.from(res) : null;
+      if (map == null || map['found'] != true) {
+        setState(() {
+          _searching = false;
+          _searchError = 'No user matched "$q"';
+          _lookup = null;
+          _posts = const [];
+        });
+        return;
       }
+      setState(() {
+        _lookup = map;
+        _posts = (map['posts'] as List? ?? [])
+            .whereType<Map>()
+            .map((r) => Map<String, dynamic>.from(r))
+            .toList();
+        _searching = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _searching = false;
+        _searchError = 'Search failed: $e';
+      });
     }
   }
 
   // ─────────────────────────────────────────────────────────────────────────
-  // POST PICKER — paste an ID or search posts by title (posts table select)
+  // ACTIONS
   // ─────────────────────────────────────────────────────────────────────────
 
-  Future<Map<String, dynamic>?> _pickPost() async {
-    final qCtrl = TextEditingController();
-    List<Map<String, dynamic>> results = [];
-    bool searching = false;
-    String? error;
-    Map<String, dynamic>? picked;
+  Future<void> _refreshAfterMutation() async {
+    await _searchUser(); // reload the breakdown
+    _loadInjections();
+  }
 
-    final uuidRe = RegExp(
-        r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
+  int _parseCount(String text, {bool allowZero = false}) {
+    final cleaned = text.trim().replaceAll(RegExp(r'[,\s]'), '');
+    return int.tryParse(cleaned) ?? (allowZero ? 0 : -1);
+  }
+
+  /// Add / deduct likes+views on a post. When [removeAll] is true the server
+  /// deducts every admin-added amount (-1) instead of a fixed number.
+  Future<void> _postEngagementDialog(Map<String, dynamic> post,
+      {required bool add}) async {
+    final postId = post['id']?.toString() ?? '';
+    final title = (post['title']?.toString().isNotEmpty == true)
+        ? post['title'].toString()
+        : 'Untitled ${post['type'] ?? 'post'}';
+
+    final likesCtrl = TextEditingController();
+    final viewsCtrl = TextEditingController();
+    bool removeAll = false;
 
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setD) {
-          Future<void> search() async {
-            final q = qCtrl.text.trim();
-            if (q.isEmpty) {
-              setD(() => error = 'Paste a post ID or type a title');
-              return;
-            }
-            setD(() {
-              searching = true;
-              error = null;
-            });
-            try {
-              if (uuidRe.hasMatch(q)) {
-                final rows = await _sb
-                    .from('posts')
-                    .select('id,title,type,likes_count,views_count,user_id')
-                    .eq('id', q)
-                    .limit(1);
-                setD(() {
-                  results = (rows as List)
-                      .map((r) => Map<String, dynamic>.from(r))
-                      .toList();
-                  searching = false;
-                  if (results.isEmpty) error = 'No post with this ID';
-                });
-              } else {
-                final rows = await _sb
-                    .from('posts')
-                    .select('id,title,type,likes_count,views_count,user_id')
-                    .ilike('title', '%$q%')
-                    .limit(10);
-                setD(() {
-                  results = (rows as List)
-                      .map((r) => Map<String, dynamic>.from(r))
-                      .toList();
-                  searching = false;
-                  if (results.isEmpty) error = 'No posts matched that title';
-                });
-              }
-            } catch (e) {
-              setD(() {
-                searching = false;
-                error = 'Search failed: $e';
-              });
-            }
-          }
-
-          return AlertDialog(
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-            title: Text('Pick a post',
-                style: GoogleFonts.playfairDisplay(
-                    fontSize: 19, fontWeight: FontWeight.bold)),
-            content: SizedBox(
-              width: 420,
-              child: SingleChildScrollView(
-                child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  TextField(
-                    controller: qCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Post ID or title',
-                      helperText:
-                          'Paste the post ID for an exact match, or search by title',
-                      suffixIcon: Icon(Icons.search_rounded),
-                    ),
-                    onSubmitted: (_) => search(),
-                  ),
-                  const SizedBox(height: 8),
-                  if (searching)
-                    const Padding(
-                      padding: EdgeInsets.all(12),
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  else if (error != null)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      child: Text(error!,
-                          style: GoogleFonts.dmSans(
-                              fontSize: 12, color: Colors.redAccent)),
-                    )
-                  else
-                    ...results.map((r) => ListTile(
-                          dense: true,
-                          leading: Icon(
-                            (r['type']?.toString() == 'reel')
-                                ? Icons.movie_rounded
-                                : Icons.article_rounded,
-                            size: 20,
-                            color: AppConstants.goldColor,
-                          ),
-                          title: Text(
-                            (r['title']?.toString().isNotEmpty == true)
-                                ? r['title'].toString()
-                                : 'Untitled ${r['type'] ?? 'post'}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: GoogleFonts.dmSans(
-                                fontSize: 13, fontWeight: FontWeight.bold),
-                          ),
-                          subtitle: Text(
-                            '${r['id']} · ${(r['likes_count'] as num?)?.toInt() ?? 0} likes · ${(r['views_count'] as num?)?.toInt() ?? 0} views',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: GoogleFonts.dmSans(
-                                fontSize: 10.5, color: Colors.grey),
-                          ),
-                          onTap: () {
-                            picked = r;
-                            Navigator.pop(ctx, true);
-                          },
-                        )),
-                ]),
+        builder: (ctx, setD) => AlertDialog(
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Text(add ? 'Add engagement' : 'Remove added engagement',
+              style: GoogleFonts.playfairDisplay(
+                  fontSize: 18, fontWeight: FontWeight.bold)),
+          content: Column(mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: AppConstants.goldColor.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(12),
               ),
+              child: Text(title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.dmSans(
+                      fontSize: 12.5, fontWeight: FontWeight.bold)),
             ),
-            actions: [
-              TextButton(
-                  onPressed: () => Navigator.pop(ctx, false),
-                  child: const Text('Cancel')),
+            const SizedBox(height: 4),
+            Text(
+                'Current: ${_fmt(post['total_likes'])} likes · ${_fmt(post['total_views'])} views · added ${_fmt(post['added_likes'])} / ${_fmt(post['added_views'])}',
+                style: GoogleFonts.dmSans(fontSize: 11, color: Colors.grey)),
+            const SizedBox(height: 12),
+            TextField(
+              controller: likesCtrl,
+              keyboardType: TextInputType.number,
+              enabled: add || !removeAll,
+              decoration: InputDecoration(
+                  labelText:
+                      'Likes to ${add ? 'add' : 'remove'} (0 = none)'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: viewsCtrl,
+              keyboardType: TextInputType.number,
+              enabled: add || !removeAll,
+              decoration: InputDecoration(
+                  labelText:
+                      'Views to ${add ? 'add' : 'remove'} (0 = none)'),
+            ),
+            if (!add) ...[
+              const SizedBox(height: 10),
+              CheckboxListTile(
+                value: removeAll,
+                onChanged: (v) => setD(() => removeAll = v == true),
+                controlAffinity: ListTileControlAffinity.leading,
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text('Remove ALL admin-added likes & views',
+                    style: GoogleFonts.dmSans(fontSize: 12.5)),
+              ),
             ],
-          );
-        },
+          ]),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel')),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                  backgroundColor:
+                      add ? AppConstants.goldColor : Colors.redAccent,
+                  foregroundColor: add ? Colors.black : Colors.white),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(add ? 'Add' : 'Remove'),
+            ),
+          ],
+        ),
       ),
     );
-    if (ok != true) return null;
-    return picked;
+    if (ok != true || !mounted) return;
+
+    setState(() => _applying = true);
+    try {
+      final res = await _sb.rpc(
+        add ? 'admin_add_engagement_boost' : 'admin_deduct_engagement_boost',
+        params: {
+          'p_post_id': postId,
+          'p_likes': removeAll && !add
+              ? -1
+              : _parseCount(likesCtrl.text, allowZero: true),
+          'p_views': removeAll && !add
+              ? -1
+              : _parseCount(viewsCtrl.text, allowZero: true),
+        },
+      );
+      final map =
+          res is Map ? Map<String, dynamic>.from(res) : <String, dynamic>{};
+      if (add) {
+        _toast('Engagement added to the post');
+      } else {
+        _toast(
+            'Removed ${_fmt(map['deducted_likes'])} likes / ${_fmt(map['deducted_views'])} views');
+      }
+      await _refreshAfterMutation();
+    } catch (e) {
+      _toast('Action failed: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _applying = false);
+    }
   }
 
-  Future<void> _postBoostDialog({required bool add}) async {
-    final post = await _pickPost();
-    if (post == null || !mounted) return;
+  /// Add / deduct ghost followers for a user. [removeAll] deducts every
+  /// admin-added follower (server semantics: p_count <= 0 removes all).
+  Future<void> _followersDialog(Map<String, dynamic> user,
+      {required bool add}) async {
+    final uid = user['uid']?.toString() ?? '';
+    final name = user['display_name']?.toString() ?? 'User';
+    final countCtrl = TextEditingController();
+    bool removeAll = false;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Text(add ? 'Add followers' : 'Remove added followers',
+              style: GoogleFonts.playfairDisplay(
+                  fontSize: 18, fontWeight: FontWeight.bold)),
+          content: Column(mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(name,
+                style: GoogleFonts.dmSans(
+                    fontSize: 13, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 4),
+            Text(
+                'Followers: ${_fmt(user['real_followers'])} real · ${_fmt(user['added_followers'])} added · ${_fmt(user['total_followers'])} shown',
+                style: GoogleFonts.dmSans(fontSize: 11, color: Colors.grey)),
+            const SizedBox(height: 12),
+            TextField(
+              controller: countCtrl,
+              keyboardType: TextInputType.number,
+              enabled: add || !removeAll,
+              decoration: InputDecoration(
+                  labelText: 'Followers to ${add ? 'add' : 'remove'}'),
+            ),
+            if (!add) ...[
+              const SizedBox(height: 10),
+              CheckboxListTile(
+                value: removeAll,
+                onChanged: (v) => setD(() => removeAll = v == true),
+                controlAffinity: ListTileControlAffinity.leading,
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text('Remove ALL admin-added followers',
+                    style: GoogleFonts.dmSans(fontSize: 12.5)),
+              ),
+            ],
+          ]),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel')),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                  backgroundColor:
+                      add ? AppConstants.goldColor : Colors.redAccent,
+                  foregroundColor: add ? Colors.black : Colors.white),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(add ? 'Add' : 'Remove'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true || !mounted) return;
+
+    setState(() => _applying = true);
+    try {
+      await _sb.rpc(
+        add ? 'admin_add_followers_boost' : 'admin_deduct_followers_boost',
+        params: {
+          'p_uid': uid,
+          'p_count': removeAll && !add
+              ? -1
+              : _parseCount(countCtrl.text, allowZero: true),
+        },
+      );
+      _toast(add ? 'Followers added' : 'Added followers removed');
+      await _refreshAfterMutation();
+    } catch (e) {
+      _toast('Action failed: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _applying = false);
+    }
+  }
+
+  /// Add ghost comments to a post.
+  Future<void> _ghostCommentsDialog(Map<String, dynamic> post) async {
     final postId = post['id']?.toString() ?? '';
     final title = (post['title']?.toString().isNotEmpty == true)
         ? post['title'].toString()
-        : 'Untitled post';
-
-    final likesCtrl = TextEditingController();
-    final viewsCtrl = TextEditingController();
+        : 'Untitled ${post['type'] ?? 'post'}';
+    final countCtrl = TextEditingController();
 
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Text(add ? 'Simulate engagement' : 'Remove simulated engagement',
+        title: Text('Add ghost comments',
             style: GoogleFonts.playfairDisplay(
                 fontSize: 18, fontWeight: FontWeight.bold)),
         content: Column(mainAxisSize: MainAxisSize.min,
@@ -311,223 +441,18 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
                 overflow: TextOverflow.ellipsis,
                 style: GoogleFonts.dmSans(
                     fontSize: 12.5, fontWeight: FontWeight.bold)),
-          ),
-          const SizedBox(height: 4),
-          Text(
-              'Current: ${(post['likes_count'] as num?)?.toInt() ?? 0} likes · ${(post['views_count'] as num?)?.toInt() ?? 0} views',
-              style: GoogleFonts.dmSans(fontSize: 11, color: Colors.grey)),
-          const SizedBox(height: 12),
-          TextField(
-            controller: likesCtrl,
-            keyboardType: TextInputType.number,
-            decoration: InputDecoration(
-                labelText: 'Likes to ${add ? 'add' : 'deduct'} (0 = none)'),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: viewsCtrl,
-            keyboardType: TextInputType.number,
-            decoration: InputDecoration(
-                labelText: 'Views to ${add ? 'add' : 'deduct'} (0 = none)'),
-          ),
-          const SizedBox(height: 10),
-          Text(
-            'SIMULATED / TEST DATA — recorded in the admin metrics log, never shown to users as genuine engagement.',
-            style: GoogleFonts.dmSans(
-                fontSize: 10.5,
-                color: Colors.orange,
-                fontWeight: FontWeight.w600),
-          ),
-        ]),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancel')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-                backgroundColor:
-                    add ? AppConstants.goldColor : Colors.redAccent,
-                foregroundColor: add ? Colors.black : Colors.white),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(add ? 'Apply' : 'Deduct'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
-
-    final likes = int.tryParse(likesCtrl.text.trim()) ?? 0;
-    final views = int.tryParse(viewsCtrl.text.trim()) ?? 0;
-    if (likes < 0 || views < 0 || (likes == 0 && views == 0)) {
-      _toast('Enter a positive likes / views amount', error: true);
-      return;
-    }
-
-    setState(() => _applyingPost = true);
-    try {
-      await _sb.rpc(
-        add ? 'admin_add_engagement_boost' : 'admin_deduct_engagement_boost',
-        params: {
-          'p_post_id': postId,
-          'p_likes': likes,
-          'p_views': views,
-        },
-      );
-      _toast(
-          '${add ? 'Added' : 'Deducted'} $likes likes / $views views — logged as simulated');
-      await _loadInjections();
-    } catch (e) {
-      _toast('Action failed: $e', error: true);
-    } finally {
-      if (mounted) setState(() => _applyingPost = false);
-    }
-  }
-
-  Future<void> _followersBoostDialog({required bool add}) async {
-    // User search — same pattern as the Gold grant dialog.
-    final qCtrl = TextEditingController();
-    List<Map<String, dynamic>> results = [];
-    bool searching = false;
-    String? error;
-    Map<String, dynamic>? picked;
-
-    final pickedUser = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setD) {
-          Future<void> search() async {
-            final q = qCtrl.text.trim().replaceAll(',', ' ').trim();
-            if (q.length < 2) {
-              setD(() => error = 'Type at least 2 characters');
-              return;
-            }
-            setD(() {
-              searching = true;
-              error = null;
-            });
-            try {
-              final rows = await _sb
-                  .from('users')
-                  .select('uid,display_name,username,email,photo_url')
-                  .or('username.ilike.%$q%,email.ilike.%$q%,display_name.ilike.%$q%')
-                  .limit(10);
-              setD(() {
-                results = (rows as List)
-                    .map((r) => Map<String, dynamic>.from(r))
-                    .toList();
-                searching = false;
-                if (results.isEmpty) error = 'No users matched';
-              });
-            } catch (e) {
-              setD(() {
-                searching = false;
-                error = 'Search failed: $e';
-              });
-            }
-          }
-
-          return AlertDialog(
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-            title: Text('Pick a user',
-                style: GoogleFonts.playfairDisplay(
-                    fontSize: 19, fontWeight: FontWeight.bold)),
-            content: SizedBox(
-              width: 420,
-              child: SingleChildScrollView(
-                child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  TextField(
-                    controller: qCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Find user — username / email / name',
-                      suffixIcon: Icon(Icons.search_rounded),
-                    ),
-                    onSubmitted: (_) => search(),
-                  ),
-                  const SizedBox(height: 8),
-                  if (searching)
-                    const Padding(
-                      padding: EdgeInsets.all(12),
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  else if (error != null)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      child: Text(error!,
-                          style: GoogleFonts.dmSans(
-                              fontSize: 12, color: Colors.redAccent)),
-                    )
-                  else
-                    ...results.map((r) => ListTile(
-                          dense: true,
-                          leading: const Icon(Icons.person_rounded, size: 20),
-                          title: Text(
-                              r['display_name']?.toString() ??
-                                  r['username']?.toString() ??
-                                  'User',
-                              style: GoogleFonts.dmSans(
-                                  fontSize: 13, fontWeight: FontWeight.bold)),
-                          subtitle: Text(
-                              '@${r['username'] ?? ''} · ${r['email'] ?? ''}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: GoogleFonts.dmSans(
-                                  fontSize: 11, color: Colors.grey)),
-                          onTap: () {
-                            picked = r;
-                            Navigator.pop(ctx, true);
-                          },
-                        )),
-                ]),
-              ),
             ),
-            actions: [
-              TextButton(
-                  onPressed: () => Navigator.pop(ctx, false),
-                  child: const Text('Cancel')),
-            ],
-          );
-        },
-      ),
-    );
-    if (pickedUser != true || picked == null || !mounted) return;
-
-    // `picked` is mutated inside the dialog closure, so Dart cannot promote
-    // it — assert non-null into a local copy first.
-    final user = picked!;
-    final uid = user['uid']?.toString() ?? '';
-    final name = user['display_name']?.toString() ??
-        user['username']?.toString() ??
-        'User';
-    final countCtrl = TextEditingController();
-
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Text(
-            add ? 'Simulate followers' : 'Remove simulated followers',
-            style: GoogleFonts.playfairDisplay(
-                fontSize: 18, fontWeight: FontWeight.bold)),
-        content: Column(mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(name,
-              style: GoogleFonts.dmSans(
-                  fontSize: 13, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           TextField(
             controller: countCtrl,
             keyboardType: TextInputType.number,
-            decoration: InputDecoration(
-                labelText: 'Followers to ${add ? 'add' : 'deduct'}'),
+            decoration: const InputDecoration(
+                labelText: 'How many comments to add'),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           Text(
-            'SIMULATED / TEST DATA — recorded in the admin metrics log, never shown to users as genuine engagement.',
-            style: GoogleFonts.dmSans(
-                fontSize: 10.5,
-                color: Colors.orange,
-                fontWeight: FontWeight.w600),
+            'Ghost comments appear on the post like normal comments but are tracked separately and removed by Reset.',
+            style: GoogleFonts.dmSans(fontSize: 10.5, color: Colors.grey),
           ),
         ]),
         actions: [
@@ -536,38 +461,134 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
               child: const Text('Cancel')),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-                backgroundColor:
-                    add ? AppConstants.goldColor : Colors.redAccent,
-                foregroundColor: add ? Colors.black : Colors.white),
+                backgroundColor: AppConstants.goldColor,
+                foregroundColor: Colors.black),
             onPressed: () => Navigator.pop(ctx, true),
-            child: Text(add ? 'Add' : 'Deduct'),
+            child: const Text('Add'),
           ),
         ],
       ),
     );
     if (ok != true || !mounted) return;
 
-    final count = int.tryParse(countCtrl.text.trim()) ?? 0;
+    final count = _parseCount(countCtrl.text);
     if (count <= 0) {
-      _toast('Enter a positive follower count', error: true);
+      _toast('Enter a positive number', error: true);
       return;
     }
 
-    setState(() => _applyingFollowers = true);
+    setState(() => _applying = true);
     try {
-      await _sb.rpc(
-        add ? 'admin_add_followers_boost' : 'admin_deduct_followers_boost',
-        params: {'p_uid': uid, 'p_count': count},
-      );
-      _toast(
-          '${add ? 'Added' : 'Deducted'} $count followers — logged as simulated');
-      await _loadInjections();
+      await _sb.rpc('admin_add_ghost_comments',
+          params: {'p_post_id': postId, 'p_count': count});
+      _toast('$count ghost comments added');
+      await _refreshAfterMutation();
     } catch (e) {
       _toast('Action failed: $e', error: true);
     } finally {
-      if (mounted) setState(() => _applyingFollowers = false);
+      if (mounted) setState(() => _applying = false);
     }
   }
+
+  Future<void> _resetPost(Map<String, dynamic> post) async {
+    final confirmed = await _confirmDangerDialog(
+      title: 'Reset this post?',
+      body:
+          'All admin-added likes, views and ghost comments on this post will be removed and the original values restored. Genuine engagement is never touched.',
+      confirmLabel: 'Reset post',
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _applying = true);
+    try {
+      await _sb.rpc('admin_reset_post_engagement',
+          params: {'p_post_id': post['id']?.toString()});
+      _toast('Post reset to its original engagement');
+      await _refreshAfterMutation();
+    } catch (e) {
+      _toast('Reset failed: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _applying = false);
+    }
+  }
+
+  Future<void> _resetUser() async {
+    final user = _lookup?['user'];
+    if (user == null) return;
+    final confirmed = await _confirmDangerDialog(
+      title: 'Reset this user?',
+      body:
+          'All admin-added followers, likes, views and ghost comments across this user\'s posts will be removed and the original values restored. Genuine engagement is never touched.',
+      confirmLabel: 'Reset user',
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _applying = true);
+    try {
+      await _sb.rpc('admin_reset_user_engagement',
+          params: {'p_uid': user['uid']?.toString()});
+      _toast('User reset to their original engagement');
+      await _refreshAfterMutation();
+    } catch (e) {
+      _toast('Reset failed: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _applying = false);
+    }
+  }
+
+  Future<void> _resetAll() async {
+    final confirmed = await _confirmDangerDialog(
+      title: 'Reset ALL added engagement?',
+      body:
+          'Every admin-added follower, like, view and ghost comment across the whole platform will be removed and all original values restored. Genuine user engagement is never modified. This cannot be undone.',
+      confirmLabel: 'Reset everything',
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _applying = true);
+    try {
+      await _sb.rpc('admin_reset_all_engagement');
+      _toast('All admin-added engagement removed platform-wide');
+      await _refreshAfterMutation();
+    } catch (e) {
+      _toast('Reset failed: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _applying = false);
+    }
+  }
+
+  Future<bool?> _confirmDangerDialog(
+      {required String title,
+      required String body,
+      required String confirmLabel}) {
+    return showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text(title,
+            style: GoogleFonts.playfairDisplay(
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+                color: Colors.redAccent)),
+        content: Text(body,
+            style: GoogleFonts.dmSans(fontSize: 13, height: 1.5)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(confirmLabel),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _fmt(dynamic v) => NumberFormat.decimalPattern()
+      .format((v as num?)?.toInt() ?? 0);
 
   // ─────────────────────────────────────────────────────────────────────────
   // BUILD
@@ -584,7 +605,7 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
               style: GoogleFonts.playfairDisplay(
                   fontSize: 20, fontWeight: FontWeight.bold, color: col.text)),
           const SizedBox(height: 2),
-          Text('Simulated metrics (test data) • earnings analytics',
+          Text('Manage followers, likes, views & ghost comments • earnings analytics',
               style: GoogleFonts.dmSans(fontSize: 11, color: col.muted)),
         ]),
       ),
@@ -597,8 +618,8 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
         labelStyle:
             GoogleFonts.dmSans(fontSize: 12.5, fontWeight: FontWeight.bold),
         tabs: const [
-          Tab(text: 'Simulated Engagement'),
-          Tab(text: 'Metrics Log'),
+          Tab(text: 'Engagement'),
+          Tab(text: 'Tracking Log'),
           Tab(text: 'Earnings & Analytics'),
         ],
       ),
@@ -616,55 +637,40 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
   }
 
   // ─────────────────────────────────────────────────────────────────────────
-  // TAB 1 — simulated engagement
+  // TAB 1 — engagement management (user-centric)
   // ─────────────────────────────────────────────────────────────────────────
 
   Widget _buildEngagementTab(AppColors col) {
-    return ListView(padding: const EdgeInsets.all(16), children: [
-      _simulatedBanner(),
-      const SizedBox(height: 14),
-      _simCard(
-        col,
-        icon: Icons.thumb_up_alt_rounded,
-        title: 'Post engagement',
-        subtitle:
-            'Add or remove simulated likes / views on any post. Test data only.',
-        busy: _applyingPost,
-        actions: [
-          ('Apply likes / views', Icons.add_rounded, () => _postBoostDialog(add: true)),
-          ('Deduct likes / views', Icons.remove_rounded,
-              () => _postBoostDialog(add: false)),
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        _searchCard(col),
+        const SizedBox(height: 14),
+        if (_lookup != null) ...[
+          _userCard(col, Map<String, dynamic>.from(_lookup!['user'] as Map)),
+          const SizedBox(height: 14),
+          Text('Posts & Bytes (${_posts.length})',
+              style: GoogleFonts.dmSans(
+                  fontSize: 13,
+                  fontWeight: FontWeight.bold,
+                  color: col.text)),
+          const SizedBox(height: 8),
+          if (_posts.isEmpty)
+            _emptyBox(col, 'This user has no posts or Bytes yet')
+          else
+            ..._posts.map((p) => Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: _postCard(col, p),
+                )),
         ],
-      ),
-      const SizedBox(height: 12),
-      _simCard(
-        col,
-        icon: Icons.person_add_alt_rounded,
-        title: 'Followers',
-        subtitle:
-            'Add or remove simulated followers for a user. Test data only.',
-        busy: _applyingFollowers,
-        actions: [
-          ('Add followers', Icons.person_add_rounded,
-              () => _followersBoostDialog(add: true)),
-          ('Deduct followers', Icons.person_remove_rounded,
-              () => _followersBoostDialog(add: false)),
-        ],
-      ),
-      const SizedBox(height: 14),
-      Text(
-        'Every action is written to the admin metrics log with a simulated flag so administrative records always identify simulated engagement and it is never presented to users as genuine.',
-        style: GoogleFonts.dmSans(fontSize: 11, color: col.muted, height: 1.5),
-      ),
-    ]);
+        const SizedBox(height: 14),
+        _resetAllCard(col),
+        const SizedBox(height: 24),
+      ],
+    );
   }
 
-  Widget _simCard(AppColors col,
-      {required IconData icon,
-      required String title,
-      required String subtitle,
-      required bool busy,
-      required List<(String, IconData, VoidCallback)> actions}) {
+  Widget _searchCard(AppColors col) {
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -678,23 +684,25 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
             width: 40,
             height: 40,
             decoration: BoxDecoration(
-              color: Colors.orange.withValues(alpha: 0.12),
+              color: AppConstants.goldColor.withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(12),
             ),
-            child: Icon(icon, color: Colors.orange, size: 21),
+            child: const Icon(Icons.person_search_rounded,
+                color: AppConstants.goldColor, size: 21),
           ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(title,
+                  Text('Find an account',
                       style: GoogleFonts.dmSans(
                           fontSize: 14,
                           fontWeight: FontWeight.bold,
                           color: col.text)),
                   const SizedBox(height: 2),
-                  Text(subtitle,
+                  Text(
+                      'Search by user ID, @username, email or display name',
                       style: GoogleFonts.dmSans(
                           fontSize: 11, color: col.muted)),
                 ]),
@@ -702,66 +710,406 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
         ]),
         const SizedBox(height: 12),
         Row(children: [
-          for (var i = 0; i < actions.length; i++) ...[
-            if (i > 0) const SizedBox(width: 8),
-            Expanded(
-              child: OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: i == 0 ? AppConstants.goldColor : Colors.redAccent,
-                  side: BorderSide(
-                      color: (i == 0
-                              ? AppConstants.goldColor
-                              : Colors.redAccent)
-                          .withValues(alpha: 0.5)),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12)),
+          Expanded(
+            child: TextField(
+              controller: _searchCtrl,
+              onSubmitted: (_) => _searchUser(),
+              style: GoogleFonts.dmSans(fontSize: 13.5, color: col.text),
+              decoration: InputDecoration(
+                hintText: 'e.g. @ayesha · user uuid · name',
+                hintStyle:
+                    GoogleFonts.dmSans(fontSize: 12.5, color: col.muted),
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 14, vertical: 12),
+                filled: true,
+                fillColor: col.inputFill,
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: col.border),
                 ),
-                onPressed: busy ? null : actions[i].$3,
-                icon: Icon(actions[i].$2, size: 17),
-                label: Text(actions[i].$1,
-                    maxLines: 1, overflow: TextOverflow.ellipsis),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide:
+                      const BorderSide(color: AppConstants.goldColor),
+                ),
               ),
             ),
-          ],
+          ),
+          const SizedBox(width: 8),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppConstants.goldColor,
+              foregroundColor: Colors.black,
+              elevation: 0,
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+            onPressed: _searching ? null : _searchUser,
+            child: _searching
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2, color: Colors.black))
+                : Text('Search',
+                    style: GoogleFonts.dmSans(
+                        fontWeight: FontWeight.bold, fontSize: 13)),
+          ),
+        ]),
+        if (_searchError != null) ...[
+          const SizedBox(height: 8),
+          Text(_searchError!,
+              style: GoogleFonts.dmSans(
+                  fontSize: 11.5, color: Colors.redAccent)),
+        ],
+      ]),
+    );
+  }
+
+  Widget _userCard(AppColors col, Map<String, dynamic> user) {
+    final name = user['display_name']?.toString() ?? 'User';
+    final username = user['username']?.toString() ?? '';
+    final email = user['email']?.toString() ?? '';
+    final photo = user['photo_url']?.toString();
+    final real = (user['real_followers'] as num?)?.toInt() ?? 0;
+    final added = (user['added_followers'] as num?)?.toInt() ?? 0;
+    final total = (user['total_followers'] as num?)?.toInt() ?? 0;
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: col.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+            color: AppConstants.goldColor.withValues(alpha: 0.4), width: 1.2),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          CircleAvatar(
+            radius: 22,
+            backgroundColor: AppConstants.goldColor.withValues(alpha: 0.14),
+            backgroundImage:
+                (photo != null && photo.isNotEmpty) ? NetworkImage(photo) : null,
+            child: (photo == null || photo.isEmpty)
+                ? Text(name.isNotEmpty ? name[0].toUpperCase() : '?',
+                    style: GoogleFonts.dmSans(
+                        fontWeight: FontWeight.bold,
+                        color: AppConstants.goldColor))
+                : null,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.dmSans(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.bold,
+                          color: col.text)),
+                  if (username.isNotEmpty)
+                    Text(username,
+                        style: GoogleFonts.dmSans(
+                            fontSize: 11.5, color: col.muted)),
+                  if (email.isNotEmpty)
+                    Text(email,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.dmSans(
+                            fontSize: 10.5, color: col.muted)),
+                ]),
+          ),
+        ]),
+        const SizedBox(height: 12),
+        Row(children: [
+          _followerChip(col, 'Real', real, col.subtext),
+          const SizedBox(width: 8),
+          _followerChip(col, 'Admin-added', added, AppConstants.goldColor),
+          const SizedBox(width: 8),
+          _followerChip(col, 'Displayed', total, col.text),
+        ]),
+        const SizedBox(height: 12),
+        Row(children: [
+          Expanded(
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppConstants.goldColor,
+                side: BorderSide(
+                    color: AppConstants.goldColor.withValues(alpha: 0.5)),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
+              ),
+              onPressed: _applying
+                  ? null
+                  : () => _followersDialog(user, add: true),
+              icon: const Icon(Icons.person_add_alt_rounded, size: 17),
+              label: Text('Add followers',
+                  maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Colors.redAccent,
+                side:
+                    BorderSide(color: Colors.redAccent.withValues(alpha: 0.5)),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
+              ),
+              onPressed: _applying
+                  ? null
+                  : () => _followersDialog(user, add: false),
+              icon: const Icon(Icons.person_remove_rounded, size: 17),
+              label: Text('Remove followers',
+                  maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
+          ),
+          const SizedBox(width: 8),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              foregroundColor: Colors.redAccent,
+              side:
+                  BorderSide(color: Colors.redAccent.withValues(alpha: 0.5)),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+            onPressed: _applying ? null : _resetUser,
+            icon: const Icon(Icons.restart_alt_rounded, size: 17),
+            label: const Text('Reset'),
+          ),
         ]),
       ]),
     );
   }
 
-  Widget _simulatedBanner() {
+  Widget _followerChip(AppColors col, String label, int value, Color color) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        decoration: BoxDecoration(
+          color: col.inputFill,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Column(children: [
+          Text(_fmt(value),
+              style: GoogleFonts.dmSans(
+                  fontSize: 14.5, fontWeight: FontWeight.bold, color: color)),
+          const SizedBox(height: 1),
+          Text(label,
+              style: GoogleFonts.dmSans(fontSize: 9.5, color: col.muted)),
+        ]),
+      ),
+    );
+  }
+
+  Widget _postCard(AppColors col, Map<String, dynamic> post) {
+    final isReel = post['type']?.toString() == 'reel';
+    final title = (post['title']?.toString().isNotEmpty == true)
+        ? post['title'].toString()
+        : 'Untitled ${post['type'] ?? 'post'}';
+
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: Colors.orange.withValues(alpha: 0.1),
+        color: col.card,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Colors.orange.withValues(alpha: 0.55)),
+        border: Border.all(color: col.border),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Icon(isReel ? Icons.flash_on_rounded : Icons.article_rounded,
+              size: 17, color: AppConstants.goldColor),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.dmSans(
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold,
+                    color: col.text)),
+          ),
+        ]),
+        const SizedBox(height: 8),
+        Row(children: [
+          _statPill(col, 'Likes',
+              '${_fmt(post['real_likes'])} + ${_fmt(post['added_likes'])} = ${_fmt(post['total_likes'])}'),
+          const SizedBox(width: 8),
+          _statPill(col, 'Views',
+              '${_fmt(post['real_views'])} + ${_fmt(post['added_views'])} = ${_fmt(post['total_views'])}'),
+          const SizedBox(width: 8),
+          _statPill(col, 'Ghost comments', _fmt(post['ghost_comments'])),
+        ]),
+        const SizedBox(height: 10),
+        Row(children: [
+          Expanded(
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppConstants.goldColor,
+                side: BorderSide(
+                    color: AppConstants.goldColor.withValues(alpha: 0.5)),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10)),
+                padding: const EdgeInsets.symmetric(vertical: 8),
+              ),
+              onPressed: _applying
+                  ? null
+                  : () => _postEngagementDialog(post, add: true),
+              icon: const Icon(Icons.add_rounded, size: 16),
+              label: Text('Likes / views',
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.dmSans(fontSize: 11.5)),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Colors.redAccent,
+                side: BorderSide(
+                    color: Colors.redAccent.withValues(alpha: 0.5)),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10)),
+                padding: const EdgeInsets.symmetric(vertical: 8),
+              ),
+              onPressed: _applying
+                  ? null
+                  : () => _postEngagementDialog(post, add: false),
+              icon: const Icon(Icons.remove_rounded, size: 16),
+              label: Text('Remove',
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.dmSans(fontSize: 11.5)),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppConstants.goldColor,
+                side: BorderSide(
+                    color: AppConstants.goldColor.withValues(alpha: 0.5)),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10)),
+                padding: const EdgeInsets.symmetric(vertical: 8),
+              ),
+              onPressed:
+                  _applying ? null : () => _ghostCommentsDialog(post),
+              icon: const Icon(Icons.chat_bubble_outline_rounded, size: 15),
+              label: Text('Ghost comments',
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.dmSans(fontSize: 11.5)),
+            ),
+          ),
+          const SizedBox(width: 6),
+          IconButton(
+            tooltip: 'Reset this post',
+            visualDensity: VisualDensity.compact,
+            onPressed: _applying ? null : () => _resetPost(post),
+            icon: const Icon(Icons.restart_alt_rounded,
+                size: 19, color: Colors.redAccent),
+          ),
+        ]),
+      ]),
+    );
+  }
+
+  Widget _statPill(AppColors col, String label, String value) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 6),
+        decoration: BoxDecoration(
+          color: col.inputFill,
+          borderRadius: BorderRadius.circular(9),
+        ),
+        child: Column(children: [
+          Text(value,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: GoogleFonts.dmSans(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.bold,
+                  color: col.text)),
+          Text(label,
+              style: GoogleFonts.dmSans(
+                  fontSize: 8.5, color: col.muted)),
+        ]),
+      ),
+    );
+  }
+
+  Widget _resetAllCard(AppColors col) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.redAccent.withValues(alpha: 0.05),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.redAccent.withValues(alpha: 0.4)),
       ),
       child: Row(children: [
-        const Icon(Icons.science_rounded, color: Colors.orange, size: 22),
-        const SizedBox(width: 10),
+        const Icon(Icons.restart_alt_rounded,
+            color: Colors.redAccent, size: 22),
+        const SizedBox(width: 12),
         Expanded(
-          child: Text(
-            'SIMULATED / TEST DATA — everything in this section is synthetic. It is clearly identified in administrative records and never shown to users as genuine engagement.',
-            style: GoogleFonts.dmSans(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w700,
-                color: Colors.orange.shade800,
-                height: 1.4),
+          child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Reset all admin-added engagement',
+                    style: GoogleFonts.dmSans(
+                        fontSize: 13,
+                        fontWeight: FontWeight.bold,
+                        color: col.text)),
+                const SizedBox(height: 2),
+                Text(
+                    'Restores every account and post platform-wide to its original engagement values. Genuine engagement is never modified.',
+                    style: GoogleFonts.dmSans(
+                        fontSize: 10.5, color: col.muted, height: 1.4)),
+              ]),
+        ),
+        const SizedBox(width: 10),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: Colors.redAccent,
+            foregroundColor: Colors.white,
+            elevation: 0,
+            shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12)),
           ),
+          onPressed: _applying ? null : _resetAll,
+          child: Text('Reset All',
+              style: GoogleFonts.dmSans(
+                  fontWeight: FontWeight.bold, fontSize: 12.5)),
         ),
       ]),
     );
   }
 
   // ─────────────────────────────────────────────────────────────────────────
-  // TAB 2 — simulated metrics log (admin_list_injections)
+  // TAB 2 — tracking log (every add / removal / reset, by admin, with time)
   // ─────────────────────────────────────────────────────────────────────────
 
   Widget _buildInjectionsTab(AppColors col) {
     return Column(children: [
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-        child: _simulatedBanner(),
+        child: Row(children: [
+          const Icon(Icons.history_rounded,
+              size: 18, color: AppConstants.goldColor),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Every admin action on engagement is recorded: what was added or removed, on which account or post, when, and by which admin.',
+              style: GoogleFonts.dmSans(
+                  fontSize: 11, color: col.muted, height: 1.4),
+            ),
+          ),
+        ]),
       ),
       Expanded(
         child: _loadingInjections
@@ -773,7 +1121,7 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
                     Padding(
                       padding: const EdgeInsets.all(24),
                       child: _emptyBox(col,
-                          'No simulated metrics logged yet — actions you take above appear here'),
+                          'Nothing logged yet — actions you take appear here'),
                     ),
                   ])
                 : RefreshIndicator(
@@ -798,34 +1146,42 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
     final note = r['note']?.toString() ?? '';
     final createdBy = r['created_by']?.toString() ?? '';
     final createdAt = DateTime.tryParse(r['created_at']?.toString() ?? '');
-    final isLikes = kind.toLowerCase().contains('like');
-    final isViews = kind.toLowerCase().contains('view');
-    final isFollower = kind.toLowerCase().contains('follow');
+
+    final isDeduct = kind.contains('deduct');
+    final isReset = kind.startsWith('reset');
+    final isGhost = kind.contains('ghost');
+    final isFollower = kind.contains('follow');
+    final isViews = !isGhost && kind.contains('view');
+
+    final color = isReset
+        ? Colors.redAccent
+        : isDeduct
+            ? Colors.deepOrangeAccent
+            : AppConstants.goldColor;
+
+    final icon = isReset
+        ? Icons.restart_alt_rounded
+        : isFollower
+            ? Icons.person_add_alt_rounded
+            : isGhost
+                ? Icons.chat_bubble_outline_rounded
+                : isViews
+                    ? Icons.visibility_rounded
+                    : Icons.thumb_up_rounded;
 
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: col.card,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-            color: Colors.orange.withValues(alpha: 0.35), width: 1.1),
+        border: Border.all(color: color.withValues(alpha: 0.35), width: 1.1),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
-          Icon(
-            isFollower
-                ? Icons.person_add_alt_rounded
-                : (isViews
-                    ? Icons.visibility_rounded
-                    : (isLikes
-                        ? Icons.thumb_up_rounded
-                        : Icons.science_rounded)),
-            size: 17,
-            color: Colors.orange,
-          ),
+          Icon(icon, size: 17, color: color),
           const SizedBox(width: 8),
           Expanded(
-            child: Text(kind.isEmpty ? 'Simulated metric' : kind,
+            child: Text(_prettyKind(kind),
                 style: GoogleFonts.dmSans(
                     fontSize: 13,
                     fontWeight: FontWeight.bold,
@@ -835,33 +1191,66 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
             decoration: BoxDecoration(
-              color: Colors.orange.withValues(alpha: 0.14),
+              color: color.withValues(alpha: 0.14),
               borderRadius: BorderRadius.circular(99),
             ),
-            child: Text('SIMULATED',
+            child: Text(
+                isReset
+                    ? 'RESET'
+                    : (isDeduct ? '− $amount' : '+ $amount'),
                 style: GoogleFonts.dmSans(
-                    fontSize: 8.5,
+                    fontSize: 9.5,
                     fontWeight: FontWeight.bold,
-                    letterSpacing: 0.6,
-                    color: Colors.orange.shade800)),
+                    letterSpacing: 0.4,
+                    color: color)),
           ),
         ]),
         const SizedBox(height: 5),
-        Text(
-            '${amount >= 0 ? '+' : ''}$amount ${isFollower ? 'followers' : 'engagement'}'
-            '${target.isNotEmpty ? ' → target ${target.length > 24 ? '${target.substring(0, 24)}…' : target}' : ''}',
-            style: GoogleFonts.dmSans(fontSize: 11.5, color: col.subtext)),
+        if (target.isNotEmpty && target != '*')
+          Text('Target: $target',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.dmSans(fontSize: 11, color: col.subtext)),
+        if (note.isNotEmpty)
+          Text(note,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.dmSans(fontSize: 10.5, color: col.muted)),
         const SizedBox(height: 3),
         Text(
           'By ${createdBy.isEmpty ? 'admin' : createdBy}'
-          '${createdAt != null ? ' · ${TimeUtil.formatRelative(createdAt)}' : ''}'
-          '${note.isNotEmpty ? ' · $note' : ''}',
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
+          '${createdAt != null ? ' · ${TimeUtil.formatRelative(createdAt)}' : ''}',
           style: GoogleFonts.dmSans(fontSize: 10.5, color: col.muted),
         ),
       ]),
     );
+  }
+
+  String _prettyKind(String kind) {
+    switch (kind) {
+      case 'likes':
+        return 'Added likes';
+      case 'views':
+        return 'Added views';
+      case 'followers':
+        return 'Added followers';
+      case 'ghost_comments':
+        return 'Added ghost comments';
+      case 'likes_deduct':
+        return 'Removed likes';
+      case 'views_deduct':
+        return 'Removed views';
+      case 'followers_deduct':
+        return 'Removed followers';
+      case 'reset_post':
+        return 'Post reset';
+      case 'reset_user':
+        return 'User reset';
+      case 'reset_all':
+        return 'Global reset';
+      default:
+        return kind;
+    }
   }
 
   // ─────────────────────────────────────────────────────────────────────────

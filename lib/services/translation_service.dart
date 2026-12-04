@@ -11,10 +11,10 @@ import 'package:http/http.dart' as http;
 // Detects the script of a written post (Devanagari → Hindi, Arabic-Urdu
 // script → Urdu, Roman script → Roman Hindi/Urdu heuristics, Latin-English)
 // and offers only the meaningful translations:
-//   Hindi            → Urdu + English
+//   Hindi            → English + Urdu
 //   Urdu             → Hindi + English
-//   Roman Hindi/Urdu → English
-//   English          → (no translation needed)
+//   English          → Hindi + Urdu
+//   Roman Hindi/Urdu → English + Hindi + Urdu
 //
 // Translation runs through the public Google Translate web endpoint (no API
 // key needed) with a graceful failure path.
@@ -109,6 +109,14 @@ class TranslationService {
   }
 
   /// The translation options offered for a post written in [lang].
+  ///
+  /// Revision 1 — every written post now offers meaningful targets:
+  ///   Hindi            → English + Urdu
+  ///   Urdu             → Hindi + English
+  ///   English          → Hindi + Urdu
+  ///   Roman Hindi/Urdu → English + Hindi + Urdu (mixed roman script is
+  ///                      detected via the transliteration heuristics — it
+  ///                      is never treated as plain English)
   static List<TranslationOption> optionsFor(PostLanguage lang) {
     switch (lang) {
       case PostLanguage.hindi:
@@ -121,9 +129,16 @@ class TranslationService {
           TranslationOption('English', 'en'),
           TranslationOption('हिन्दी (Hindi)', 'hi'),
         ];
+      case PostLanguage.english:
+        return const [
+          TranslationOption('हिन्दी (Hindi)', 'hi'),
+          TranslationOption('اردو (Urdu)', 'ur'),
+        ];
       case PostLanguage.romanHindiUrdu:
         return const [
           TranslationOption('English', 'en'),
+          TranslationOption('हिन्दी (Hindi)', 'hi'),
+          TranslationOption('اردو (Urdu)', 'ur'),
         ];
       default:
         return const [];

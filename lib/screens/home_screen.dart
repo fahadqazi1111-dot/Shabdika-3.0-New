@@ -1602,7 +1602,7 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
             children: [
               _buildStat("Posts", (user.publicPostsCount + _localPostCountOffset).clamp(0, 999999), onTap: () {}),
               _buildStat("Followers", user.followersCount, onTap: () {
-                Navigator.push(context, MaterialPageRoute(builder: (_) => UserListScreen(title: "Followers", userStream: SupabaseService.instance.getFollowersStream(user.uid), listType: 'followers', isOwner: _isOwner)));
+                Navigator.push(context, MaterialPageRoute(builder: (_) => UserListScreen(title: "Followers", userStream: SupabaseService.instance.getFollowersStream(user.uid), listType: 'followers', isOwner: _isOwner, hiddenFollowersCount: user.adminFollowersCount)));
               }),
               _buildStat("Following", user.followingCount, onTap: () {
                 Navigator.push(context, MaterialPageRoute(builder: (_) => UserListScreen(title: "Following", userStream: SupabaseService.instance.getFollowingStream(user.uid), listType: 'following', isOwner: _isOwner)));

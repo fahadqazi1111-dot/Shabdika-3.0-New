@@ -21,6 +21,11 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   late TextEditingController _bioController;
   late TextEditingController _locationController;
   
+  // Shabdika 3.0 revision 1 — birthday is now editable from Edit Profile
+  // (it is first collected at sign-up). null = untouched.
+  DateTime? _dateOfBirth;
+  bool _birthdayChanged = false;
+  
   bool _isLoading = false;
   String? _errorMessage;
 
@@ -48,6 +53,10 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       _usernameController.text = user.username.replaceAll('@', '');
       _bioController.text = user.bio ?? '';
       _locationController.text = user.location ?? '';
+    }
+    // Shabdika 3.0 revision 1 — seed the birthday picker from the profile.
+    if (_dateOfBirth == null && user.dateOfBirth != null) {
+      _dateOfBirth = user.dateOfBirth;
     }
   }
 
@@ -78,6 +87,22 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         bio: _bioController.text.trim(),
         location: _locationController.text.trim(),
       );
+      // Shabdika 3.0 revision 1 — save the birthday through its dedicated
+      // server RPC (validated, future dates rejected).
+      if (_birthdayChanged && _dateOfBirth != null) {
+        final birthdayOk =
+            await SupabaseService.instance.updateBirthday(_dateOfBirth!);
+        if (!birthdayOk) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                  content: Text(
+                      "Profile saved, but the birthday could not be updated. Please try again.")),
+            );
+          }
+          return;
+        }
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text("Profile updated successfully!")),
@@ -235,6 +260,64 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                     icon: Icons.location_on_outlined,
                   ),
 
+                  const SizedBox(height: 24),
+                  _buildFieldLabel("BIRTHDAY"),
+                  // Shabdika 3.0 revision 1 — tap to pick the birthday.
+                  // Powers the Happy Birthday pill and the balloon
+                  // celebration on the actual day only.
+                  InkWell(
+                    borderRadius: BorderRadius.circular(16),
+                    onTap: _isLoading ? null : _pickBirthday,
+                    child: InputDecorator(
+                      decoration: InputDecoration(
+                        prefixIcon: Icon(Icons.cake_outlined,
+                            size: 20,
+                            color: AppColors.of(context).muted),
+                        filled: true,
+                        fillColor: AppColors.of(context).surface,
+                        contentPadding: const EdgeInsets.all(16),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(16),
+                          borderSide:
+                              BorderSide(color: AppColors.of(context).border),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(16),
+                          borderSide:
+                              BorderSide(color: AppColors.of(context).border),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(16),
+                          borderSide: const BorderSide(
+                              color: AppConstants.goldColor),
+                        ),
+                      ),
+                      child: Text(
+                        _dateOfBirth == null
+                            ? "Add your birthday"
+                            : "${_dateOfBirth!.day} ${_monthName(_dateOfBirth!.month)} ${_dateOfBirth!.year}",
+                        style: GoogleFonts.dmSans(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w500,
+                          color: _dateOfBirth == null
+                              ? AppColors.of(context).muted
+                              : AppColors.of(context).text,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: Text(
+                      "We celebrate your birthday with you — a Happy Birthday badge appears beside your name on the day.",
+                      style: GoogleFonts.dmSans(
+                          fontSize: 11,
+                          color: AppColors.of(context).muted,
+                          height: 1.4),
+                    ),
+                  ),
+
                   const SizedBox(height: 32),
                 ],
               ),
@@ -243,6 +326,35 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         );
       },
     );
+  }
+
+  // ── Shabdika 3.0 revision 1 — birthday picker helpers ────────────────────
+  Future<void> _pickBirthday() async {
+    final now = DateTime.now();
+    final initial = _dateOfBirth ?? DateTime(now.year - 20, now.month, now.day);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: (initial.year >= now.year - 100 && initial.isBefore(now))
+          ? initial
+          : DateTime(now.year - 20, now.month, now.day),
+      firstDate: DateTime(now.year - 100),
+      lastDate: now,
+      helpText: 'Select your birthday',
+    );
+    if (picked != null && mounted) {
+      setState(() {
+        _dateOfBirth = picked;
+        _birthdayChanged = true;
+      });
+    }
+  }
+
+  String _monthName(int m) {
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+    ];
+    return months[(m - 1).clamp(0, 11)];
   }
 
   Widget _buildFieldLabel(String label) {

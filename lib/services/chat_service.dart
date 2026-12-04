@@ -813,14 +813,17 @@ class ChatService {
   // GOLD GATES (Shabdika 3.0 Phase 2)
   // ═════════════════════════════════════════════════════════════════════════
 
-  /// Does [uid] hold an active Shabdika Gold plan? Backs the video-call
-  /// button gating in DMs (both sides must be Gold for the button to show).
-  /// The authoritative enforcement stays SERVER-SIDE
-  /// (trg_voice_calls_gold on voice_calls) — this only drives the UI.
+  /// Does [uid] hold a premium tier (Gold OR Pro) or is a platform admin?
+  /// Drives the DM video-call dialog logic: an admin peer can always be
+  /// video-called, and Pro users have every Gold privilege. The
+  /// authoritative enforcement stays SERVER-SIDE (trg_voice_calls_gold on
+  /// voice_calls) — this only drives the UI.
   Future<bool> peerIsGold(String uid) async {
     try {
-      final res = await _sb.rpc('is_gold_member', params: {'p_uid': uid});
-      return res == true;
+      final res = await _sb.rpc('is_premium_member', params: {'p_uid': uid});
+      if (res == true) return true;
+      final admin = await _sb.rpc('is_platform_admin_uid', params: {'p_uid': uid});
+      return admin == true;
     } catch (e) {
       debugPrint('ChatService.peerIsGold($uid): $e');
       return false;
@@ -837,6 +840,19 @@ class ChatService {
       return map['is_gold'] == true;
     } catch (e) {
       debugPrint('ChatService.currentUserIsGold: $e');
+      return false;
+    }
+  }
+
+  /// Am I a platform admin? (status == 'admin' on my_gold_status). Admins
+  /// bypass the both-sides-Gold requirement for video calls.
+  Future<bool> currentUserIsAdmin() async {
+    try {
+      final res = await _sb.rpc('my_gold_status');
+      final map = _mapOf(res) ?? const {};
+      return map['status']?.toString() == 'admin';
+    } catch (e) {
+      debugPrint('ChatService.currentUserIsAdmin: $e');
       return false;
     }
   }

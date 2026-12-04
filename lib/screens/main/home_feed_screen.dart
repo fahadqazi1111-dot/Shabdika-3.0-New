@@ -2219,7 +2219,9 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
 
   Widget _buildTranslateButton(PostModel post) {
     final detected = TranslationService.detect(post.content ?? '');
-    if (detected == PostLanguage.unknown || detected == PostLanguage.english) {
+    // Revision 1 — English posts now ALSO get the Translate pill (Hindi +
+    // Urdu targets). Only undetectable content stays button-free.
+    if (detected == PostLanguage.unknown) {
       return const SizedBox.shrink();
     }
     final options = TranslationService.optionsFor(detected);

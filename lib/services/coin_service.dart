@@ -161,6 +161,50 @@ class CoinService {
     }
   }
 
+  // ───────────────────────────────────────────────────────────────────────
+  // STORE PURCHASES (revision 1 — LIVE mode architecture)
+  //
+  // In LIVE mode coins are bought through Google Play Billing / Apple
+  // StoreKit. The app records the intent server-side, then submits the
+  // store purchase token for backend verification. Automated receipt
+  // validation activates when the store credentials are configured; until
+  // then verified purchases are credited by an admin.
+  // ───────────────────────────────────────────────────────────────────────
+
+  /// Records a store purchase intent. Returns
+  /// {purchase_id, coins, platform, mode} or null on failure.
+  Future<Map<String, dynamic>?> startStorePurchase(String packId,
+      {String platform = 'android'}) async {
+    try {
+      final res = await _sb.rpc('coin_purchase_start', params: {
+        'p_package_id': packId,
+        'p_platform': platform,
+      });
+      return res is Map ? Map<String, dynamic>.from(res) : null;
+    } catch (e) {
+      print('CoinService.startStorePurchase: $e');
+      return null;
+    }
+  }
+
+  /// Submits the store purchase token (Play Billing / StoreKit receipt) for
+  /// backend verification. Returns (ok, friendlyError).
+  Future<(bool, String?)> submitStorePurchase(String purchaseId,
+      String productId, String purchaseToken,
+      {Map<String, dynamic>? raw}) async {
+    try {
+      await _sb.rpc('coin_purchase_submit', params: {
+        'p_purchase_id': purchaseId,
+        'p_product_id': productId,
+        'p_purchase_token': purchaseToken,
+        'p_raw': raw,
+      });
+      return (true, null);
+    } catch (e) {
+      return (false, _friendly(e, fallback: 'Could not submit the purchase'));
+    }
+  }
+
   // ─────────────────────────────────────────────────────────────────────────
   // GIFTING
   // ─────────────────────────────────────────────────────────────────────────

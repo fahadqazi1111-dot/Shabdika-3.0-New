@@ -2022,7 +2022,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           icon: Icons.trending_up_rounded,
           sections: [
             _AdminSection(AdminPage.growth, Icons.trending_up_rounded, 'Growth & Earnings',
-                'Simulated metrics (test data) · finance analytics', Colors.orange),
+                'Manage followers, likes, views & comments · finance analytics', Colors.orange),
           ],
         ),
         _AdminSectionGroup(

@@ -22,12 +22,18 @@ class UserListScreen extends StatefulWidget {
   final String? listType;
   final bool isOwner;
 
+  /// Shabdika 3.0 revision 1 — how many admin-added (ghost) followers the
+  /// list owner has. They count toward the displayed follower number but
+  /// never appear as profiles; the list shows a privacy note instead.
+  final int hiddenFollowersCount;
+
   const UserListScreen({
     super.key,
     required this.title,
     required this.userStream,
     this.listType,
     this.isOwner = false,
+    this.hiddenFollowersCount = 0,
   });
 
   @override
@@ -39,6 +45,11 @@ class _UserListScreenState extends State<UserListScreen> {
   final Map<String, bool?> _localFollowOverrides = {};
   // UIDs instantly removed from the followers list before the stream re-polls.
   final Set<String> _removedUids = {};
+
+  /// Revision 1 — show the privacy note only on Followers lists where the
+  /// owner has admin-added (ghost) followers that are hidden from the list.
+  bool get _showPrivacyFooter =>
+      widget.listType == 'followers' && widget.hiddenFollowersCount > 0;
 
   @override
   Widget build(BuildContext context) {
@@ -95,8 +106,43 @@ class _UserListScreenState extends State<UserListScreen> {
 
           return ListView.builder(
             padding: const EdgeInsets.symmetric(vertical: 8),
-            itemCount: users.length,
+            // Revision 1 — one extra footer row carries the privacy note for
+            // the hidden (admin-added) follower portion when present.
+            itemCount:
+                users.length + (_showPrivacyFooter ? 1 : 0),
             itemBuilder: (context, index) {
+              if (_showPrivacyFooter && index == users.length) {
+                return Container(
+                  margin: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: AppColors.of(context)
+                        .inputFill
+                        .withValues(alpha: 0.6),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                        color: AppColors.of(context)
+                            .border
+                            .withValues(alpha: 0.7)),
+                  ),
+                  child: Row(children: [
+                    Icon(Icons.lock_outline_rounded,
+                        size: 15,
+                        color: AppColors.of(context).muted),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Some followers are not visible due to privacy settings.',
+                        style: GoogleFonts.dmSans(
+                            fontSize: 11.5,
+                            color: AppColors.of(context).muted,
+                            height: 1.4),
+                      ),
+                    ),
+                  ]),
+                );
+              }
               final user = users[index];
               return _buildUserTile(context, user);
             },

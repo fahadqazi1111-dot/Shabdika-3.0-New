@@ -697,6 +697,10 @@ class _BuyCoinsSheetState extends State<_BuyCoinsSheet> {
   @override
   Widget build(BuildContext context) {
     final col = AppColors.of(context);
+    // Shabdika 3.0 revision 1 — the coin store runs in DEMO or LIVE mode.
+    // Demo: instant demo credit, no real money. Live: store billing
+    // (Google Play / App Store) — enabled when the app is published.
+    final demoMode = CoinService.instance.paymentsDemo;
     return Container(
       decoration: BoxDecoration(
         color: col.surface,
@@ -810,29 +814,82 @@ class _BuyCoinsSheetState extends State<_BuyCoinsSheet> {
                     style: GoogleFonts.dmSans(
                         fontSize: 12, color: Colors.redAccent)),
               ),
+            if (!demoMode)
+              // LIVE mode — store billing pending app publishing.
+              Container(
+                width: double.infinity,
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppConstants.goldColor.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                      color: AppConstants.goldColor.withValues(alpha: 0.45)),
+                ),
+                child: Row(children: [
+                  const Icon(Icons.storefront_rounded,
+                      size: 20, color: AppConstants.goldColor),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Live mode — coins are purchased with Google Play / App Store in-app billing. Store payments will be available when Shabdika is published.',
+                      style: GoogleFonts.dmSans(
+                          fontSize: 11.5,
+                          color: col.text,
+                          height: 1.4,
+                          fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ]),
+              ),
+            if (demoMode)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Row(children: [
+                  Icon(Icons.science_outlined,
+                      size: 14, color: col.muted),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Demo purchase — no real money is charged while the store is in demo mode.',
+                      style: GoogleFonts.dmSans(
+                          fontSize: 10.5, color: col.muted),
+                    ),
+                  ),
+                ]),
+              ),
             SizedBox(
               width: double.infinity,
               height: 52,
               child: ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: AppConstants.goldColor,
+                  backgroundColor: demoMode
+                      ? AppConstants.goldColor
+                      : AppConstants.goldColor.withValues(alpha: 0.45),
                   foregroundColor: Colors.black,
                   elevation: 3,
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16)),
                 ),
-                onPressed: _purchasing ? null : _purchase,
+                onPressed: (!_purchasing && demoMode && _selected != null)
+                    ? _purchase
+                    : null,
                 icon: _purchasing
                     ? const SizedBox(
                         width: 18,
                         height: 18,
                         child: CircularProgressIndicator(
                             strokeWidth: 2, color: Colors.black))
-                    : const Icon(Icons.payment_rounded, size: 20),
+                    : Icon(demoMode
+                        ? Icons.payment_rounded
+                        : Icons.storefront_rounded,
+                        size: 20),
                 label: Text(
-                  _selected == null
-                      ? 'Select a pack'
-                      : 'Pay \$${_selected!.displayPriceUsd.toStringAsFixed(2)} — get ${_selected!.coins} coins',
+                  !demoMode
+                      ? 'Store payments coming with publishing'
+                      : _selected == null
+                          ? 'Select a pack'
+                          : 'Pay \$${_selected!.displayPriceUsd.toStringAsFixed(2)} — get ${_selected!.coins} coins',
                   style: GoogleFonts.dmSans(
                       fontWeight: FontWeight.bold, fontSize: 14),
                 ),

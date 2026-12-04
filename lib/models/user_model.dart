@@ -12,6 +12,12 @@ class UserModel {
   final String? location;
   final List<String> categories;
   final int followersCount;
+
+  /// Shabdika 3.0 revision 1 — admin-added (ghost) followers. Kept SEPARATE
+  /// from [followersCount] (which already includes it for display) so the
+  /// followers list can show the privacy note and admin tools can see the
+  /// exact added amount.
+  final int adminFollowersCount;
   final int followingCount;
   final int postsCount;
   final int publicPostsCount;
@@ -75,6 +81,7 @@ class UserModel {
     this.location,
     required this.categories,
     this.followersCount = 0,
+    this.adminFollowersCount = 0,
     this.followingCount = 0,
     this.postsCount = 0,
     this.publicPostsCount = 0,
@@ -125,7 +132,14 @@ class UserModel {
       profileImageUrl: data['photo_url'] as String? ?? data['profile_image_url'] as String?,
       location: data['location'] as String?,
       categories: List<String>.from(data['categories'] ?? []),
-      followersCount: data['followers_count'] ?? 0,
+      // Shabdika 3.0 revision 1 — the DISPLAYED follower count includes the
+      // admin-added (ghost) followers. Genuine followers remain separate in
+      // the database (followers_count vs admin_followers_count); ghost
+      // followers never appear as profiles in the followers list.
+      followersCount: ((data['followers_count'] as num?)?.toInt() ?? 0) +
+          ((data['admin_followers_count'] as num?)?.toInt() ?? 0),
+      adminFollowersCount:
+          (data['admin_followers_count'] as num?)?.toInt() ?? 0,
       followingCount: data['following_count'] ?? 0,
       postsCount: postsCount,
       publicPostsCount: data['public_posts_count'] ?? 0,
@@ -178,6 +192,7 @@ class UserModel {
     String? location,
     List<String>? categories,
     int? followersCount,
+    int? adminFollowersCount,
     int? followingCount,
     int? postsCount,
     int? publicPostsCount,
@@ -211,6 +226,7 @@ class UserModel {
       location: location ?? this.location,
       categories: categories ?? this.categories,
       followersCount: followersCount ?? this.followersCount,
+      adminFollowersCount: adminFollowersCount ?? this.adminFollowersCount,
       followingCount: followingCount ?? this.followingCount,
       postsCount: postsCount ?? this.postsCount,
       publicPostsCount: publicPostsCount ?? this.publicPostsCount,

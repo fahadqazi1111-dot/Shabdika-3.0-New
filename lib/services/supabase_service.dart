@@ -1380,6 +1380,27 @@ class SupabaseService {
     }
   }
 
+  /// Shabdika 3.0 revision 1 — updates the user's birthday (date of birth).
+  /// Powers the Happy Birthday pill on posts/profile and the balloon
+  /// celebration; badges only ever show on the actual birthday because both
+  /// the feed (get_today_birthdays) and the profile (is_user_birthday_today)
+  /// evaluate server-side against the current day.
+  Future<bool> updateBirthday(DateTime dateOfBirth) async {
+    try {
+      final dob = '${dateOfBirth.year.toString().padLeft(4, '0')}-'
+          '${dateOfBirth.month.toString().padLeft(2, '0')}-'
+          '${dateOfBirth.day.toString().padLeft(2, '0')}';
+      final ok = await _sb.rpc('update_my_birthday', params: {'p_dob': dob});
+      if (ok == true) {
+        await AuthService.instance.loadProfile();
+      }
+      return ok == true;
+    } catch (e) {
+      print('SupabaseService.updateBirthday: $e');
+      return false;
+    }
+  }
+
   /// Submits the user's date of birth for the one-time 18+ verification.
   /// Returns false when the DOB is under 18 (or the RPC rejects).
   Future<bool> verifyMyAge(DateTime dateOfBirth) async {

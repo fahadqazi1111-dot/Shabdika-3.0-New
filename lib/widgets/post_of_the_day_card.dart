@@ -11,6 +11,7 @@ import '../services/coin_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/constants.dart';
 import '../utils/format_util.dart';
+import 'natural_ratio_image.dart';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Shabdika 3.0 — Post of the Day (auto-featured)
@@ -153,10 +154,11 @@ class PostOfTheDayCard extends StatelessWidget {
                       ),
                     ]),
                     const SizedBox(height: 12),
+                    // Revision 1 — the preview shows the COMPLETE post text
+                    // (no top/bottom cropping). Long poems wrap naturally;
+                    // the card grows to fit while the design stays intact.
                     Text(
                       _previewText(),
-                      maxLines: 4,
-                      overflow: TextOverflow.ellipsis,
                       style: GoogleFonts.dmSans(
                           fontSize: 14,
                           height: 1.6,
@@ -167,17 +169,17 @@ class PostOfTheDayCard extends StatelessWidget {
                         post.coverImageUrl!.isNotEmpty &&
                         post.type != 'poetry') ...[
                       const SizedBox(height: 12),
+                      // Revision 1 — full-bleed preview at the image's
+                      // natural aspect ratio. Nothing is cut off top or
+                      // bottom anymore (the old fixed 130px cover chopped
+                      // tall media); extreme ratios letterbox gracefully.
                       ClipRRect(
                         borderRadius: BorderRadius.circular(14),
-                        child: SizedBox(
-                          height: 130,
-                          width: double.infinity,
-                          child: Image.network(
-                            post.coverImageUrl!,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, __, ___) =>
-                                const SizedBox.shrink(),
-                          ),
+                        child: NaturalRatioImage(
+                          imageUrl: post.coverImageUrl!,
+                          minRatio: 0.75,
+                          maxRatio: 1.91,
+                          letterboxColor: col.card,
                         ),
                       ),
                     ],

@@ -12,7 +12,8 @@ import '../../utils/constants.dart';
 //
 // Dark-gold premium presentation on top of GoldService:
 //   • Active        → status card with expiry date + renewal CTA
-//   • Expired/none  → plan cards (gold_plans) with coin + PKR pricing
+//   • Expired/none  → plan cards (gold_plans) with COIN-ONLY pricing
+//                     (revision 1: no PKR / fiat amounts anywhere)
 //   • Admin         → info box instead of any purchase UI (admins already
 //                     have every Gold privilege server-side)
 // The "Everything in Gold" benefit sheet copy matches the design reference
@@ -464,21 +465,14 @@ class _GoldScreenState extends State<GoldScreen> {
               const Icon(Icons.monetization_on_rounded,
                   color: AppConstants.gold2Color, size: 22),
               const SizedBox(width: 6),
+              // Revision 1 — pricing is displayed in COINS ONLY. All fiat
+              // (PKR) labels were removed from the Shabdika Gold interface.
               Text(
-                '$priceCoins coins',
+                '$priceCoins Coins',
                 style: GoogleFonts.dmSans(
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
                   color: AppConstants.gold2Color,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 2),
-                child: Text(
-                  '· ${GoldService.instance.pkrLabel(priceCoins)}',
-                  style: GoogleFonts.dmSans(
-                      fontSize: 12.5, color: Colors.white54),
                 ),
               ),
             ],
@@ -508,7 +502,7 @@ class _GoldScreenState extends State<GoldScreen> {
                           strokeWidth: 2.2, color: Colors.black),
                     )
                   : Text(
-                      'Subscribe — $priceCoins coins',
+                      'Subscribe — $priceCoins Coins',
                       style: GoogleFonts.dmSans(
                           fontSize: 13.5, fontWeight: FontWeight.bold),
                     ),

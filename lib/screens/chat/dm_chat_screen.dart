@@ -76,6 +76,7 @@ class _DmChatScreenState extends State<DmChatScreen> {
   // hold Gold for the button to show. null = not yet fetched.
   bool? _peerIsGold;
   bool _iAmGold = false;
+  bool _iAmAdmin = false;
   // Shabdika 3.0 — the DM daily-limit Gold upsell card (requirement 2B):
   // shown IN-CHAT when a send fails with DM_LIMIT_REACHED (never a plain
   // snackbar), dismissed manually or hidden after a successful send.
@@ -385,16 +386,19 @@ class _DmChatScreenState extends State<DmChatScreen> {
     _subDelete = _chat.watchDmMessageDeletes(_conv.id).listen(_onMessageDeleted);
   }
 
-  /// Shabdika 3.0 — Gold status of BOTH sides. Drives the video-call button
-  /// visibility (peer Gold + my Gold) and the in-chat upsell card CTA.
+  /// Shabdika 3.0 — Gold status of BOTH sides. Drives the video-call
+  /// upgrade dialogs and the in-chat upsell card CTA. Admin status is
+  /// tracked separately (admins bypass every video gate, server-side too).
   Future<void> _loadGoldStatuses() async {
     try {
       final peer = await _chat.peerIsGold(_conv.otherUid);
       final mine = await _chat.currentUserIsGold();
+      final admin = await _chat.currentUserIsAdmin();
       if (!mounted) return;
       setState(() {
         _peerIsGold = peer;
         _iAmGold = mine;
+        _iAmAdmin = admin;
       });
     } catch (_) {}
   }
@@ -1021,11 +1025,12 @@ class _DmChatScreenState extends State<DmChatScreen> {
   // SHABDIKA 3.0 — GOLD VIDEO CALLS (requirement #7)
   // ═════════════════════════════════════════════════════════════════════════
 
-  /// Video-call button visibility rule (requirement #7):
-  ///   • the OTHER user must hold Gold → else the button is NOT shown at all
-  ///   • I must hold Gold → else only the voice button shows (as today)
-  /// Admins count as Gold (my_gold_status status == 'admin').
-  bool get _canShowVideoCall => _peerIsGold == true && _iAmGold;
+  /// Revision 1 — the Video Call button is visible to EVERYONE. Ordinary
+  /// users get a beautiful Gold upgrade popup when they tap it; Gold users
+  /// with a non-Gold peer get the "both users" explanation; both-Gold (or
+  /// any admin) actually starts the call. The server trigger remains the
+  /// authority for every case.
+  bool get _canShowVideoCall => true;
 
   /// Start a 1:1 video call (Gold feature). Client dialogs mirror the
   /// server-side trigger guards (trg_voice_calls_gold) for snappy UX; the
@@ -1038,13 +1043,14 @@ class _DmChatScreenState extends State<DmChatScreen> {
     final uid = _chat.currentUid;
     if (uid == null) return;
 
-    // Gate 1 — I lack Gold (deep-link / long-press path): upgrade dialog.
+    // Gate 1 — I lack Gold: beautiful upgrade popup (admins bypass).
     if (!_iAmGold) {
       _showVideoGoldRequiredDialog();
       return;
     }
-    // Gate 2 — the peer lacks Gold.
-    if (_peerIsGold == false) {
+    // Gate 2 — the peer lacks Gold (admins are unrestricted and may call
+    // anyone; Gold calling an admin peer is allowed server-side too).
+    if (!_iAmAdmin && _peerIsGold == false) {
       _showPeerNotGoldDialog();
       return;
     }
@@ -1133,7 +1139,7 @@ class _DmChatScreenState extends State<DmChatScreen> {
             ),
             const SizedBox(height: 16),
             Text(
-              'Upgrade to Shabdika Gold to use video calls.',
+              'Video Calling is a Shabdika Gold feature.\nSubscribe to Shabdika Gold to unlock video calls.',
               textAlign: TextAlign.center,
               style: GoogleFonts.dmSans(
                   fontSize: 15,
@@ -1162,7 +1168,7 @@ class _DmChatScreenState extends State<DmChatScreen> {
               Navigator.pop(ctx);
               GoldScreen.show(context);
             },
-            child: Text('Get Gold',
+            child: Text('Upgrade to Gold',
                 style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
           ),
         ],
@@ -1194,7 +1200,7 @@ class _DmChatScreenState extends State<DmChatScreen> {
             ),
             const SizedBox(height: 16),
             Text(
-              'This user is not subscribed to Shabdika Gold.',
+              'Video calling is available only when both users have an active Shabdika Gold subscription.',
               textAlign: TextAlign.center,
               style: GoogleFonts.dmSans(
                   fontSize: 15,
@@ -1400,13 +1406,14 @@ class _DmChatScreenState extends State<DmChatScreen> {
                 : 'Voice call',
             onPressed: _startVoiceCall,
           ),
-          // Shabdika 3.0 — Gold video call (requirement #7): shown BESIDE the
-          // voice button ONLY when BOTH sides hold Gold. Admins count as Gold.
+          // Revision 1 — Video Call button is always visible beside the
+          // voice button. Ordinary users get the Gold upgrade popup on tap;
+          // Gold/Gold pairs connect for real; admins are unrestricted.
           if (_canShowVideoCall)
             IconButton(
               icon: const Icon(Icons.videocam_rounded,
                   color: AppConstants.goldColor),
-              tooltip: 'Video call (Gold)',
+              tooltip: 'Video call',
               onPressed: _startVideoCall,
             ),
           PopupMenuButton<String>(
@@ -1700,15 +1707,23 @@ class _DmChatScreenState extends State<DmChatScreen> {
 
         // Task 58 — system notices ("Vanish mode turned on/off") render as a
         // centered pill, never as a chat bubble.
+        // Revision 1 — responsiveness fix: the pill is now width-constrained
+        // to the available chat width and the text wraps to at most two
+        // lines, so long disappearing-mode notices never overflow the screen
+        // on any phone size. Spacing/alignment and the existing behaviour
+        // are unchanged.
         if (msg.isSystemNotice) {
           return Align(
             alignment: Alignment.center,
             child: Container(
               margin: const EdgeInsets.symmetric(vertical: 8),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              padding: const EdgeInsets.symmetric(
+                  horizontal: 14, vertical: 6),
+              constraints: BoxConstraints(
+                  maxWidth: MediaQuery.of(context).size.width * 0.86),
               decoration: BoxDecoration(
                 color: col.card,
-                borderRadius: BorderRadius.circular(999),
+                borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: col.border.withValues(alpha: 0.6)),
               ),
               child: Row(
@@ -1717,11 +1732,20 @@ class _DmChatScreenState extends State<DmChatScreen> {
                   const Icon(Icons.auto_delete_rounded,
                       size: 13, color: Colors.deepOrangeAccent),
                   const SizedBox(width: 6),
-                  Text(msg.content,
+                  Flexible(
+                    child: Text(
+                      msg.content,
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      softWrap: true,
                       style: GoogleFonts.dmSans(
                           fontSize: 11.5,
                           color: col.subtext,
-                          fontWeight: FontWeight.w600)),
+                          fontWeight: FontWeight.w600,
+                          height: 1.3),
+                    ),
+                  ),
                 ],
               ),
             ),

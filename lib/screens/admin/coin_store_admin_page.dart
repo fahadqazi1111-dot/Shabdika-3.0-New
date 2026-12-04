@@ -547,6 +547,131 @@ class _CoinStoreAdminPageState extends State<CoinStoreAdminPage>
     }
   }
 
+  // ── Shabdika 3.0 revision 1 — payments mode (demo / live) ────────────────
+
+  Widget _paymentsModeCard(AppColors col) {
+    final mode =
+        (_settings['payments_mode']?.isNotEmpty == true)
+            ? _settings['payments_mode']!
+            : 'demo';
+    final isDemo = mode == 'demo';
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: col.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+            color: AppConstants.goldColor.withValues(alpha: 0.45), width: 1.3),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: AppConstants.goldColor.withOpacity(0.12),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(
+                isDemo ? Icons.science_rounded : Icons.storefront_rounded,
+                color: AppConstants.goldColor,
+                size: 21),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Coin Store mode',
+                      style: GoogleFonts.dmSans(
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                          color: col.text)),
+                  const SizedBox(height: 4),
+                  Text(
+                    isDemo
+                        ? 'DEMO — purchases use demo transactions for testing. No real payments are processed.'
+                        : 'LIVE — prepared for Google Play / App Store in-app purchases with server-side verification. Configure the store credentials when publishing.',
+                    style: GoogleFonts.dmSans(
+                        fontSize: 11.5, color: col.muted, height: 1.4),
+                  ),
+                ]),
+          ),
+        ]),
+        const SizedBox(height: 12),
+        Row(children: [
+          Expanded(child: _modeButton(col, 'demo', 'Demo', isDemo)),
+          const SizedBox(width: 10),
+          Expanded(child: _modeButton(col, 'live', 'Live', !isDemo)),
+        ]),
+      ]),
+    );
+  }
+
+  Widget _modeButton(AppColors col, String mode, String label, bool active) {
+    return OutlinedButton(
+      style: OutlinedButton.styleFrom(
+        backgroundColor: active
+            ? AppConstants.goldColor.withValues(alpha: 0.16)
+            : Colors.transparent,
+        foregroundColor: active ? AppConstants.goldColor : col.muted,
+        side: BorderSide(
+            color: active
+                ? AppConstants.goldColor
+                : col.border,
+            width: active ? 1.6 : 1),
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        padding: const EdgeInsets.symmetric(vertical: 12),
+      ),
+      onPressed: active
+          ? null
+          : () => _setPaymentsMode(mode),
+      child: Text(label,
+          style: GoogleFonts.dmSans(
+              fontWeight: FontWeight.bold, fontSize: 13.5)),
+    );
+  }
+
+  Future<void> _setPaymentsMode(String mode) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Switch to ${mode == 'demo' ? 'Demo' : 'Live'} mode?',
+            style: GoogleFonts.playfairDisplay(
+                fontSize: 18, fontWeight: FontWeight.bold)),
+        content: Text(
+          mode == 'demo'
+              ? 'Coin purchases will use demo transactions for testing. Users can test the full purchase flow without real payments.'
+              : 'The store switches to the live purchase pipeline: purchases are recorded server-side for Google Play / App Store verification. Demo crediting is disabled.',
+          style: GoogleFonts.dmSans(fontSize: 13, height: 1.5),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+                backgroundColor: AppConstants.goldColor,
+                foregroundColor: Colors.black),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Switch'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await _sb.rpc('admin_set_payments_mode',
+          params: {'p_mode': mode});
+      _toast('Coin Store switched to ${mode == 'demo' ? 'Demo' : 'Live'} mode');
+      _load();
+    } catch (e) {
+      _toast('Switch failed: $e', error: true);
+    }
+  }
+
   // ─────────────────────────────────────────────────────────────────────────
   // SETTINGS — admin_finance_settings_set
   // ─────────────────────────────────────────────────────────────────────────
@@ -560,6 +685,12 @@ class _CoinStoreAdminPageState extends State<CoinStoreAdminPage>
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        // Shabdika 3.0 revision 1 — Demo / Live mode selector for the whole
+        // coin store. Demo: instant demo credit for testing the flow.
+        // Live: store billing architecture (Google Play / App Store) with
+        // server-side purchase records and verification.
+        _paymentsModeCard(col),
+        const SizedBox(height: 12),
         _settingCard(
           col,
           icon: Icons.currency_exchange_rounded,
@@ -771,6 +902,13 @@ class _CoinStoreAdminPageState extends State<CoinStoreAdminPage>
     final product = p['product_id']?.toString() ?? '';
     final status = p['status']?.toString() ?? '';
     final id = p['id'].toString();
+    // Revision 1 — store purchases in 'verifying' carry the purchase token
+    // submitted by the user; admins can credit (after checking the store
+    // console) or reject them, while plain 'pending' rows keep the legacy
+    // approve/reject flow.
+    final needsAction =
+        pendingRow || status == 'verifying' || status == 'pending';
+    final isVerifying = status == 'verifying';
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(12),
@@ -778,8 +916,12 @@ class _CoinStoreAdminPageState extends State<CoinStoreAdminPage>
         color: col.card,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-            color: pendingRow ? Colors.orange.withOpacity(0.5) : col.border,
-            width: pendingRow ? 1.3 : 1),
+            color: needsAction
+                ? (isVerifying
+                    ? Colors.blueAccent.withOpacity(0.5)
+                    : Colors.orange.withOpacity(0.5))
+                : col.border,
+            width: needsAction ? 1.3 : 1),
       ),
       child: Row(children: [
         Container(
@@ -805,16 +947,28 @@ class _CoinStoreAdminPageState extends State<CoinStoreAdminPage>
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: GoogleFonts.dmSans(fontSize: 10.5, color: col.muted)),
+            if (isVerifying &&
+                (p['purchase_token']?.toString().isNotEmpty == true))
+              Text(
+                  'token: ${p['purchase_token'].toString()}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.dmSans(
+                      fontSize: 9.5,
+                      color: col.muted,
+                      fontStyle: FontStyle.italic)),
           ]),
         ),
-        if (pendingRow) ...[
+        if (needsAction) ...[
           IconButton(
             icon: const Icon(Icons.close_rounded, color: Colors.redAccent),
-            onPressed: () => _processPurchase(id, false),
+            tooltip: 'Reject',
+            onPressed: () => _processPurchase(id, false, verifying: isVerifying),
           ),
           IconButton(
             icon: const Icon(Icons.check_rounded, color: Colors.green),
-            onPressed: () => _processPurchase(id, true),
+            tooltip: isVerifying ? 'Credit (verified)' : 'Approve',
+            onPressed: () => _processPurchase(id, true, verifying: isVerifying),
           ),
         ] else
           _statusPill(col, status.toUpperCase(),
@@ -823,12 +977,31 @@ class _CoinStoreAdminPageState extends State<CoinStoreAdminPage>
     );
   }
 
-  Future<void> _processPurchase(String id, bool approve) async {
+  Future<void> _processPurchase(String id, bool approve,
+      {bool verifying = false}) async {
     try {
-      await _sb.rpc(
-          approve ? 'admin_approve_coin_purchase' : 'admin_reject_coin_purchase',
-          params: {'p_purchase_id': id});
-      _toast(approve ? 'Purchase approved — coins credited' : 'Purchase rejected');
+      if (verifying) {
+        // Revision 1 — store purchases with a submitted purchase token go
+        // through the live-verification pipeline.
+        await _sb.rpc(
+            approve
+                ? 'admin_credit_store_purchase'
+                : 'admin_fail_store_purchase',
+            params: {
+              'p_purchase_id': id,
+              if (!approve) 'p_reason': 'Rejected by admin',
+            });
+        _toast(approve
+            ? 'Verified purchase credited — coins added'
+            : 'Purchase rejected');
+      } else {
+        await _sb.rpc(
+            approve ? 'admin_approve_coin_purchase' : 'admin_reject_coin_purchase',
+            params: {'p_purchase_id': id});
+        _toast(approve
+            ? 'Purchase approved — coins credited'
+            : 'Purchase rejected');
+      }
       _load();
     } catch (e) {
       _toast('Action failed: $e', error: true);
