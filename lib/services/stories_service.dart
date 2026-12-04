@@ -220,8 +220,17 @@ class StoriesService {
 
   /// Mark a story viewed (first view bumps its counter server-side) and
   /// optionally attach one emoji reaction.
-  Future<void> markViewed(String storyId, {String? reaction}) async {
-    await _rpc('mark_story_viewed', {'p_story_id': storyId, 'p_reaction': reaction});
+  ///
+  /// Revision 2 — [clearReaction] TOGGLES OFF: the server sets my reaction
+  /// to NULL and decrements the story's reactions_count (the view itself is
+  /// preserved). Powers the story heart acting as a real like/unlike switch.
+  Future<void> markViewed(String storyId,
+      {String? reaction, bool clearReaction = false}) async {
+    await _rpc('mark_story_viewed', {
+      'p_story_id': storyId,
+      'p_reaction': reaction,
+      if (clearReaction) 'p_clear_reaction': true,
+    });
     // viewed flags drive the ring colours — stale cache would show the old
     // ring after the viewer closes, so drop it.
     _invalidateFeed();

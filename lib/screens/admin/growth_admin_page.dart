@@ -28,7 +28,7 @@ import '../../utils/time_util.dart';
 //   admin_deduct_engagement_boost(p_post_id, p_likes, p_views)  (-1 = all)
 //   admin_add_followers_boost(p_uid, p_count)
 //   admin_deduct_followers_boost(p_uid, p_count)                (<=0 = all)
-//   admin_add_ghost_comments(p_post_id, p_count)
+//   admin_add_custom_comment(p_post_id, p_username, p_content) — custom comments
 //   admin_reset_post_engagement(p_post_id)
 //   admin_reset_user_engagement(p_uid)
 //   admin_reset_all_engagement()
@@ -413,80 +413,132 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
     }
   }
 
-  /// Add ghost comments to a post.
+  /// Revision 2 — Comments management (requirement 6): the admin writes REAL
+  /// comments with a CUSTOM username + custom text, added to the selected
+  /// post's normal comments section. Stay-in-dialog design lets the admin
+  /// add multiple comments quickly; every comment is tracked (is_ghost) and
+  /// logged, so Reset Individual / Reset All remove them again.
   Future<void> _ghostCommentsDialog(Map<String, dynamic> post) async {
     final postId = post['id']?.toString() ?? '';
     final title = (post['title']?.toString().isNotEmpty == true)
         ? post['title'].toString()
         : 'Untitled ${post['type'] ?? 'post'}';
-    final countCtrl = TextEditingController();
+    final nameCtrl = TextEditingController();
+    final textCtrl = TextEditingController();
+    int addedThisSession = 0;
+    String? inlineError;
 
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Text('Add ghost comments',
-            style: GoogleFonts.playfairDisplay(
-                fontSize: 18, fontWeight: FontWeight.bold)),
-        content: Column(mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: AppConstants.goldColor.withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Text(title,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
+      builder: (dlgCtx) => StatefulBuilder(
+        builder: (dlgCtx, setDlgState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Text('Add comments',
+              style: GoogleFonts.playfairDisplay(
+                  fontSize: 18, fontWeight: FontWeight.bold)),
+          content: SizedBox(
+            width: 380,
+            child: Column(mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AppConstants.goldColor.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.dmSans(
+                        fontSize: 12.5, fontWeight: FontWeight.bold)),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: nameCtrl,
+                maxLength: 40,
+                textCapitalization: TextCapitalization.words,
+                decoration: const InputDecoration(
+                    labelText: 'Commenter username',
+                    hintText: 'e.g. Ayesha Khan',
+                    counterText: ''),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: textCtrl,
+                maxLength: 1000,
+                minLines: 2,
+                maxLines: 4,
+                decoration: const InputDecoration(
+                    labelText: 'Comment text',
+                    hintText: 'What should the comment say?',
+                    alignLabelWithHint: true,
+                    counterText: ''),
+              ),
+              const SizedBox(height: 6),
+              if (inlineError != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Text(inlineError!,
+                      style: GoogleFonts.dmSans(
+                          fontSize: 11.5, color: Colors.redAccent)),
+                ),
+              Text(
+                'Comments appear in the post\'s normal comments section under the username you enter. Each comment is tracked and removed by Reset.\n${addedThisSession > 0 ? '\n$addedThisSession comment${addedThisSession == 1 ? '' : 's'} added just now.' : ''}',
                 style: GoogleFonts.dmSans(
-                    fontSize: 12.5, fontWeight: FontWeight.bold)),
+                    fontSize: 10.5,
+                    color: addedThisSession > 0
+                        ? Colors.green.shade700
+                        : Colors.grey),
+              ),
+            ]),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(dlgCtx, false),
+                child: const Text('Done')),
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppConstants.goldColor,
+                side: BorderSide(
+                    color: AppConstants.goldColor.withValues(alpha: 0.5)),
+              ),
+              icon: const Icon(Icons.add_comment_rounded, size: 16),
+              label: const Text('Add comment'),
+              onPressed: () async {
+                final name = nameCtrl.text.trim();
+                final text = textCtrl.text.trim();
+                if (name.isEmpty) {
+                  setDlgState(() => inlineError = 'Enter the commenter username');
+                  return;
+                }
+                if (text.isEmpty) {
+                  setDlgState(() => inlineError = 'Enter the comment text');
+                  return;
+                }
+                setDlgState(() => inlineError = null);
+                try {
+                  await _sb.rpc('admin_add_custom_comment', params: {
+                    'p_post_id': postId,
+                    'p_username': name,
+                    'p_content': text,
+                  });
+                  addedThisSession++;
+                  textCtrl.clear(); // stay in the dialog → quick multi-add
+                  setDlgState(() {});
+                } catch (e) {
+                  setDlgState(() => inlineError =
+                      e.toString().replaceFirst(RegExp(r'^\w+\('), '').replaceFirst(RegExp(r'\)$'), ''));
+                }
+              },
             ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: countCtrl,
-            keyboardType: TextInputType.number,
-            decoration: const InputDecoration(
-                labelText: 'How many comments to add'),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Ghost comments appear on the post like normal comments but are tracked separately and removed by Reset.',
-            style: GoogleFonts.dmSans(fontSize: 10.5, color: Colors.grey),
-          ),
-        ]),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancel')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-                backgroundColor: AppConstants.goldColor,
-                foregroundColor: Colors.black),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Add'),
-          ),
-        ],
+          ],
+        ),
       ),
     );
-    if (ok != true || !mounted) return;
-
-    final count = _parseCount(countCtrl.text);
-    if (count <= 0) {
-      _toast('Enter a positive number', error: true);
-      return;
-    }
-
-    setState(() => _applying = true);
-    try {
-      await _sb.rpc('admin_add_ghost_comments',
-          params: {'p_post_id': postId, 'p_count': count});
-      _toast('$count ghost comments added');
+    if (ok == null || !mounted) return; // Done pressed (or dismissed)
+    if (addedThisSession > 0) {
+      _toast('$addedThisSession comment${addedThisSession == 1 ? '' : 's'} added — visible on the post now');
       await _refreshAfterMutation();
-    } catch (e) {
-      _toast('Action failed: $e', error: true);
-    } finally {
-      if (mounted) setState(() => _applying = false);
     }
   }
 
@@ -536,11 +588,21 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
     }
   }
 
+  /// Revision 2 — Reset ALL now demands the admin to TYPE the exact word
+  /// DELETE before the destructive button unlocks. The simple tap-confirm
+  /// dialog was too easy to hit by accident for a platform-wide reset.
+  ///
+  ///   • The dialog explains everything that will be permanently removed.
+  ///   • The confirm button stays disabled until the typed text matches
+  ///     "DELETE" exactly (case-sensitive, trimmed).
+  ///   • Only admin-added engagement is removed — genuine user engagement is
+  ///     never modified (enforced server-side by admin_reset_all_engagement,
+  ///     which also writes a full reset record into admin_injections).
   Future<void> _resetAll() async {
-    final confirmed = await _confirmDangerDialog(
-      title: 'Reset ALL added engagement?',
+    final confirmed = await _confirmDeleteTextDialog(
+      title: 'Reset ALL admin engagement?',
       body:
-          'Every admin-added follower, like, view and ghost comment across the whole platform will be removed and all original values restored. Genuine user engagement is never modified. This cannot be undone.',
+          'All admin-added followers, likes, views and comments across the whole platform will be PERMANENTLY removed and every original value restored.\n\nGenuine user engagement is never touched. A full reset record will be written to the admin history. This action cannot be undone.\n\nType DELETE below to confirm.',
       confirmLabel: 'Reset everything',
     );
     if (confirmed != true || !mounted) return;
@@ -556,6 +618,73 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
       if (mounted) setState(() => _applying = false);
     }
   }
+
+  /// Revision 2 — destructive confirmation that requires typing the exact
+  /// word DELETE. The final button enables ONLY on an exact match.
+  Future<bool?> _confirmDeleteTextDialog(
+      {required String title,
+      required String body,
+      required String confirmLabel}) {
+    const requiredWord = 'DELETE';
+    final ctrl = TextEditingController();
+    return showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          backgroundColor: col_surface(),
+          title: Text(title,
+              style: GoogleFonts.playfairDisplay(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.redAccent)),
+          content: Column(mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(body,
+                style: GoogleFonts.dmSans(fontSize: 12.5, height: 1.5)),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctrl,
+              autofocus: true,
+              keyboardType: TextInputType.text,
+              textCapitalization: TextCapitalization.characters,
+              onChanged: (_) => setDlgState(() {}),
+              style: GoogleFonts.dmSans(
+                  fontWeight: FontWeight.bold, letterSpacing: 2),
+              decoration: InputDecoration(
+                hintText: 'Type DELETE',
+                counterText: '',
+                filled: true,
+                border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10)),
+              ),
+            ),
+          ]),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel')),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                  backgroundColor:
+                      ctrl.text.trim() == requiredWord
+                          ? Colors.redAccent
+                          : Colors.redAccent.withValues(alpha: 0.3),
+                  foregroundColor: Colors.white),
+              // Exact-word gate: only the verbatim word DELETE unlocks it.
+              onPressed: ctrl.text.trim() == requiredWord
+                  ? () => Navigator.pop(ctx, true)
+                  : null,
+              child: Text(confirmLabel),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Color col_surface() => Theme.of(context).colorScheme.surface;
 
   Future<bool?> _confirmDangerDialog(
       {required String title,
@@ -944,7 +1073,7 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
           _statPill(col, 'Views',
               '${_fmt(post['real_views'])} + ${_fmt(post['added_views'])} = ${_fmt(post['total_views'])}'),
           const SizedBox(width: 8),
-          _statPill(col, 'Ghost comments', _fmt(post['ghost_comments'])),
+          _statPill(col, 'Added comments', _fmt(post['ghost_comments'])),
         ]),
         const SizedBox(height: 10),
         Row(children: [
@@ -1001,7 +1130,7 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
               onPressed:
                   _applying ? null : () => _ghostCommentsDialog(post),
               icon: const Icon(Icons.chat_bubble_outline_rounded, size: 15),
-              label: Text('Ghost comments',
+              label: Text('Add comments',
                   maxLines: 1, overflow: TextOverflow.ellipsis,
                   style: GoogleFonts.dmSans(fontSize: 11.5)),
             ),
@@ -1067,7 +1196,7 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
                         color: col.text)),
                 const SizedBox(height: 2),
                 Text(
-                    'Restores every account and post platform-wide to its original engagement values. Genuine engagement is never modified.',
+                    'Restores every account and post platform-wide to its original engagement values. Genuine engagement is never modified. Requires typing DELETE to confirm.',
                     style: GoogleFonts.dmSans(
                         fontSize: 10.5, color: col.muted, height: 1.4)),
               ]),

@@ -77,6 +77,8 @@ class _DmChatScreenState extends State<DmChatScreen> {
   bool? _peerIsGold;
   bool _iAmGold = false;
   bool _iAmAdmin = false;
+  // Track a video call in flight so double-taps cannot start two calls.
+  bool _startingCall = false;
   // Shabdika 3.0 — the DM daily-limit Gold upsell card (requirement 2B):
   // shown IN-CHAT when a send fails with DM_LIMIT_REACHED (never a plain
   // snackbar), dismissed manually or hidden after a successful send.
@@ -401,6 +403,14 @@ class _DmChatScreenState extends State<DmChatScreen> {
         _iAmAdmin = admin;
       });
     } catch (_) {}
+  }
+
+  /// Revision 2 — ensures the gold/admin flags are FRESH before any video
+  /// gate decision. Always fetches once (3 cheap RPCs): the bootstrap load
+  /// may still be in flight when the user taps, and a membership can have
+  /// started since the chat opened. Stale defaults must never mis-gate.
+  Future<void> _ensureGoldStatuses() async {
+    await _loadGoldStatuses();
   }
 
   void _onMessageDeleted(String messageId) {
@@ -1035,7 +1045,16 @@ class _DmChatScreenState extends State<DmChatScreen> {
   /// Start a 1:1 video call (Gold feature). Client dialogs mirror the
   /// server-side trigger guards (trg_voice_calls_gold) for snappy UX; the
   /// server remains the authority and its error prefixes are mapped below.
+  ///
+  /// Revision 2 permission matrix (verified against the server trigger):
+  ///   | Account type            | Video calling                            |
+  ///   | Admin                   | Full access — NEVER an upgrade popup     |
+  ///   | Active Shabdika Gold    | Full access — NEVER an upgrade popup     |
+  ///   | Ordinary user           | Gold upgrade popup                       |
+  ///   | Gold → ordinary peer    | "both users" explanation + notify option |
+  ///   | Gold → Gold             | Video call starts                        |
   Future<void> _startVideoCall() async {
+    if (_startingCall) return; // no double-tap double calls
     if (_iBlockedThem || _theyBlockedMe) {
       _toast('Call not available');
       return;
@@ -1043,8 +1062,16 @@ class _DmChatScreenState extends State<DmChatScreen> {
     final uid = _chat.currentUid;
     if (uid == null) return;
 
-    // Gate 1 — I lack Gold: beautiful upgrade popup (admins bypass).
-    if (!_iAmGold) {
+    // Refresh Gold/admin statuses first — the bootstrap load is async and
+    // a membership can also have started since the chat opened (user just
+    // returned from the Gold screen). Stale flags must never mis-gate.
+    await _ensureGoldStatuses();
+    if (!mounted) return;
+
+    // Gate 1 — I lack Gold: upgrade popup. ADMINS ALWAYS BYPASS (full Gold
+    // privileges without a subscription — the server trigger agrees:
+    // is_platform_admin_uid passes assert_video_call_allowed).
+    if (!_iAmGold && !_iAmAdmin) {
       _showVideoGoldRequiredDialog();
       return;
     }
@@ -1054,6 +1081,7 @@ class _DmChatScreenState extends State<DmChatScreen> {
       _showPeerNotGoldDialog();
       return;
     }
+    _startingCall = true;
 
     // Same pre-flight as voice calls: calls privacy + mic permission + limits.
     final peer = await SupabaseService.instance.getUserProfile(_conv.otherUid);
@@ -1111,6 +1139,8 @@ class _DmChatScreenState extends State<DmChatScreen> {
         _toast('Couldn\'t start the call — please try again in a moment',
             error: true);
       }
+    } finally {
+      _startingCall = false;
     }
   }
 
@@ -1164,9 +1194,14 @@ class _DmChatScreenState extends State<DmChatScreen> {
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12)),
             ),
-            onPressed: () {
+            onPressed: () async {
               Navigator.pop(ctx);
-              GoldScreen.show(context);
+              // Revision 2 — WAIT for the Gold screen to close, then refresh
+              // the statuses so a subscriber returning from a successful
+              // purchase can start video calls immediately (no stale popup).
+              await GoldScreen.show(context);
+              if (!mounted) return;
+              unawaited(_loadGoldStatuses());
             },
             child: Text('Upgrade to Gold',
                 style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
@@ -1176,9 +1211,13 @@ class _DmChatScreenState extends State<DmChatScreen> {
     );
   }
 
-  /// EXACT dialog copy for “peer lacks Gold”.
+  /// Revision 2 — EXACT copy for “peer lacks Gold” + a real invite option:
+  /// “Notify them” sends a friendly DM explaining that video calling needs
+  /// Shabdika Gold on both sides, so the other user clearly learns WHY the
+  /// call cannot start and how to unlock it.
   void _showPeerNotGoldDialog() {
     final col = AppColors.of(context);
+    final peerName = _peerName ?? 'This writer';
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1200,10 +1239,10 @@ class _DmChatScreenState extends State<DmChatScreen> {
             ),
             const SizedBox(height: 16),
             Text(
-              'Video calling is available only when both users have an active Shabdika Gold subscription.',
+              'You have an active Shabdika Gold subscription, but the person you\'re trying to call does not have Shabdika Gold. Both users must have an active Gold subscription to start a video call.',
               textAlign: TextAlign.center,
               style: GoogleFonts.dmSans(
-                  fontSize: 15,
+                  fontSize: 14.5,
                   fontWeight: FontWeight.bold,
                   color: col.text,
                   height: 1.4),
@@ -1212,21 +1251,51 @@ class _DmChatScreenState extends State<DmChatScreen> {
         ),
         actionsAlignment: MainAxisAlignment.center,
         actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text('Not now',
+                style: GoogleFonts.dmSans(color: col.muted)),
+          ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: col.ink,
-              foregroundColor: Colors.white,
+              backgroundColor: AppConstants.goldColor,
+              foregroundColor: Colors.black,
               elevation: 0,
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12)),
             ),
-            onPressed: () => Navigator.pop(ctx),
-            child: Text('Okay',
+            onPressed: () async {
+              Navigator.pop(ctx);
+              await _notifyPeerToGetGold(peerName);
+            },
+            child: Text('Notify $peerName',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
           ),
         ],
       ),
     );
+  }
+
+  /// Sends the video-call Gold invite as a normal DM (visible in the
+  /// existing chat thread). Best-effort: DM limits / pending conversations
+  /// degrade to a gentle toast, never a crash.
+  Future<void> _notifyPeerToGetGold(String peerName) async {
+    const invite = 'Hi! I tried to start a video call with you on Shabdika. '
+        'Video calling needs an active Shabdika Gold subscription for both '
+        'users — grab Shabdika Gold from the app, and we can video call '
+        'right away! ✨';
+    try {
+      await _chat.sendDm(_conv.id, invite);
+      if (!mounted) return;
+      _toast('Invite sent to $peerName');
+    } catch (e) {
+      debugPrint('notifyPeerToGetGold: $e');
+      if (!mounted) return;
+      _toast('Couldn\'t send the invite — try again in a moment',
+          error: true);
+    }
   }
 
   /// Shabdika 3.0 — requirement 2B: the DM-limit upgrade card. Gold-bordered,

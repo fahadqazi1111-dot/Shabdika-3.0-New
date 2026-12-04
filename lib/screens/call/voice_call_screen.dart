@@ -172,8 +172,31 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
       } else if (!_call.isActive) {
         // Defensive: row already finished before we subscribed (stale tap).
         _finish(_call.status);
+      } else if (_isVideo && _iAmCaller && _state == CallUiState.ringing) {
+        // Revision 2 — the video CALLER opens the camera + engine while the
+        // phone is still ringing, so the local preview is visible from the
+        // very first second: the call is unmistakably a VIDEO call, never a
+        // silent voice downgrade. Voice calls keep the exact old timing.
+        _startEngineEarly();
       }
     });
+  }
+
+  /// Revision 2 — early engine start for the video caller (ringing phase).
+  /// A mic/camera failure cancels the ringing call with a clear message
+  /// instead of silently degrading to audio-only.
+  Future<void> _startEngineEarly() async {
+    try {
+      await _startEngine();
+    } catch (e) {
+      debugPrint('early video engine: $e');
+      if (!mounted || _finished) return;
+      _endCallOnServer(VoiceCallService.reasonCancelled);
+      _finishWithText('Camera & microphone are required for video calls.');
+      return;
+    }
+    if (!mounted || _finished) return;
+    setState(() {}); // rebuild → local preview PiP appears
   }
 
   @override
@@ -492,10 +515,10 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
         _localVideoView = await engine.createCanvasView((viewId) {
           _localViewId = viewId;
           // Platform-view mode: the id arrives on mount — start the preview
-          // here if the engine is already publishing.
-          if (_engineStarted &&
-              !_localPreviewStarted &&
-              _state == CallUiState.connected) {
+          // here if the engine is already publishing. Revision 2: the video
+          // CALLER publishes while still ringing, so the preview no longer
+          // waits for the connected state — any pre-accept frame shows live.
+          if (_engineStarted && !_localPreviewStarted) {
             _startLocalPreview();
           }
         });
@@ -760,11 +783,43 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
                     child: (_isVideo && _state == CallUiState.connected)
                         // Shabdika 3.0 — live video stage (remote fill + local PiP)
                         ? _videoStage()
-                        : Column(
+                        // Revision 2 — ringing/connecting: the avatar stage
+                        // (voice unchanged) PLUS a live local-camera PiP for
+                        // the video caller, proving the video interface is
+                        // open before the peer even accepts.
+                        : Stack(
                             children: [
-                              const Spacer(),
-                              _centerStage(),
-                              const Spacer(),
+                              Column(
+                                children: [
+                                  const Spacer(),
+                                  _centerStage(),
+                                  const Spacer(),
+                                ],
+                              ),
+                              if (_isVideo &&
+                                  _iAmCaller &&
+                                  _cameraOn &&
+                                  _localVideoView != null &&
+                                  (_state == CallUiState.ringing ||
+                                      _state == CallUiState.connecting))
+                                Positioned(
+                                  right: 0,
+                                  bottom: 10,
+                                  child: Container(
+                                    width: 96,
+                                    height: 130,
+                                    decoration: BoxDecoration(
+                                      color: Colors.black,
+                                      borderRadius: BorderRadius.circular(14),
+                                      border: Border.all(
+                                          color: AppConstants.goldColor
+                                              .withValues(alpha: 0.45),
+                                          width: 1.4),
+                                    ),
+                                    clipBehavior: Clip.antiAlias,
+                                    child: _localVideoView!,
+                                  ),
+                                ),
                             ],
                           ),
                   ),
@@ -780,29 +835,54 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
 
   /// Top status pill — state label only. The 1Hz countdown/duration live in
   /// the ticker widgets below; this never rebuilds per second on its own.
+  /// Revision 2 — video calls are explicitly branded "Video call" in EVERY
+  /// state so the interface can never be mistaken for (or silently downgraded
+  /// to) a voice call.
   Widget _headerPill() {
-    final label = _state == CallUiState.ringing
-        ? (_iAmCaller ? 'Ringing…' : 'Incoming call')
-        : _state == CallUiState.connecting
-            ? 'Connecting…'
-            : _state == CallUiState.connected
-                ? 'Connected'
-                : 'Call ended';
+    final String base;
+    switch (_state) {
+      case CallUiState.ringing:
+        base = _iAmCaller ? 'Ringing…' : 'Incoming call';
+        break;
+      case CallUiState.connecting:
+        base = 'Connecting…';
+        break;
+      case CallUiState.connected:
+        base = 'Connected';
+        break;
+      case CallUiState.ended:
+        base = 'Call ended';
+        break;
+    }
+    final label = _isVideo ? 'Video call · $base' : base;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.08),
+        color: _isVideo
+            ? Colors.white.withValues(alpha: 0.10)
+            : Colors.white.withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(20),
+        border: _isVideo
+            ? Border.all(
+                color: AppConstants.goldColor.withValues(alpha: 0.45))
+            : null,
       ),
-      child: Text(
-        label,
-        style: GoogleFonts.dmSans(
-          fontSize: 12,
-          fontWeight: FontWeight.bold,
-          letterSpacing: 1.2,
-          color: Colors.white70,
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        if (_isVideo) ...[
+          const Icon(Icons.videocam_rounded,
+              size: 14, color: AppConstants.goldColor),
+          const SizedBox(width: 6),
+        ],
+        Text(
+          label,
+          style: GoogleFonts.dmSans(
+            fontSize: 12,
+            fontWeight: FontWeight.bold,
+            letterSpacing: 1.2,
+            color: _isVideo ? Colors.white : Colors.white70,
+          ),
         ),
-      ),
+      ]),
     );
   }
 
@@ -844,12 +924,34 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
           ),
         ),
         const SizedBox(height: 10),
+        // Revision 2 — video calls announce themselves here too.
+        if (_isVideo &&
+            (_state == CallUiState.ringing || _state == CallUiState.connecting))
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Container(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+              decoration: BoxDecoration(
+                color: AppConstants.goldColor.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(99),
+                border: Border.all(
+                    color: AppConstants.goldColor.withValues(alpha: 0.45)),
+              ),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                const Icon(Icons.videocam_rounded,
+                    size: 13, color: AppConstants.goldColor),
+                const SizedBox(width: 5),
+                Text('Video call',
+                    style: GoogleFonts.dmSans(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: AppConstants.goldColor)),
+              ]),
+            ),
+          ),
         Text(
-          _state == CallUiState.ringing
-              ? (_iAmCaller ? 'Calling $_peerName…' : '$_peerName is calling…')
-              : _state == CallUiState.connecting
-                  ? 'Connecting…'
-                  : 'Talk heart-to-heart, in your own voice',
+          _videoSubtitle(),
           textAlign: TextAlign.center,
           style: GoogleFonts.dmSans(fontSize: 14.5, color: Colors.white70),
         ),
@@ -862,6 +964,24 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
           ),
       ],
     );
+  }
+
+  /// Revision 2 — state subtitle; video calls get video-specific wording so
+  /// the ringing/connecting UI is clearly NOT the voice call UI.
+  String _videoSubtitle() {
+    final name = _peerName.isEmpty ? 'Writer' : _peerName;
+    switch (_state) {
+      case CallUiState.ringing:
+        return _isVideo
+            ? (_iAmCaller ? 'Starting video call with $name…' : '$name is video calling…')
+            : (_iAmCaller ? 'Calling $name…' : '$name is calling…');
+      case CallUiState.connecting:
+        return _isVideo ? 'Connecting video…' : 'Connecting…';
+      default:
+        return _isVideo
+            ? 'See each other, heart to heart'
+            : 'Talk heart-to-heart, in your own voice';
+    }
   }
 
   /// Shabdika 3.0 — CONNECTED video stage: the peer's stream fills the card,

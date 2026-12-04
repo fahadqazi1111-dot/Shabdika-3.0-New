@@ -277,6 +277,16 @@ class _ReelsViewerScreenState extends State<ReelsViewerScreen> {
                           color: Colors.white, size: 24),
                     ),
                     const SizedBox(width: 4),
+                    // Revision 2 — the official Bytes badge sits beside the
+                    // header title (pre-rendered circle with transparent
+                    // corners, so no extra clipping needed).
+                    Image.asset(
+                      'assets/images/bytes_logo.png',
+                      width: 34,
+                      height: 34,
+                      fit: BoxFit.contain,
+                    ),
+                    const SizedBox(width: 10),
                     Text('Bytes',
                         style: GoogleFonts.dmSans(
                             fontSize: 18,

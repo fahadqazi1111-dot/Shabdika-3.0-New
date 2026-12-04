@@ -65,6 +65,10 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
 
   final Set<String> _markedStoryIds = <String>{};
   String? _sentReaction;
+  // Revision 2 — per-story reaction overlay. The heart is a toggle now, so
+  // the stale myReaction from the feed model must NEVER resurrect it when
+  // the user swipes away and back within the same viewing session.
+  final Map<String, String?> _reactionOverrides = <String, String?>{};
   bool _advancing = false;
   bool _reacting = false;
   bool _holding = false; // long-press pause
@@ -118,7 +122,11 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
       return;
     }
     final story = _currentStory;
-    _sentReaction = story.myReaction;
+    // Revision 2 — session-local override wins over the (possibly stale)
+    // feed snapshot so like/unlike state stays in sync while browsing.
+    _sentReaction = _reactionOverrides.containsKey(story.id)
+        ? _reactionOverrides[story.id]
+        : story.myReaction;
     if (story.isExpired) {
       _goNext(); // defensive — the feed already filters expired stories
       return;
@@ -326,18 +334,31 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
 
   // ── Reactions ───────────────────────────────────────────────────────────
 
+  /// Revision 2 — the heart is a REAL TOGGLE now:
+  ///   • first tap  → reaction saved, heart goes red, count +1 (server)
+  ///   • second tap → reaction REMOVED, heart back to white, count -1
+  ///   • other emojis → switch the reaction (still one reaction per viewer)
+  /// State stays synchronised with the server on every path; errors revert
+  /// the optimistic change, so multiple devices always converge.
   Future<void> _react(String emoji) async {
     if (_reacting) return;
     final story = _currentStory;
+    final isUnlike = _sentReaction == emoji;
     setState(() {
       _reacting = true;
-      _sentReaction = emoji;
+      _sentReaction = isUnlike ? null : emoji;
     });
+    _reactionOverrides[story.id] = _sentReaction;
     try {
-      await StoriesService.instance.markViewed(story.id, reaction: emoji);
+      if (isUnlike) {
+        await StoriesService.instance
+            .markViewed(story.id, clearReaction: true);
+      } else {
+        await StoriesService.instance.markViewed(story.id, reaction: emoji);
+      }
     } on StoriesException catch (e) {
       if (!mounted) return;
-      setState(() => _sentReaction = story.myReaction);
+      setState(() => _sentReaction = _reactionOverrides[story.id] = story.myReaction);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(e.message, style: GoogleFonts.dmSans()),
@@ -346,10 +367,10 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
       );
     } catch (_) {
       if (!mounted) return;
-      setState(() => _sentReaction = story.myReaction);
+      setState(() => _sentReaction = _reactionOverrides[story.id] = story.myReaction);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Could not send reaction. Please try again.',
+          content: Text('Could not update the like. Please try again.',
               style: GoogleFonts.dmSans()),
           backgroundColor: Colors.redAccent,
         ),

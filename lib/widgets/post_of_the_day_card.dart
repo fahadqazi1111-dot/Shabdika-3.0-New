@@ -124,8 +124,14 @@ class PostOfTheDayCard extends StatelessWidget {
                                       fontSize: 13.5,
                                       fontWeight: FontWeight.bold,
                                       color: col.text)),
+                              // Revision 2 — the card shows EXACTLY the
+                              // server's featured-window count (likes the
+                              // post collected in the selection window).
+                              // The old fallback to post.likesCount showed
+                              // the ALL-TIME number labelled "today" — a
+                              // wrong count is worse than a small one.
                               Text(
-                                  '${FormatUtil.formatCount(likesToday > 0 ? likesToday : post.likesCount)} likes today',
+                                  '${FormatUtil.formatCount(likesToday)} ${likesToday == 1 ? 'like' : 'likes'} today',
                                   style: GoogleFonts.dmSans(
                                       fontSize: 10.5, color: col.muted)),
                             ]),

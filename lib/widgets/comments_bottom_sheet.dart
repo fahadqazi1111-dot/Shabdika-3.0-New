@@ -16,6 +16,7 @@ import '../screens/home_screen.dart';
 import '../widgets/skeleton_loading.dart';
 import '../utils/format_util.dart';
 import '../utils/sound_util.dart';
+import '../services/translation_service.dart';
 import '../widgets/badge_icon.dart';
 import '../widgets/emoji_picker_grid.dart';
 
@@ -48,6 +49,15 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
   FocusNode _focusNode = FocusNode();
   Map<String, int> _expandedRepliesCount = {};
   final ScrollController _scrollController = ScrollController();
+
+  // Revision 2 — per-comment TRANSLATION state (comment id → translated
+  // text / target label). The original comment is never modified; the
+  // translation renders below it and can be switched or hidden at will.
+  // Same detection + options pipeline as written posts (TranslationService),
+  // so Roman Hindi / Roman Urdu comments are recognised correctly.
+  final Map<String, String> _translations = {};
+  final Map<String, String> _translationLangLabels = {};
+  bool _translating = false;
   bool _showEmojiPicker = false;
   UserModel? _cachedCurrentUser;
   final Map<String, UserModel> _userCache = {};
@@ -298,6 +308,7 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
         !comment.id.startsWith('temp_');
 
     final col = AppColors.of(context);
+    final showingTranslation = _translations[comment.id] != null;
     showModalBottomSheet(
       context: context,
       backgroundColor: col.surface,
@@ -307,6 +318,41 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            // Revision 2 — TRANSLATE is available for EVERY comment (own or
+            // other people's). Small, clean entry consistent with the rest
+            // of this menu; the language options open in a compact sheet.
+            ListTile(
+              leading: Icon(Icons.translate_rounded,
+                  color: AppConstants.goldColor, size: 22),
+              title: Text(showingTranslation ? "Show / change translation" : "Translate",
+                  style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
+              subtitle: Text(
+                showingTranslation
+                    ? "Now showing ${_translationLangLabels[comment.id] ?? 'translation'}"
+                    : "Hindi · Urdu · English · Roman Hindi/Urdu",
+                style: GoogleFonts.dmSans(
+                    fontSize: 11,
+                    color: showingTranslation ? AppConstants.goldColor : Colors.grey),
+              ),
+              onTap: () {
+                Navigator.pop(sheetCtx);
+                _openTranslateSheet(comment);
+              },
+            ),
+            if (showingTranslation)
+              ListTile(
+                leading: const Icon(Icons.visibility_off_outlined, size: 22),
+                title: Text("Hide translation",
+                    style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  setState(() {
+                    _translations.remove(comment.id);
+                    _translationLangLabels.remove(comment.id);
+                  });
+                },
+              ),
+            const Divider(height: 16),
             // Own-comment actions
             if (isSelf) ...[
               ListTile(
@@ -470,6 +516,105 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
         ),
       ),
     );
+  }
+
+  /// Revision 2 — comment translation. Uses the SAME detection + options
+  /// pipeline as written posts: Devanagari → Hindi options, Arabic-Urdu
+  /// script → Urdu options, Roman text → Roman-Hindi/Urdu heuristics (NEVER
+  /// auto-treated as plain English), with a graceful fallback for short or
+  /// mixed comments where detection is uncertain.
+  void _openTranslateSheet(CommentModel comment) {
+    final col = AppColors.of(context);
+    final lang = TranslationService.detect(comment.content);
+    var options = TranslationService.optionsFor(lang);
+    if (options.isEmpty) {
+      // Detection uncertain (very short / heavily mixed comment) — offer all
+      // three meaningful targets so translation is always reachable.
+      options = const [
+        TranslationOption('English', 'en'),
+        TranslationOption('हिन्दी (Hindi)', 'hi'),
+        TranslationOption('اردو (Urdu)', 'ur'),
+      ];
+    }
+
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: col.surface,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (sheetCtx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text('Translate comment',
+                style: GoogleFonts.dmSans(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 15,
+                    color: col.text)),
+            const SizedBox(height: 4),
+            Text(
+              'Detected: ${TranslationService.detectedLabel(lang)}',
+              style: GoogleFonts.dmSans(fontSize: 11.5, color: col.muted),
+            ),
+            const SizedBox(height: 10),
+            ...options.map((opt) => ListTile(
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                  leading: Icon(Icons.translate_rounded,
+                      color: AppConstants.goldColor, size: 20),
+                  title: Text(opt.label,
+                      style: GoogleFonts.dmSans(
+                          fontWeight: FontWeight.bold, fontSize: 14)),
+                  trailing: _translationLangLabels[comment.id] == opt.label &&
+                          _translations[comment.id] != null
+                      ? const Icon(Icons.check_rounded,
+                          color: AppConstants.goldColor, size: 18)
+                      : null,
+                  onTap: () {
+                    Navigator.pop(sheetCtx);
+                    _translateComment(comment, opt);
+                  },
+                )),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _translateComment(
+      CommentModel comment, TranslationOption opt) async {
+    if (_translating) return;
+    setState(() => _translating = true);
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      behavior: SnackBarBehavior.floating,
+      duration: const Duration(seconds: 30),
+      backgroundColor: AppConstants.inkColor,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      content: Text('Translating…', style: GoogleFonts.dmSans()),
+    ));
+    try {
+      final text =
+          await TranslationService.translate(comment.content, opt.targetCode);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      setState(() {
+        _translations[comment.id] = text;
+        _translationLangLabels[comment.id] = opt.label;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: Colors.redAccent,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        content: Text('Translation failed. Please try again.',
+            style: GoogleFonts.dmSans()),
+      ));
+    } finally {
+      if (mounted) setState(() => _translating = false);
+    }
   }
 
   @override
@@ -665,20 +810,56 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
                       const SizedBox(width: 6),
                       Text(TimeUtil.formatNotification(comment.createdAt), style: GoogleFonts.dmSans(fontSize: 11, color: col.muted)),
                       const Spacer(),
-                      if (isSelf ||
-                          (AuthService.instance.currentProfile?.role == 'admin') ||
-                          _isPostOwner)
-                        GestureDetector(
-                          onTap: () => _showCommentOptions(comment),
-                          child: Padding(
-                            padding: const EdgeInsets.only(left: 8.0, bottom: 8.0),
-                            child: Icon(Icons.more_vert, size: 16, color: col.muted),
-                          ),
+                      // Revision 2 — the three-dot menu (with Translate) is
+                      // reachable for EVERY comment now; the entries inside
+                      // stay permission-gated (edit/delete for author, pin
+                      // for owner, moderation for admins).
+                      GestureDetector(
+                        onTap: () => _showCommentOptions(comment),
+                        child: Padding(
+                          padding: const EdgeInsets.only(left: 8.0, bottom: 8.0),
+                          child: Icon(Icons.more_vert, size: 16, color: col.muted),
                         ),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 4),
                   Text(comment.content, style: GoogleFonts.dmSans(fontSize: 14, color: col.text, height: 1.4)),
+                  // Revision 2 — the translated comment renders below the
+                  // original (original preserved verbatim). Compact gold
+                  // card so it reads as an overlay, not a new comment.
+                  if (_translations[comment.id] != null) ...[
+                    const SizedBox(height: 6),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: AppConstants.goldColor.withOpacity(0.07),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                            color: AppConstants.goldColor.withOpacity(0.3)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _translationLangLabels[comment.id] ?? 'Translation',
+                            style: GoogleFonts.dmSans(
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                                letterSpacing: 0.4,
+                                color: AppConstants.goldColor),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            _translations[comment.id]!,
+                            style: GoogleFonts.dmSans(
+                                fontSize: 13.5, color: col.text, height: 1.45),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 8),
                   Row(
                     children: [
