@@ -404,6 +404,17 @@ class _LiveAdminPageState extends State<LiveAdminPage>
             children: [
               _statusPill('YouTube: $ytStatus',
                   ytStatus == 'done' ? Colors.green : Colors.grey),
+              TextButton.icon(
+                onPressed: _busyKey == 'recdel:${s['id']}'
+                    ? null
+                    : () => _deleteRecording(s['id'].toString(),
+                        '${s['title'] ?? 'Live'}'),
+                style: TextButton.styleFrom(foregroundColor: Colors.redAccent),
+                icon: const Icon(Icons.delete_forever_rounded, size: 16),
+                label: Text('Delete',
+                    style: GoogleFonts.dmSans(
+                        fontSize: 12, fontWeight: FontWeight.w800)),
+              ),
               const Spacer(),
               if (recStatus != 'saved' && recStatus != 'none')
                 TextButton.icon(
@@ -420,6 +431,52 @@ class _LiveAdminPageState extends State<LiveAdminPage>
         ],
       ),
     );
+  }
+
+  /// Admin control: permanently delete a recording (row + storage objects).
+  Future<void> _deleteRecording(String sessionId, String title) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Delete recording?',
+            style: GoogleFonts.dmSans(
+                fontWeight: FontWeight.w800, fontSize: 17)),
+        content: Text(
+            '“$title” will be deleted for everyone, including its video, '
+            'thumbnail and stored chunks. This cannot be undone.',
+            style: GoogleFonts.dmSans(fontSize: 13.5)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    setState(() => _busyKey = 'recdel:$sessionId');
+    try {
+      await _sb.rpc('live_recording_delete',
+          params: {'p_session_id': sessionId});
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Recording deleted'),
+            backgroundColor: AppConstants.inkColor));
+      }
+      await _load();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(_friendly(e)), backgroundColor: Colors.redAccent));
+      }
+    }
+    if (mounted) setState(() => _busyKey = '');
   }
 
   Future<void> _recoverRecording(String sessionId) async {

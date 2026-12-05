@@ -151,6 +151,7 @@ class LiveService {
 
   /// Sessions whose recording is waiting to be turned into an in-app
   /// recording (main host view — used by the Recordings screen restore card).
+  /// Attempts the host dismissed with the ✕ button stay hidden forever.
   Future<List<LiveSession>> myRecoverableRecordings() async {
     final uid = currentUid;
     if (uid == null) return [];
@@ -160,6 +161,7 @@ class LiveService {
           .select()
           .eq('host_uid', uid)
           .inFilter('recording_status', ['stopping', 'failed'])
+          .eq('recording_dismissed', false)
           .order('ended_at', ascending: false, nullsFirst: false)
           .limit(10);
       return (rows as List)
@@ -167,6 +169,70 @@ class LiveService {
           .toList();
     } catch (e) {
       debugPrint('LiveService.myRecoverableRecordings: $e');
+      return [];
+    }
+  }
+
+  /// Permanently dismiss a failed / waiting-to-be-saved recording attempt.
+  /// The row stays in the database but never reappears on the Recordings
+  /// screen (refresh, app restart, reinstall — server-side flag).
+  Future<bool> dismissRecording(String sessionId) async {
+    try {
+      await _sb.rpc('live_recording_dismiss',
+          params: {'p_session_id': sessionId});
+      return true;
+    } catch (e) {
+      debugPrint('LiveService.dismissRecording: $e');
+      return false;
+    }
+  }
+
+  /// Delete a recording outright — the host can delete their own, an app
+  /// admin any recording. Removes the video, thumbnail and chunk files from
+  /// storage (server-side) and the session row itself.
+  Future<bool> deleteRecording(String sessionId) async {
+    try {
+      await _sb.rpc('live_recording_delete',
+          params: {'p_session_id': sessionId});
+      return true;
+    } catch (e) {
+      debugPrint('LiveService.deleteRecording: $e');
+      return false;
+    }
+  }
+
+  /// Persist a thumbnail for an older saved recording (client-side frame
+  /// extraction backfill — the host or an admin may update their recording).
+  Future<bool> setRecordingThumbnail(String sessionId, String thumbUrl) async {
+    try {
+      await _sb.rpc('live_recording_set_thumbnail', params: {
+        'p_session_id': sessionId,
+        'p_thumb_url': thumbUrl,
+      });
+      return true;
+    } catch (e) {
+      debugPrint('LiveService.setRecordingThumbnail: $e');
+      return false;
+    }
+  }
+
+  /// Saved recordings of one host — powers the profile "Podcast" tab.
+  Future<List<LiveSession>> hostSavedRecordings(String hostUid,
+      {int limit = 60}) async {
+    try {
+      final rows = await _sb
+          .from('live_sessions')
+          .select()
+          .eq('host_uid', hostUid)
+          .eq('recording_status', 'saved')
+          .not('video_url', 'is', null)
+          .order('ended_at', ascending: false, nullsFirst: false)
+          .limit(limit);
+      return (rows as List)
+          .map((r) => LiveSession.fromMap(Map<String, dynamic>.from(r)))
+          .toList();
+    } catch (e) {
+      debugPrint('LiveService.hostSavedRecordings: $e');
       return [];
     }
   }

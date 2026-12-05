@@ -36,6 +36,9 @@ import '../widgets/golden_badge.dart'; // Shabdika Gold — golden tick
 import '../widgets/birthday_balloons_overlay.dart'; // Shabdika 3.0 — birthday
 import '../services/stories_service.dart';
 import '../screens/stories/story_viewer_screen.dart';
+import '../services/live_service.dart'; // Shabdika 3.0 — profile Podcast tab
+import '../models/live_session_models.dart'; // Shabdika 3.0 — Podcast tab
+import '../screens/live/live_recording_viewer_screen.dart'; // Podcast tab player
 import 'profile/profile_photo_viewer.dart';
 import 'create/pinned_posts_manager_sheet.dart'; // Task 58: pinned posts
 
@@ -270,8 +273,8 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     if (_targetUid == null) return;
     _isOwner = _targetUid == currentUid;
     // Task 63 — separate Posts / Reels tabs (Instagram-style): everyone gets
-    // Posts + Reels + Reposts; owners keep Private / Drafts / Saved too.
-    _tabController = TabController(length: _isOwner ? 6 : 3, vsync: this);
+    // Podcast + Posts + Reels + Reposts; owners keep Private / Drafts / Saved.
+    _tabController = TabController(length: _isOwner ? 7 : 4, vsync: this);
     _tabController!.addListener(() {
       if (_isSelectionMode && _tabController!.indexIsChanging && mounted) {
         setState(() { _isSelectionMode = false; _selectedPostIds.clear(); });
@@ -1402,16 +1405,21 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                 : TabBarView(
               controller: _tabController!,
               children: [
+                // Shabdika 3.0 — Podcast tab: this host's podcast recordings.
+                _buildPodcastGrid(_targetUid!),
                 // Task 63 — Posts tab: everything EXCEPT reels.
                 (!_isOwner && user.isPrivate)
                     ? _buildPrivacyGatedGrid()
                     : _buildInstagramGrid(_targetUid!,
-                        privacy: 'public', excludeReels: true),
+                        privacy: 'public',
+                        excludeReels: true,
+                        includeCollab: true),
                 // Task 63 — Bites tab (formerly Reels): bites only.
                 _buildInstagramGrid(_targetUid!,
                     privacy: 'public',
                     postType: 'reel',
-                    emptyLabel: 'No Bytes yet'),
+                    emptyLabel: 'No Bytes yet',
+                    includeCollab: true),
                 _buildRepostsGrid(_targetUid!),
                 if (_isOwner) ...[
                   _buildInstagramGrid(_targetUid!, privacy: 'private'),
@@ -2148,6 +2156,8 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
         labelColor: AppConstants.inkColor,
         unselectedLabelColor: Colors.grey.shade400,
         tabs: [
+          // Shabdika 3.0 — Podcast tab (recordings, sits above Posts).
+          const Tab(icon: Icon(Icons.podcasts_rounded, size: 22)),
           const Tab(icon: Icon(Icons.grid_on_rounded, size: 22)),
           // Task 63 — dedicated Bites tab (Shabdika 3.0 rename from Reels).
           const Tab(icon: Icon(Icons.bolt_rounded, size: 22)),
@@ -2179,10 +2189,231 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     if (mounted) setState(() => _pinnedPosts = posts);
   }
 
+  /// Shabdika 3.0 — Podcast tab: the podcast recordings this user hosted,
+  /// above the Posts grid. Owners (and admins) can delete their recordings
+  /// right from here; everyone else can watch them.
+  /// Stable (refreshable) future for the profile Podcast tab so deletions
+  /// can invalidate it without re-triggering on every rebuild.
+  Future<List<LiveSession>>? _podcastFuture;
+  String? _podcastFutureUid;
+
+  Future<List<LiveSession>> _podcastFutureFor(String uid) {
+    if (_podcastFutureUid != uid || _podcastFuture == null) {
+      _podcastFutureUid = uid;
+      _podcastFuture = LiveService.instance.hostSavedRecordings(uid);
+    }
+    return _podcastFuture!;
+  }
+
+  Widget _buildPodcastGrid(String uid) {
+    final col = AppColors.of(context);
+    return FutureBuilder<List<LiveSession>>(
+      future: _podcastFutureFor(uid),
+      builder: (context, snap) {
+        if (snap.connectionState == ConnectionState.waiting) {
+          return const Center(
+              child: CircularProgressIndicator(color: AppConstants.goldColor));
+        }
+        final recs = snap.data ?? const <LiveSession>[];
+        if (recs.isEmpty) {
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(40),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.podcasts_rounded,
+                      size: 56, color: col.ink.withValues(alpha: 0.25)),
+                  const SizedBox(height: 16),
+                  Text('No podcasts yet',
+                      style: GoogleFonts.dmSans(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w800,
+                          color: col.text)),
+                  const SizedBox(height: 6),
+                  Text(
+                      _isOwner
+                          ? 'Host or join a video podcast — the recording appears here.'
+                          : 'Recordings hosted by this writer will appear here.',
+                      textAlign: TextAlign.center,
+                      style: GoogleFonts.dmSans(
+                          fontSize: 13, color: col.muted)),
+                ],
+              ),
+            ),
+          );
+        }
+        final canDelete =
+            _isOwner || AuthService.instance.currentProfile?.role == 'admin';
+        return GridView.builder(
+          padding: const EdgeInsets.fromLTRB(12, 14, 12, 100),
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 2,
+              mainAxisSpacing: 12,
+              crossAxisSpacing: 12,
+              childAspectRatio: 0.78),
+          itemCount: recs.length,
+          itemBuilder: (context, i) => _podcastCard(col, recs[i], canDelete),
+        );
+      },
+    );
+  }
+
+  Widget _podcastCard(AppColors col, LiveSession s, bool canDelete) {
+    final date = s.endedAt ?? s.startedAt;
+    final dateLabel =
+        date == null ? '' : DateFormat('d MMM · hh:mm a').format(date);
+    return GestureDetector(
+      onTap: () => Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => LiveRecordingViewerScreen(
+            recordings: [s],
+            initialIndex: 0,
+          ),
+        ),
+      ),
+      child: Container(
+        decoration: BoxDecoration(
+          color: col.surface,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: col.border),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (s.thumbnailUrl != null && s.thumbnailUrl!.isNotEmpty)
+                    SoulfulImage(imageUrl: s.thumbnailUrl, fit: BoxFit.cover)
+                  else
+                    Container(
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [Color(0xFF3B1D5E), Color(0xFF8B5CF6)],
+                        ),
+                      ),
+                      child: Center(
+                        child: Icon(Icons.podcasts_rounded,
+                            size: 44,
+                            color: Colors.white.withValues(alpha: 0.55)),
+                      ),
+                    ),
+                  Center(
+                    child: Container(
+                      width: 42,
+                      height: 42,
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.45),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(Icons.play_arrow_rounded,
+                          color: Colors.white, size: 30),
+                    ),
+                  ),
+                  if (canDelete)
+                    Positioned(
+                      right: 6,
+                      top: 6,
+                      child: GestureDetector(
+                        onTap: () => _deleteMyPodcast(s),
+                        child: Container(
+                          width: 28,
+                          height: 28,
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.55),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(Icons.delete_forever_rounded,
+                              size: 16, color: Colors.white),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(s.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.dmSans(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: col.text)),
+                  const SizedBox(height: 3),
+                  Text(
+                      '${s.recordingDurationSeconds != null && s.recordingDurationSeconds! > 0 ? '${s.recordingDurationSeconds! ~/ 60}m · ' : ''}$dateLabel',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.dmSans(
+                          fontSize: 11, color: col.muted)),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Delete one of my podcast recordings (owner or admin) — mirrors the
+  /// Recordings screen flow and calls the same server RPC.
+  Future<void> _deleteMyPodcast(LiveSession s) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Delete podcast?',
+            style: GoogleFonts.dmSans(
+                fontWeight: FontWeight.w800, fontSize: 17)),
+        content: Text(
+            '“${s.title}” will be deleted for everyone, including its video '
+            'and thumbnail. This cannot be undone.',
+            style: GoogleFonts.dmSans(fontSize: 13.5)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final ok = await LiveService.instance.deleteRecording(s.id);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(ok
+          ? 'Podcast deleted'
+          : 'Could not delete the podcast — try again later'),
+      backgroundColor: ok ? AppConstants.inkColor : Colors.redAccent,
+    ));
+    if (ok) {
+      final u = _podcastFutureUid;
+      if (u != null) {
+        setState(() =>
+            _podcastFuture = LiveService.instance.hostSavedRecordings(u));
+      }
+    }
+  }
+
   Widget _buildInstagramGrid(String uid,
-      {String? privacy, String? status, String? postType, bool excludeReels = false, String? emptyLabel}) {
+      {String? privacy, String? status, String? postType, bool excludeReels = false, String? emptyLabel, bool includeCollab = false}) {
     final gridKey =
-        '${postType ?? ''}|${excludeReels ? 'no-reel' : ''}|${privacy ?? ''}|${status ?? ''}';
+        '${postType ?? ''}|${excludeReels ? 'no-reel' : ''}|${privacy ?? ''}|${status ?? ''}${includeCollab ? '|collab' : ''}';
     // Task 63 — pinned posts live INSIDE the grid as the FIRST tiles (no more
     // separate strip), so a freshly pinned post really moves to the top for
     // the owner AND visitors. Reel pins surface on the Reels tab, all other
@@ -2198,7 +2429,8 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
         excludeType: excludeReels ? 'reel' : null,
         privacy: privacy,
         status: status,
-        limit: _gridPageSize),
+        limit: _gridPageSize,
+        includeCollab: includeCollab),
       builder: (context, snapshot) {
         final posts = (snapshot.data ?? [])
             .where((p) =>
@@ -2212,12 +2444,12 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
         // Before that the stream's placeholder [] would flash the empty state
         // on slow connections, even when the user has many posts.
         final hydrated = SupabaseService.instance.isCacheHydrated(
-            SupabaseService.userPostsCacheKey(uid,
+            '${SupabaseService.userPostsCacheKey(uid,
                 postType: postType,
                 excludeType: excludeReels ? 'reel' : null,
                 privacy: privacy,
                 status: status,
-                limit: _gridPageSize));
+                limit: _gridPageSize)}${includeCollab ? '|collab' : ''}');
         if (posts.isEmpty &&
             (_gridExtraPosts[gridKey] ?? const <PostModel>[]).isEmpty &&
             // Pinned tiles may still fill the grid even with an empty stream.
@@ -2265,7 +2497,8 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                   privacy: privacy,
                   status: status,
                   postType: postType,
-                  excludeReels: excludeReels);
+                  excludeReels: excludeReels,
+                  includeCollab: includeCollab);
             }
             return false;
           },
@@ -2301,7 +2534,7 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
   /// Shabdika 2.0 — loads the next page of the profile grid when the user
   /// scrolls near the bottom (cursor = offset, deduped by post id).
   Future<void> _loadMoreGridPosts(String gridKey, String uid,
-      {String? privacy, String? status, String? postType, bool excludeReels = false}) async {
+      {String? privacy, String? status, String? postType, bool excludeReels = false, bool includeCollab = false}) async {
     if (_gridLoadingMore[gridKey] ?? false) return;
     if (_gridHasMore[gridKey] == false) return;
     _gridLoadingMore[gridKey] = true;
@@ -2316,6 +2549,7 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
         status: status,
         offset: offset,
         limit: _gridPageSize,
+        includeCollab: includeCollab,
       );
       if (!mounted) return;
       setState(() {

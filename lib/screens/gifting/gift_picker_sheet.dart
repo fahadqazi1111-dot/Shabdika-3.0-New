@@ -7,6 +7,8 @@ import '../../models/commerce_models.dart';
 import '../../services/coin_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/constants.dart';
+import 'not_enough_coins_dialog.dart';
+import 'wallet_screen.dart';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Shabdika 3.0 — Gift picker sheet
@@ -81,9 +83,34 @@ class _GiftPickerSheetState extends State<GiftPickerSheet> {
     });
   }
 
+  /// Jump to the Coin Store, then refresh the balance when the user returns.
+  Future<void> _openCoinStore() async {
+    await Navigator.push(
+        context, MaterialPageRoute(builder: (_) => const WalletScreen()));
+    if (!mounted) return;
+    final wallet = await CoinService.instance.loadWallet();
+    if (!mounted) return;
+    if (wallet != null) setState(() => _balance = wallet.coinBalance);
+  }
+
+  /// True when [error] is a server-side insufficient-balance rejection.
+  bool _isInsufficientError(String error) =>
+      error.toLowerCase().contains('not enough');
+
   Future<void> _send() async {
     final gift = _selected;
     if (gift == null || _sending) return;
+    // Client-side affordability gate — never let a zero-balance wallet try
+    // to send; offer the Coin Store straight away instead.
+    if (_balance < gift.coinCost) {
+      final go = await showNotEnoughCoinsDialog(context,
+          balance: _balance,
+          needed: gift.coinCost,
+          giftLabel: '${gift.emoji} ${gift.name}');
+      if (!mounted) return;
+      if (go) await _openCoinStore();
+      return;
+    }
     setState(() {
       _sending = true;
       _error = null;
@@ -94,8 +121,18 @@ class _GiftPickerSheetState extends State<GiftPickerSheet> {
     if (error != null) {
       setState(() {
         _sending = false;
-        _error = error;
+        _error = _isInsufficientError(error) ? null : error;
       });
+      // Balance went stale between load and send — the server refused the
+      // spend, so surface the Coin Store dialog.
+      if (_isInsufficientError(error)) {
+        final go = await showNotEnoughCoinsDialog(context,
+            balance: _balance,
+            needed: gift.coinCost,
+            giftLabel: '${gift.emoji} ${gift.name}');
+        if (!mounted) return;
+        if (go) await _openCoinStore();
+      }
       return;
     }
     // Refresh wallet — detect a gifter level-up for the celebration.

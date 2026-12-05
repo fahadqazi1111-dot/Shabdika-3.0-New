@@ -1,15 +1,21 @@
 // ignore_for_file: deprecated_member_use
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../../models/post_model.dart';
 import '../../models/user_model.dart'; // Task 63: tag people in stories
+import '../../services/auth_service.dart';
+import '../../services/collab_service.dart';
+import '../../services/email_service.dart';
 import '../../services/stories_service.dart';
 import '../../services/supabase_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/constants.dart';
 import '../../widgets/user_avatar.dart';
+import '../create/collab_picker_sheet.dart';
 import 'story_backgrounds.dart';
 
 /// ─────────────────────────────────────────────────────────────────────────
@@ -18,6 +24,8 @@ import 'story_backgrounds.dart';
 ///   • story text (max 500 chars, live counter)
 ///   • 8 themed gradient backgrounds with a live preview
 ///   • optional link to one of the caller's published posts
+///   • optional collaborators (Shabdika 3.0 — up to 6 writers get a
+///     collaboration invite + branded email after the story is created)
 ///   • Share → StoriesService.createStory → success snackbar → pop(true)
 ///
 /// All authorization lives server-side; failures surface as friendly
@@ -39,6 +47,10 @@ class _CreateStoryScreenState extends State<CreateStoryScreen> {
 
   // Task 63 — Instagram-style tagged people (max 10, like post tags).
   final List<UserModel> _mentions = <UserModel>[];
+
+  // Shabdika 3.0 — Collaboration: picked story collaborators (uids; the
+  // picker sheet caps at 6, invites go out after the story is created).
+  final List<String> _collabUids = <String>[];
 
   bool get _canShare => _textController.text.trim().isNotEmpty && !_sharing;
 
@@ -81,7 +93,7 @@ class _CreateStoryScreenState extends State<CreateStoryScreen> {
     }
     setState(() => _sharing = true);
     try {
-      await StoriesService.instance.createStory(
+      final storyId = await StoriesService.instance.createStory(
         content: content,
         backgroundKey: _backgroundKey,
         linkPostId: _linkedPost?.id,
@@ -94,6 +106,13 @@ class _CreateStoryScreenState extends State<CreateStoryScreen> {
                 })
             .toList(),
       );
+      // Shabdika 3.0 — Collaboration: invite the writers the creator picked
+      // (in-app notification server-side + branded invitation email
+      // client-side). Fire-and-forget: publishing must not fail or stall
+      // because an invite did.
+      if (storyId.isNotEmpty && _collabUids.isNotEmpty) {
+        unawaited(_inviteCollaborators(storyId));
+      }
       if (!mounted) return;
       _snack('Story shared! It will disappear after 24 hours.');
       Navigator.of(context).pop(true);
@@ -105,6 +124,34 @@ class _CreateStoryScreenState extends State<CreateStoryScreen> {
       if (!mounted) return;
       setState(() => _sharing = false);
       _snack('Something went wrong. Please try again.', error: true);
+    }
+  }
+
+  /// Shabdika 3.0 — Collaboration: send one invite per picked collaborator.
+  /// The RPC validates the caller (author only), writes the in-app
+  /// notification and returns the invitee's email; the branded email goes
+  /// out client-side, the same pattern as the post composer. Runs after the
+  /// screen has popped — no setState/context use here.
+  Future<void> _inviteCollaborators(String storyId) async {
+    final me = AuthService.instance.currentProfile;
+    for (final inviteeUid in _collabUids) {
+      if (inviteeUid == StoriesService.instance.currentUid) continue; // skip self
+      final res = await CollabService.instance.inviteCollaborator(
+          targetType: 'story', targetId: storyId, inviteeUid: inviteeUid);
+      if (res == null) continue; // silent — invite failures never surface
+      final email = res.inviteeEmail;
+      if (email != null && email.isNotEmpty) {
+        try {
+          await EmailService.instance.sendCollabInviteEmail(
+            recipientEmail: email,
+            inviteeName: res.inviteeName ?? 'there',
+            inviterName: me?.name ?? res.inviterName ?? 'A Shabdika writer',
+            postTitle: res.targetTitle ?? 'their story',
+          );
+        } catch (e) {
+          debugPrint('CreateStoryScreen._inviteCollaborators email: $e');
+        }
+      }
     }
   }
 
@@ -221,6 +268,94 @@ class _CreateStoryScreenState extends State<CreateStoryScreen> {
     );
   }
 
+  // ── Add collaborators (Shabdika 3.0 — co-created stories) ─────────────
+
+  Future<void> _pickCollaborators() async {
+    _textFocus.unfocus();
+    final picked = await CollabPickerSheet.show(context);
+    if (!mounted) return;
+    setState(() => _collabUids
+      ..clear()
+      // Defensive cap — the picker sheet enforces 6 as well.
+      ..addAll(picked.take(6)));
+  }
+
+  Widget _buildCollabRow(AppColors col) {
+    final picked = _collabUids.isNotEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'ADD COLLABORATORS (OPTIONAL)',
+          style: GoogleFonts.dmSans(
+            fontSize: 11,
+            fontWeight: FontWeight.bold,
+            letterSpacing: 1,
+            color: col.subtext,
+          ),
+        ),
+        const SizedBox(height: 10),
+        GestureDetector(
+          onTap: _pickCollaborators,
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              color: col.surface,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: col.border),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: (picked
+                            ? AppConstants.goldColor
+                            : AppConstants.inkColor)
+                        .withValues(alpha: 0.1),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    Icons.group_add_rounded,
+                    size: 19,
+                    color: picked
+                        ? AppConstants.goldColor
+                        : AppConstants.inkColor.withValues(alpha: 0.75),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    picked
+                        ? '${_collabUids.length} writer${_collabUids.length == 1 ? '' : 's'} will be invited to co-create'
+                        : 'Invite up to 6 writers to co-create this story',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.dmSans(
+                      fontSize: 13.5,
+                      fontWeight: picked ? FontWeight.w600 : FontWeight.w500,
+                      color: picked ? col.text : col.subtext,
+                    ),
+                  ),
+                ),
+                Text(
+                  picked ? '${_collabUids.length}/6' : 'Add',
+                  style: GoogleFonts.dmSans(
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                    color: picked ? AppConstants.goldColor : col.subtext,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   String get _linkedPreviewLabel {
     final post = _linkedPost;
     if (post == null) return '';
@@ -259,6 +394,8 @@ class _CreateStoryScreenState extends State<CreateStoryScreen> {
             _buildLinkRow(col),
             const SizedBox(height: 20),
             _buildMentionRow(col),
+            const SizedBox(height: 20),
+            _buildCollabRow(col),
             const SizedBox(height: 28),
             _buildShareButton(),
           ],

@@ -17,6 +17,7 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'notification_service.dart';
 import 'email_service.dart';
+import 'collab_service.dart'; // Shabdika 3.0 — collaboration invites
 
 class SupabaseService {
   static final SupabaseService instance = SupabaseService._();
@@ -434,10 +435,44 @@ class SupabaseService {
         unawaited(_fanOutNewPostToFollowers(uid, created.id, created.title ?? '',
             postType: created.type));
       }
+      // Shabdika 3.0 — Collaboration: invite the collaborators the creator
+      // picked in the composer (in-app notification server-side + branded
+      // invitation email client-side). Fire-and-forget: publishing must not
+      // fail or stall because an invite did.
+      if (post.pendingCollabUids.isNotEmpty) {
+        unawaited(_inviteCollaborators(created, post.pendingCollabUids, uid));
+      }
       return created;
     } catch (e) {
       print('SupabaseService.createPost: $e');
       throw Exception('Failed to create post: $e');
+    }
+  }
+
+  /// Shabdika 3.0 — Collaboration: send one invite per picked collaborator.
+  /// The RPC validates the caller, writes the in-app notification and returns
+  /// the invitee's email; the branded email goes out client-side (SMTP), the
+  /// same pattern as the live co-host invitation.
+  Future<void> _inviteCollaborators(
+      PostModel post, List<String> inviteeUids, String inviterUid) async {
+    final inviter = await getUserProfile(inviterUid);
+    for (final inviteeUid in inviteeUids) {
+      final res = await CollabService.instance.inviteCollaborator(
+          targetType: 'post', targetId: post.id, inviteeUid: inviteeUid);
+      if (res == null) continue;
+      final email = res.inviteeEmail;
+      if (email != null && email.isNotEmpty) {
+        try {
+          await EmailService.instance.sendCollabInviteEmail(
+            recipientEmail: email,
+            inviteeName: res.inviteeName ?? 'there',
+            inviterName: inviter?.name ?? res.inviterName ?? 'A Shabdika writer',
+            postTitle: res.targetTitle ?? 'their new post',
+          );
+        } catch (e) {
+          debugPrint('SupabaseService._inviteCollaborators email: $e');
+        }
+      }
     }
   }
 
@@ -1217,13 +1252,18 @@ class SupabaseService {
     String? status,
     int offset = 0,
     int limit = 18,
+    bool includeCollab = false,
   }) async {
     try {
       if (!await _canViewUserPosts(uid)) return [];
       var query = _sb.from('posts').select()
-          .eq('author_uid', uid)
           .eq('is_original', true)
           .eq('is_deleted', false);
+      // Shabdika 3.0 — Collaboration: profile grids can also include posts
+      // this user was an ACCEPTED collaborator on (array-contains filter).
+      query = includeCollab
+          ? query.or('author_uid.eq.$uid,collaborator_uids.cs.{$uid}')
+          : query.eq('author_uid', uid);
       // Task 54 — other people never see pending/rejected review posts;
       // the author's own grids include them (blurred with a status badge).
       if (uid != currentUid) {
@@ -1313,9 +1353,9 @@ class SupabaseService {
     }
   }
 
-  Stream<List<PostModel>> getUserPostsStream(String uid, {String? postType, String? excludeType, String? privacy, String? status, int? limit}) {
+  Stream<List<PostModel>> getUserPostsStream(String uid, {String? postType, String? excludeType, String? privacy, String? status, int? limit, bool includeCollab = false}) {
     return _pollStream<List<PostModel>>(
-      cacheKey: userPostsCacheKey(uid, postType: postType, excludeType: excludeType, privacy: privacy, status: status, limit: limit),
+      cacheKey: '${userPostsCacheKey(uid, postType: postType, excludeType: excludeType, privacy: privacy, status: status, limit: limit)}${includeCollab ? '|collab' : ''}',
       defaultValue: [],
       fetch: () async {
         // Block non-followers from fetching posts of a private account.
@@ -1325,9 +1365,13 @@ class SupabaseService {
         // could return under-filled pages whenever drafts / private posts /
         // reposts were interleaved, so grids looked like they "stopped".
         var query = _sb.from('posts').select()
-            .eq('author_uid', uid)
             .eq('is_original', true)
             .eq('is_deleted', false);
+        // Shabdika 3.0 — Collaboration: profile grids can also include posts
+        // this user was an ACCEPTED collaborator on (array-contains filter).
+        query = includeCollab
+            ? query.or('author_uid.eq.$uid,collaborator_uids.cs.{$uid}')
+            : query.eq('author_uid', uid);
         // Task 54 — hide pending/rejected review posts from everyone but the
         // author (same rule as fetchUserPostsPage).
         if (uid != currentUid) {

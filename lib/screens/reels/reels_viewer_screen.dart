@@ -18,6 +18,7 @@ import '../gifting/gift_picker_sheet.dart'; // Shabdika 3.0: gift rail button
 import '../../widgets/age_content_gate.dart'; // Task 54: age gate
 import '../../widgets/reel_download_banner.dart'; // Task 49: global download pill
 import '../../widgets/user_avatar.dart';
+import '../../widgets/collab_avatar_stack.dart'; // Shabdika 3.0: collab avatar stack
 import '../home_screen.dart'; // ProfileScreen
 import '../../utils/time_util.dart'; // Task 58: exact date/time
 import '../create/sound_page_screen.dart'; // Task 58: sound page
@@ -590,6 +591,17 @@ class _ReelPageState extends State<_ReelPage> {
                           ],
                         ),
                       ),
+                      // Shabdika 3.0 — shared avatar stack for collaborative
+                      // Bytes (author + accepted collaborators).
+                      if (post.collaboratorUids.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        CollabAvatarStack(
+                          authorUid: post.authorUid,
+                          authorName: post.authorName,
+                          authorImage: post.authorImage,
+                          collaboratorUids: post.collaboratorUids,
+                        ),
+                      ],
                       if ((post.caption ?? post.title ?? '').trim().isNotEmpty) ...[
                         const SizedBox(height: 8),
                         // Task 58 — expandable Byte description

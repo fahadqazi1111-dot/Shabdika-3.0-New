@@ -15,6 +15,7 @@ import '../../utils/image_util.dart';
 import '../../widgets/user_avatar.dart';
 import '../../data/bgm_catalog.dart'; // Task 60: select audio on finalize reel
 import 'reel_sound_picker_sheet.dart'; // Task 60: all users' reel audios
+import 'collab_picker_sheet.dart'; // Shabdika 3.0: collaboration picker
 
 class FinalizePostScreen extends StatefulWidget {
   final PostModel post;
@@ -77,6 +78,11 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
   
   List<Map<String, dynamic>> _matchingChallenges = [];
   String? _selectedChallengeId;
+
+  // Shabdika 3.0 — Collaboration: uids the creator picked for this post.
+  // Only carried on the finalized PostModel (pendingCollabUids); the invites
+  // themselves fire inside createPost right after the post is inserted.
+  List<String> _collabUids = <String>[];
 
   List<Map<String, dynamic>> _hashtagSuggestions = [];
   List<UserModel> _mentionSuggestions = [];
@@ -697,6 +703,10 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
                 const SizedBox(height: 20),
                 // Task 60 — per-post font style for the caption/description.
                 _buildFontStyleRow(col),
+                // Shabdika 3.0 — Collaboration: pick collaborators for this
+                // post (same bordered-row style as the font/audio rows).
+                const SizedBox(height: 12),
+                _buildCollabRow(col),
                 // Task 60 — "Select audio" on the finalize reel: attach any
                 // user's reel audio from the sounds library.
                 if (widget.post.type == 'reel') ...[
@@ -863,6 +873,70 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
           style: AppFontController.resolveFont(_captionFont, color: col.muted, fontSize: 12),
         ),
         trailing: const Icon(Icons.chevron_right_rounded, color: AppConstants.mutedColor),
+      ),
+    );
+  }
+
+  /// Shabdika 3.0 — Collaboration: opens the multi-select picker pre-filled
+  /// with the current selection (backing out keeps it unchanged).
+  Future<void> _openCollabPicker() async {
+    _captionFocusNode.unfocus();
+    final picked = await CollabPickerSheet.show(context, initialUids: _collabUids);
+    if (!mounted) return;
+    setState(() => _collabUids = picked);
+  }
+
+  /// Shabdika 3.0 — Collaboration row: muted until collaborators are picked.
+  Widget _buildCollabRow(AppColors col) {
+    final hasCollabs = _collabUids.isNotEmpty;
+    return Container(
+      decoration: BoxDecoration(
+        color: col.card,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: hasCollabs
+              ? AppConstants.goldColor.withValues(alpha: 0.55)
+              : col.border,
+        ),
+      ),
+      child: ListTile(
+        onTap: _openCollabPicker,
+        leading: Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: hasCollabs
+                ? AppConstants.goldColor.withValues(alpha: 0.12)
+                : col.surface,
+            shape: BoxShape.circle,
+          ),
+          child: Icon(Icons.group_add_rounded,
+              color: hasCollabs ? AppConstants.goldColor : col.muted, size: 20),
+        ),
+        title: Text('Add Collaborators', style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 14, color: col.text)),
+        subtitle: Text(
+          hasCollabs
+              ? '${_collabUids.length} collaborator${_collabUids.length == 1 ? '' : 's'} — they will be invited after publishing'
+              : 'This content will appear on their profile too',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: GoogleFonts.dmSans(fontSize: 12, color: col.muted),
+        ),
+        trailing: hasCollabs
+            ? Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: AppConstants.goldColor.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  '${_collabUids.length}/6',
+                  style: GoogleFonts.dmSans(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w800,
+                      color: AppConstants.goldColor),
+                ),
+              )
+            : const Icon(Icons.chevron_right_rounded, color: AppConstants.mutedColor),
       ),
     );
   }
@@ -1213,6 +1287,9 @@ class _FinalizePostScreenState extends State<FinalizePostScreen> {
       reviewStatus: (_ageRestricted && _visibility != 'draft') ? 'pending' : null,
       // Task 60 — per-post caption/description font.
       fontStyle: _captionFont,
+      // Shabdika 3.0 — Collaboration: picked uids ride on the finalized
+      // model; createPost sends the invites right after the insert.
+      pendingCollabUids: _collabUids,
     );
 
     // Task 60 — honor a changed audio selection before leaving the screen.

@@ -120,7 +120,9 @@ class LiveSession {
         youtubeStatus: (d['youtube_status'] as String?) ?? 'none',
         youtubeUrl: d['youtube_url'] as String?,
         videoUrl: d['video_url'] as String?,
-        thumbnailUrl: d['thumbnail_url'] as String?,
+        // The live column is `thumb_url` (written by live_recording_complete);
+        // `thumbnail_url` is kept as a defensive fallback.
+        thumbnailUrl: (d['thumb_url'] ?? d['thumbnail_url']) as String?,
         startedAt: _ts(d['started_at']),
         endedAt: _ts(d['ended_at']),
       );

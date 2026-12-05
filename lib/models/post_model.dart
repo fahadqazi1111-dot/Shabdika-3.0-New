@@ -68,6 +68,16 @@ class PostModel {
   final int boostCoinsSpent;
   final String? boostPlanName;
 
+  /// Shabdika 3.0 — Collaboration: uids of users who ACCEPTED a collaboration
+  /// invite on this post (server-maintained by respond_collab_invite; shown
+  /// in the shared avatar stack on cards + included on their profiles).
+  final List<String> collaboratorUids;
+
+  /// Transient ONLY: collaborators the creator just picked in the composer —
+  /// invited via invite_collaborator right after the post is inserted.
+  /// Never serialized in toSupabase.
+  final List<String> pendingCollabUids;
+
   /// Task 60 — transient ONLY: the compressed (pre-mix) local video file kept
   /// by ReelUploadScreen so the finalize step can mix a different audio and
   /// re-upload. Never serialized — lives for this session only.
@@ -128,6 +138,8 @@ class PostModel {
     this.boostViewsTarget = 0,
     this.boostCoinsSpent = 0,
     this.boostPlanName,
+    this.collaboratorUids = const [],
+    this.pendingCollabUids = const [],
   });
 
   /// True while this post/reel has a live boost running.
@@ -188,6 +200,8 @@ class PostModel {
     int? boostViewsTarget,
     int? boostCoinsSpent,
     String? boostPlanName,
+    List<String>? collaboratorUids,
+    List<String>? pendingCollabUids,
   }) {
     return PostModel(
       id: id ?? this.id,
@@ -244,6 +258,8 @@ class PostModel {
       boostViewsTarget: boostViewsTarget ?? this.boostViewsTarget,
       boostCoinsSpent: boostCoinsSpent ?? this.boostCoinsSpent,
       boostPlanName: boostPlanName ?? this.boostPlanName,
+      collaboratorUids: collaboratorUids ?? this.collaboratorUids,
+      pendingCollabUids: pendingCollabUids ?? this.pendingCollabUids,
     );
   }
 
@@ -304,6 +320,7 @@ class PostModel {
       boostViewsTarget: data['boost_views_target'] ?? 0,
       boostCoinsSpent: data['boost_coins_spent'] ?? 0,
       boostPlanName: data['boost_plan_name'],
+      collaboratorUids: List<String>.from(data['collaborator_uids'] ?? const []),
     );
   }
 

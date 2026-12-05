@@ -50,6 +50,7 @@ import '../shop/shop_screen.dart';
 import '../profile/blue_tick_apply_sheet.dart'; // Shabdika 3.0: Blue Tick apply flow
 import '../../widgets/post_of_the_day_card.dart';
 import '../../widgets/birthday_balloons_overlay.dart';
+import '../../widgets/collab_avatar_stack.dart'; // Shabdika 3.0: collab avatar stack
 
 class HomeFeedScreen extends StatefulWidget {
   const HomeFeedScreen({super.key});
@@ -769,7 +770,6 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Expanded(
                         child: _buildRoomTile(
@@ -800,7 +800,6 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
                   ),
                   const SizedBox(height: 12),
                   Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Expanded(
                         child: _buildRoomTile(
@@ -1845,7 +1844,19 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
               ],
             ),
           ),
-          
+
+          // Shabdika 3.0 — shared avatar stack for collaborative posts.
+          if (post.collaboratorUids.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              child: CollabAvatarStack(
+                authorUid: post.authorUid,
+                authorName: post.authorName,
+                authorImage: post.authorImage,
+                collaboratorUids: post.collaboratorUids,
+              ),
+            ),
+
           // Shabdika 3.0 — premium Sponsored tag on boosted posts/Bytes.
           if (_isBoosted(post))
             Container(

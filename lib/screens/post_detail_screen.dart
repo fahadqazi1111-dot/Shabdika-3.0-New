@@ -34,6 +34,7 @@ import 'home_screen.dart';
 import '../widgets/social_post_content.dart';
 import '../widgets/clickable_caption.dart';
 import '../widgets/relative_time_text.dart';
+import '../widgets/collab_avatar_stack.dart'; // Shabdika 3.0: collab avatar stack
 import '../widgets/post_options_sheet.dart';
 import '../services/translation_service.dart'; // Shabdika 3.0 — Translate on profile posts
 
@@ -642,89 +643,105 @@ class _PostDetailBodyState extends State<_PostDetailBody> {
   }
 
   Widget _buildHeader() {
-    return Padding(
-      padding: const EdgeInsets.all(16),
-      child: StreamBuilder<UserModel?>(
-        stream: _authorStream,
-        initialData: _displayAuthorName != 'Writer' ? UserModel(
-          uid: _displayAuthorUid,
-          name: _displayAuthorName,
-          username: _post.authorUsername ?? 'writer',
-          email: _post.authorUsername != null ? "${_post.authorUsername}@shabdka.com" : "writer@shabdka.com",
-          profileImageUrl: _displayAuthorImage,
-          categories: [],
-          createdAt: DateTime.now(),
-        ) : null,
-        builder: (context, snapshot) {
-          final liveUser = snapshot.data;
-          final name     = (liveUser?.name != null && liveUser!.name.isNotEmpty)
-              ? liveUser.name
-              : (_displayAuthorName != 'Writer' ? _displayAuthorName : "Writer");
-          final imageUrl = liveUser?.profileImageUrl ?? _displayAuthorImage;
-          final isVerified = liveUser?.isVerified ?? false;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: StreamBuilder<UserModel?>(
+            stream: _authorStream,
+            initialData: _displayAuthorName != 'Writer' ? UserModel(
+              uid: _displayAuthorUid,
+              name: _displayAuthorName,
+              username: _post.authorUsername ?? 'writer',
+              email: _post.authorUsername != null ? "${_post.authorUsername}@shabdka.com" : "writer@shabdka.com",
+              profileImageUrl: _displayAuthorImage,
+              categories: [],
+              createdAt: DateTime.now(),
+            ) : null,
+            builder: (context, snapshot) {
+              final liveUser = snapshot.data;
+              final name     = (liveUser?.name != null && liveUser!.name.isNotEmpty)
+                  ? liveUser.name
+                  : (_displayAuthorName != 'Writer' ? _displayAuthorName : "Writer");
+              final imageUrl = liveUser?.profileImageUrl ?? _displayAuthorImage;
+              final isVerified = liveUser?.isVerified ?? false;
 
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => ProfileScreen(uid: _displayAuthorUid)),
-              );
-            },
-            child: Row(
-              children: [
-                UserAvatar(name: name, imageUrl: imageUrl, radius: 18),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => ProfileScreen(uid: _displayAuthorUid)),
+                  );
+                },
+                child: Row(
+                  children: [
+                    UserAvatar(name: name, imageUrl: imageUrl, radius: 18),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Flexible(
-                            child: Text(
-                              name,
-                              style: GoogleFonts.dmSans(fontSize: 14, fontWeight: FontWeight.bold, color: AppColors.of(context).text),
-                              overflow: TextOverflow.ellipsis,
-                            ),
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  name,
+                                  style: GoogleFonts.dmSans(fontSize: 14, fontWeight: FontWeight.bold, color: AppColors.of(context).text),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              // Task 71 — moderator authors wear the GREEN tick
+                              // here as well (same rule as their profile).
+                              if (isVerified || _post.authorIsAdmin)
+                                Padding(
+                                  padding: const EdgeInsets.only(left: 4),
+                                  child: Icon(Icons.verified,
+                                      color: _post.authorIsModerator
+                                          ? Colors.green.shade600
+                                          : Colors.blue,
+                                      size: 14),
+                                ),
+                              if (_post.authorIsAdmin)
+                                const Padding(
+                                  padding: EdgeInsets.only(left: 4),
+                                  child: BadgeIcon(badgeId: 'admin', size: 14),
+                                ),
+                            ],
                           ),
-                          // Task 71 — moderator authors wear the GREEN tick
-                          // here as well (same rule as their profile).
-                          if (isVerified || _post.authorIsAdmin)
-                            Padding(
-                              padding: const EdgeInsets.only(left: 4),
-                              child: Icon(Icons.verified,
-                                  color: _post.authorIsModerator
-                                      ? Colors.green.shade600
-                                      : Colors.blue,
-                                  size: 14),
+                          if (_post.formattedAuthorUsername.isNotEmpty)
+                            Text(
+                              _post.formattedAuthorUsername,
+                              style: GoogleFonts.dmSans(fontSize: 11, color: AppConstants.goldColor, fontWeight: FontWeight.w600),
                             ),
-                          if (_post.authorIsAdmin)
-                            const Padding(
-                              padding: EdgeInsets.only(left: 4),
-                              child: BadgeIcon(badgeId: 'admin', size: 14),
-                            ),
+                          Text(
+                            (['GHAZAL', 'STORY', 'AUDIO'].contains(_post.category.toUpperCase()))
+                                ? _post.category.toUpperCase()
+                                : "POETRY",
+                            style: GoogleFonts.dmSans(fontSize: 10, color: AppColors.of(context).muted, fontWeight: FontWeight.bold, letterSpacing: 1),
+                          ),
                         ],
                       ),
-                      if (_post.formattedAuthorUsername.isNotEmpty)
-                        Text(
-                          _post.formattedAuthorUsername,
-                          style: GoogleFonts.dmSans(fontSize: 11, color: AppConstants.goldColor, fontWeight: FontWeight.w600),
-                        ),
-                      Text(
-                        (['GHAZAL', 'STORY', 'AUDIO'].contains(_post.category.toUpperCase()))
-                            ? _post.category.toUpperCase()
-                            : "POETRY",
-                        style: GoogleFonts.dmSans(fontSize: 10, color: AppColors.of(context).muted, fontWeight: FontWeight.bold, letterSpacing: 1),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-              ],
+              );
+            }
+          ),
+        ),
+        // Shabdika 3.0 — shared avatar stack for collaborative posts.
+        if (_post.collaboratorUids.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: CollabAvatarStack(
+              authorUid: _post.authorUid,
+              authorName: _post.authorName,
+              authorImage: _post.authorImage,
+              collaboratorUids: _post.collaboratorUids,
             ),
-          );
-        }
-      ),
+          ),
+      ],
     );
   }
 

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../services/auth_service.dart';
 import '../../services/supabase_service.dart';
+import '../../services/collab_service.dart'; // Shabdika 3.0 — collaboration invites
 import '../../utils/constants.dart';
 import '../../utils/time_util.dart';
 import '../../models/notification_model.dart';
@@ -643,6 +644,19 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             return;
           }
           if (notification.targetId == null) return;
+          // Shabdika 3.0 — collaboration invites / outcomes open the post.
+          if (notification.type == 'collab_invite' ||
+              notification.type == 'collab_accepted' ||
+              notification.type == 'collab_declined') {
+            final post =
+                await SupabaseService.instance.getPost(notification.targetId!);
+            if (post == null || !context.mounted) return;
+            Navigator.push(
+                context,
+                MaterialPageRoute(
+                    builder: (_) => PostDetailScreen(post: post)));
+            return;
+          }
           // Task 54 — review outcome: open the post (author sees the banner).
           if (notification.type == 'post_review') {
             final post = await SupabaseService.instance.getPost(notification.targetId!);
@@ -780,6 +794,10 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                   _FollowButton(targetUid: notification.senderUid),
                 if (!_selectionMode && notification.type == 'follow_request')
                   _FollowRequestButtons(requesterUid: notification.senderUid),
+                // Shabdika 3.0 — collaboration invitation Accept / Decline.
+                if (!_selectionMode && notification.type == 'collab_invite' &&
+                    notification.targetId != null)
+                  _CollabInviteButtons(targetId: notification.targetId!),
               ],
             ),
           ),
@@ -811,6 +829,93 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         ],
       ),
     );
+  }
+}
+
+// Shabdika 3.0 — Accept / Decline for collaboration invitations. The invite
+// id is looked up from the notification's post id (one pending invite per
+// post + user), then answered via the respond_collab_invite RPC.
+class _CollabInviteButtons extends StatefulWidget {
+  final String targetId;
+  const _CollabInviteButtons({required this.targetId});
+
+  @override
+  State<_CollabInviteButtons> createState() => _CollabInviteButtonsState();
+}
+
+class _CollabInviteButtonsState extends State<_CollabInviteButtons> {
+  bool _loading = true;
+  bool _done = false;
+  String? _doneLabel;
+  String? _inviteId;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final inviteId = await CollabService.instance.pendingInviteId(
+        targetType: 'post', targetId: widget.targetId);
+    if (mounted) setState(() { _inviteId = inviteId; _loading = false; });
+  }
+
+  Future<void> _respond(bool accept) async {
+    if (_inviteId == null) return;
+    setState(() => _loading = true);
+    final ok = await CollabService.instance.respond(_inviteId!, accept: accept);
+    if (mounted) {
+      setState(() {
+        _loading = false;
+        _done = true;
+        _doneLabel = ok ? (accept ? 'Accepted' : 'Declined') : 'Error';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const SizedBox(width: 20, height: 20,
+          child: CircularProgressIndicator(strokeWidth: 2, color: AppConstants.inkColor));
+    }
+    if (_done || _inviteId == null) {
+      return Text(_doneLabel ?? '',
+          style: GoogleFonts.dmSans(
+              fontSize: 12, fontWeight: FontWeight.bold,
+              color: _doneLabel == 'Accepted'
+                  ? Colors.green.shade600
+                  : AppConstants.mutedColor));
+    }
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      ElevatedButton(
+        onPressed: () => _respond(true),
+        style: ElevatedButton.styleFrom(
+          backgroundColor: AppConstants.inkColor,
+          foregroundColor: Colors.white,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          minimumSize: Size.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          elevation: 0,
+        ),
+        child: Text('Accept', style: GoogleFonts.dmSans(fontSize: 12, fontWeight: FontWeight.bold)),
+      ),
+      const SizedBox(width: 8),
+      OutlinedButton(
+        onPressed: () => _respond(false),
+        style: OutlinedButton.styleFrom(
+          foregroundColor: AppConstants.mutedColor,
+          side: BorderSide(color: Colors.grey.shade400),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          minimumSize: Size.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        ),
+        child: Text('Decline', style: GoogleFonts.dmSans(fontSize: 12, fontWeight: FontWeight.bold)),
+      ),
+    ]);
   }
 }
 

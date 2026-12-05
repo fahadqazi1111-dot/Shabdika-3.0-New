@@ -17,6 +17,7 @@ import '../../data/bgm_catalog.dart';
 import '../../models/post_model.dart';
 import '../../models/user_model.dart';
 import '../../widgets/bgm_picker_sheet.dart';
+import 'collab_picker_sheet.dart'; // Shabdika 3.0: collaboration picker
 import 'package:image_picker/image_picker.dart';
 
 class AudioPublishScreen extends StatefulWidget {
@@ -66,6 +67,11 @@ class _AudioPublishScreenState extends State<AudioPublishScreen> {
   
   List<Map<String, dynamic>> _matchingChallenges = [];
   String? _selectedChallengeId;
+
+  // Shabdika 3.0 — Collaboration: uids the creator picked for this voice
+  // post; set on the PostModel (pendingCollabUids) so createPost sends the
+  // invites right after the insert. Drafts never invite (saveDraft path).
+  List<String> _collabUids = <String>[];
 
   @override
   void initState() {
@@ -279,6 +285,9 @@ class _AudioPublishScreenState extends State<AudioPublishScreen> {
         authorIsAdmin: _authorIsAdmin,
         authorIsModerator: _authorIsModerator,
         challengeId: status == 'draft' ? null : _selectedChallengeId,
+        // Shabdika 3.0 — Collaboration: invites fire inside createPost right
+        // after the insert (saveDraft ignores this transient field).
+        pendingCollabUids: _collabUids,
       );
 
       if (status == 'draft') {
@@ -332,6 +341,10 @@ class _AudioPublishScreenState extends State<AudioPublishScreen> {
                   const SizedBox(height: 8),
                   _buildSuggestionsList(),
                 ],
+                // Shabdika 3.0 — Collaboration: pick collaborators right
+                // below the tags/mentions caption field.
+                const SizedBox(height: 16),
+                _buildCollabRow(col),
                 const SizedBox(height: 24),
                 _buildCategorySelector(),
                 const SizedBox(height: 24),
@@ -546,6 +559,71 @@ class _AudioPublishScreenState extends State<AudioPublishScreen> {
               },
             ),
         ],
+      ),
+    );
+  }
+
+  /// Shabdika 3.0 — Collaboration: opens the multi-select picker pre-filled
+  /// with the current selection (backing out keeps it unchanged).
+  Future<void> _openCollabPicker() async {
+    FocusScope.of(context).unfocus();
+    final picked = await CollabPickerSheet.show(context, initialUids: _collabUids);
+    if (!mounted) return;
+    setState(() => _collabUids = picked);
+  }
+
+  /// Shabdika 3.0 — Collaboration row: same bordered style as the finalize
+  /// screen; muted until collaborators are picked.
+  Widget _buildCollabRow(AppColors col) {
+    final hasCollabs = _collabUids.isNotEmpty;
+    return Container(
+      decoration: BoxDecoration(
+        color: col.card,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: hasCollabs
+              ? AppConstants.goldColor.withValues(alpha: 0.55)
+              : col.border,
+        ),
+      ),
+      child: ListTile(
+        onTap: _openCollabPicker,
+        leading: Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: hasCollabs
+                ? AppConstants.goldColor.withValues(alpha: 0.12)
+                : col.surface,
+            shape: BoxShape.circle,
+          ),
+          child: Icon(Icons.group_add_rounded,
+              color: hasCollabs ? AppConstants.goldColor : col.muted, size: 20),
+        ),
+        title: Text('Add Collaborators', style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 14, color: col.text)),
+        subtitle: Text(
+          hasCollabs
+              ? '${_collabUids.length} collaborator${_collabUids.length == 1 ? '' : 's'} — they will be invited after publishing'
+              : 'This content will appear on their profile too',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: GoogleFonts.dmSans(fontSize: 12, color: col.muted),
+        ),
+        trailing: hasCollabs
+            ? Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: AppConstants.goldColor.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  '${_collabUids.length}/6',
+                  style: GoogleFonts.dmSans(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w800,
+                      color: AppConstants.goldColor),
+                ),
+              )
+            : const Icon(Icons.chevron_right_rounded, color: AppConstants.mutedColor),
       ),
     );
   }

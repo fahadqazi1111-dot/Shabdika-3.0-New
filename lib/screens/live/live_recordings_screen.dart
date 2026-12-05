@@ -6,18 +6,25 @@
 // Grid of saved live sessions (the in-app portion of each recording, per the
 // admin-configured duration). Opening one plays it Bytes/Reels-style in the
 // full-screen viewer. Failed "ready on cloud" recordings can be re-processed
-// by the session hosts.
+// by the session hosts and permanently dismissed with the ✕ button.
+// Every card shows the recording's real thumbnail; older recordings without
+// one are backfilled on the fly (frame extracted from the video), with a
+// premium branded default as the fallback. Admins can delete any recording.
 // ═══════════════════════════════════════════════════════════════════════════
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:video_thumbnail/video_thumbnail.dart';
 
 import '../../models/live_session_models.dart';
 import '../../services/auth_service.dart';
 import '../../services/live_service.dart';
+import '../../services/supabase_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/constants.dart';
 import '../../utils/image_util.dart';
@@ -36,6 +43,11 @@ class _LiveRecordingsScreenState extends State<LiveRecordingsScreen> {
   List<LiveSession> _recoverable = [];
   Timer? _pendingPoll;
   bool _processing = false;
+  bool get _isAdmin =>
+      AuthService.instance.currentProfile?.role == 'admin';
+  /// Sessions whose thumbnail extraction was already attempted once —
+  /// prevents retry loops for recordings whose video can't yield a frame.
+  final Set<String> _thumbTried = {};
 
   @override
   void initState() {
@@ -53,6 +65,53 @@ class _LiveRecordingsScreenState extends State<LiveRecordingsScreen> {
       _recordings = list;
       _recoverable = recoverable;
     });
+    unawaited(_backfillMissingThumbnails(list));
+  }
+
+  /// Older recordings saved before thumbnails were wired up get a real frame
+  /// extracted from their video on first visit; the result is persisted via
+  /// RPC so every device sees it from then on. Hosts and admins only.
+  Future<void> _backfillMissingThumbnails(List<LiveSession> list) async {
+    final me = AuthService.instance.currentProfile?.uid;
+    var attempted = 0;
+    for (final s in list) {
+      if (attempted >= 4) return;
+      if (_thumbTried.contains(s.id)) continue;
+      _thumbTried.add(s.id);
+      final hasThumb = s.thumbnailUrl != null && s.thumbnailUrl!.isNotEmpty;
+      if (hasThumb) continue;
+      if ((s.videoUrl ?? '').isEmpty) continue;
+      if (s.hostUid != me && !_isAdmin) continue;
+      attempted++;
+      final url = await _extractThumbnail(s.videoUrl!);
+      if (url == null) continue;
+      final ok = await LiveService.instance.setRecordingThumbnail(s.id, url);
+      if (ok) {
+        await _load();
+        return;
+      }
+    }
+  }
+
+  Future<String?> _extractThumbnail(String videoUrl) async {
+    try {
+      final bytes = await VideoThumbnail.thumbnailData(
+        video: videoUrl,
+        imageFormat: ImageFormat.JPEG,
+        quality: 80,
+        maxHeight: 720,
+      );
+      if (bytes == null || bytes.isEmpty) return null;
+      final dir = await getTemporaryDirectory();
+      final file = File(
+          '${dir.path}/live_thumb_${DateTime.now().millisecondsSinceEpoch}.jpg')
+        ..writeAsBytesSync(bytes);
+      return await SupabaseService.instance
+          .uploadMedia(file: file, path: 'covers', bucket: 'post_media');
+    } catch (e) {
+      debugPrint('LiveRecordingsScreen._extractThumbnail: $e');
+      return null;
+    }
   }
 
   Future<void> _processRecording(LiveSession session) async {
@@ -117,6 +176,95 @@ class _LiveRecordingsScreenState extends State<LiveRecordingsScreen> {
     _load();
   }
 
+  /// ✕ on a failed attempt: permanently hides it (server-side flag), so it
+  /// never reappears after refresh or app restart. Saved recordings can't be
+  /// dismissed this way — the server refuses.
+  Future<void> _dismissAttempt(LiveSession s) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Dismiss failed recording?',
+            style: GoogleFonts.dmSans(
+                fontWeight: FontWeight.w800, fontSize: 17)),
+        content: Text(
+            '“${s.title}” will be removed from Recordings permanently and '
+            'cannot be retried anymore. Saved recordings are not affected.',
+            style: GoogleFonts.dmSans(fontSize: 13.5)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: TextButton.styleFrom(foregroundColor: Colors.redAccent),
+            child: const Text('Dismiss'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    final ok = await LiveService.instance.dismissRecording(s.id);
+    if (!mounted) return;
+    if (ok) {
+      setState(() => _recoverable.removeWhere((e) => e.id == s.id));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: const Text('Failed recording dismissed'),
+        backgroundColor: AppConstants.inkColor,
+      ));
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Could not dismiss this attempt — try again later'),
+        backgroundColor: Colors.redAccent,
+      ));
+    }
+  }
+
+  /// Admin control: delete any recording for everyone (video, thumbnail and
+  /// chunks are removed server-side too).
+  Future<void> _adminDelete(LiveSession s) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Delete recording?',
+            style: GoogleFonts.dmSans(
+                fontWeight: FontWeight.w800, fontSize: 17)),
+        content: Text(
+            '“${s.title}” by ${s.hostName} will be deleted for everyone, '
+            'including its video and thumbnail. This cannot be undone.',
+            style: GoogleFonts.dmSans(fontSize: 13.5)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    final ok = await LiveService.instance.deleteRecording(s.id);
+    if (!mounted) return;
+    if (ok) {
+      setState(() => _recordings?.removeWhere((e) => e.id == s.id));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: const Text('Recording deleted'),
+        backgroundColor: AppConstants.inkColor,
+      ));
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Could not delete the recording — try again later'),
+        backgroundColor: Colors.redAccent,
+      ));
+    }
+  }
+
   @override
   void dispose() {
     _pendingPoll?.cancel();
@@ -139,7 +287,7 @@ class _LiveRecordingsScreenState extends State<LiveRecordingsScreen> {
       body: _recordings == null
           ? const Center(
               child: CircularProgressIndicator(color: AppConstants.goldColor))
-          : _recordings!.isEmpty
+          : _recordings!.isEmpty && _recoverable.isEmpty
               ? Center(
                   child: Padding(
                     padding: const EdgeInsets.all(40),
@@ -235,6 +383,60 @@ class _LiveRecordingsScreenState extends State<LiveRecordingsScreen> {
                 style: GoogleFonts.dmSans(
                     fontSize: 12, fontWeight: FontWeight.w800)),
           ),
+          // Permanent dismiss (X) for failed attempts.
+          const SizedBox(width: 4),
+          SizedBox(
+            width: 34,
+            height: 34,
+            child: IconButton(
+              onPressed: () => _dismissAttempt(s),
+              icon: const Icon(Icons.close_rounded, size: 19),
+              color: col.muted,
+              visualDensity: VisualDensity.compact,
+              tooltip: 'Dismiss permanently',
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Premium branded fallback used whenever a recording has no thumbnail.
+  Widget _defaultThumbnail() {
+    return Container(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF3B1D5E), Color(0xFF8B5CF6)],
+        ),
+      ),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Positioned(
+            right: -18,
+            bottom: -14,
+            child: Icon(Icons.podcasts_rounded,
+                size: 110, color: Colors.white.withValues(alpha: 0.14)),
+          ),
+          Positioned(
+            left: 10,
+            bottom: 10,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.graphic_eq_rounded,
+                    size: 13, color: Colors.white.withValues(alpha: 0.75)),
+                const SizedBox(width: 4),
+                Text('Shabdika Podcast',
+                    style: GoogleFonts.dmSans(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white.withValues(alpha: 0.8))),
+              ],
+            ),
+          ),
         ],
       ),
     );
@@ -265,7 +467,7 @@ class _LiveRecordingsScreenState extends State<LiveRecordingsScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Thumbnail.
+            // Thumbnail (real frame, or the branded default).
             Expanded(
               child: Stack(
                 fit: StackFit.expand,
@@ -273,11 +475,7 @@ class _LiveRecordingsScreenState extends State<LiveRecordingsScreen> {
                   if (s.thumbnailUrl != null && s.thumbnailUrl!.isNotEmpty)
                     SoulfulImage(imageUrl: s.thumbnailUrl, fit: BoxFit.cover)
                   else
-                    Container(
-                      color: col.inputFill,
-                      child: Icon(Icons.videocam_rounded,
-                          size: 40, color: col.ink.withValues(alpha: 0.25)),
-                    ),
+                    _defaultThumbnail(),
                   // Play glyph.
                   Center(
                     child: Container(
@@ -337,6 +535,13 @@ class _LiveRecordingsScreenState extends State<LiveRecordingsScreen> {
                         ),
                       ),
                     ),
+                  // Admin control: delete any recording.
+                  if (_isAdmin)
+                    Positioned(
+                      right: 6,
+                      top: 6,
+                      child: _DeleteBadge(onTap: () => _adminDelete(s)),
+                    ),
                 ],
               ),
             ),
@@ -392,5 +597,29 @@ class _LiveRecordingsScreenState extends State<LiveRecordingsScreen> {
       return '${m ~/ 60}h ${(m % 60).toString().padLeft(2, '0')}m';
     }
     return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+  }
+}
+
+/// Small circular delete control for admins, readable over any thumbnail.
+class _DeleteBadge extends StatelessWidget {
+  const _DeleteBadge({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 28,
+        height: 28,
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.55),
+          shape: BoxShape.circle,
+        ),
+        child: const Icon(Icons.delete_forever_rounded,
+            size: 16, color: Colors.white),
+      ),
+    );
   }
 }

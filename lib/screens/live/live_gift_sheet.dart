@@ -18,6 +18,8 @@ import '../../services/live_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/constants.dart';
 import '../../widgets/user_avatar.dart';
+import '../gifting/not_enough_coins_dialog.dart';
+import '../gifting/wallet_screen.dart';
 
 class LiveGiftSheet extends StatefulWidget {
   final String sessionId;
@@ -61,10 +63,35 @@ class _LiveGiftSheetState extends State<LiveGiftSheet> {
     });
   }
 
+  /// Jump to the Coin Store, then refresh the balance when the user returns.
+  Future<void> _openCoinStore() async {
+    await Navigator.push(
+        context, MaterialPageRoute(builder: (_) => const WalletScreen()));
+    if (!mounted) return;
+    final wallet = await CoinService.instance.loadWallet();
+    if (!mounted) return;
+    if (wallet != null) setState(() => _balance = wallet.coinBalance);
+  }
+
+  /// True when [error] is a server-side insufficient-balance rejection.
+  bool _isInsufficientError(String error) =>
+      error.toLowerCase().contains('not enough');
+
   Future<void> _send() async {
     final gift = _selected;
     final recipient = _recipient;
     if (gift == null || recipient == null || _sending) return;
+    // Client-side affordability gate — a zero-balance wallet never reaches
+    // the server; the Coin Store is offered straight away instead.
+    if (_balance < gift.coinCost) {
+      final go = await showNotEnoughCoinsDialog(context,
+          balance: _balance,
+          needed: gift.coinCost,
+          giftLabel: '${gift.emoji} ${gift.name}');
+      if (!mounted) return;
+      if (go) await _openCoinStore();
+      return;
+    }
     setState(() {
       _sending = true;
       _error = null;
@@ -75,8 +102,17 @@ class _LiveGiftSheetState extends State<LiveGiftSheet> {
     if (error != null) {
       setState(() {
         _sending = false;
-        _error = error;
+        _error = _isInsufficientError(error) ? null : error;
       });
+      // Balance went stale between load and send — offer the Coin Store.
+      if (_isInsufficientError(error)) {
+        final go = await showNotEnoughCoinsDialog(context,
+            balance: _balance,
+            needed: gift.coinCost,
+            giftLabel: '${gift.emoji} ${gift.name}');
+        if (!mounted) return;
+        if (go) await _openCoinStore();
+      }
       return;
     }
     final wallet = await CoinService.instance.loadWallet();

@@ -133,6 +133,12 @@ class StoriesService {
   /// groups by newest, then viewed groups by newest (server-ordered).
   /// Served from a 30 s in-memory cache when fresh.
   Future<List<StoryGroupModel>> fetchStoryFeed() async {
+    // Shabdika 3.0 — Collaboration: also include stories I co-created. The
+    // get_stories_feed RPC (security definer) returns EVERY active,
+    // non-deleted story — the ring is global, there is no author_uid filter
+    // here or in the tray to extend — so accepted collab stories already
+    // appear for their collaborators under the author's bubble. Expiry
+    // (expires_at > now()) and group-by-author stay enforced server-side.
     final cached = _feedCache;
     final at = _feedCacheAt;
     if (cached != null && at != null && DateTime.now().difference(at) < _feedTtl) {
