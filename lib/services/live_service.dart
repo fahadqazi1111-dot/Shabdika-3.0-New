@@ -2,18 +2,21 @@
 // Shabdika 3.0 — LiveService
 //
 // The data + recording backbone of the LIVE feature. All writes go through
-// SECURITY DEFINER RPCs (migration 20261209000001_shabdika_30_live.sql); the
+// SECURITY DEFINER RPCs (migrations 20261209000001 / 20261212000002); the
 // service adds:
 //   • session / hosts / comments / invites access + realtime channels
-//   • Zego Cloud Recording control (server-side mixed recording of all hosts)
-//   • the device-side recording pipeline: download → trim → Supabase upload
-//     → optional YouTube resumable upload
+//   • the LOCAL recording pipeline: every host captures its own camera+mic
+//     with Zego's captured-data recorder, uploads the clip, and the recording
+//     processor merges all clips into the host grid with FFmpeg ON DEVICE —
+//     clean A/V, perfect sync, zero UI, no external recording service.
+//   • optional YouTube resumable upload of the full episode
 //   • YouTube OAuth (code exchange + token refresh, secrets stay server-side)
 // ═══════════════════════════════════════════════════════════════════════════
 
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show max;
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -23,6 +26,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/commerce_models.dart';
 import '../models/live_session_models.dart';
 import 'ffmpeg_service.dart';
+import 'live_local_recorder.dart';
 import 'supabase_service.dart';
 
 class LiveService {
@@ -67,6 +71,13 @@ class LiveService {
       debugPrint('LiveService.loadConfig: $e');
     }
     return LiveConfig.fallback;
+  }
+
+  /// Server clock in epoch milliseconds — anchors recording clip offsets
+  /// without trusting device clocks.
+  Future<int> serverTime() async {
+    final res = await _sb.rpc('live_server_time');
+    return (res as num?)?.toInt() ?? DateTime.now().millisecondsSinceEpoch;
   }
 
   // ── Sessions ──────────────────────────────────────────────────────────────
@@ -137,7 +148,7 @@ class LiveService {
     }
   }
 
-  /// Sessions whose cloud recording is waiting to be turned into an in-app
+  /// Sessions whose recording is waiting to be turned into an in-app
   /// recording (main host view — used by the Recordings screen restore card).
   Future<List<LiveSession>> myRecoverableRecordings() async {
     final uid = currentUid;
@@ -147,7 +158,7 @@ class LiveService {
           .from('live_sessions')
           .select()
           .eq('host_uid', uid)
-          .inFilter('recording_status', ['ready_on_cloud', 'failed'])
+          .inFilter('recording_status', ['stopping', 'failed'])
           .order('ended_at', ascending: false, nullsFirst: false)
           .limit(10);
       return (rows as List)
@@ -422,7 +433,7 @@ class LiveService {
   Future<void> sendRecordingComment(String sessionId, String text) =>
       sendChat(sessionId, text);
 
-  // ── Zego Cloud Recording control ──────────────────────────────────────────
+  // ── Local recording control (no external service — on-device pipeline) ───
 
   Future<void> recordingStart(String sessionId) async {
     try {
@@ -440,14 +451,40 @@ class LiveService {
     }
   }
 
-  /// Drives the recording state machine server-side; safe to call on a timer.
-  Future<LiveSession?> recordingPoll(String sessionId) async {
+  /// Raw recording state: status/error plus chunk readiness counters
+  /// (chunks / chunks_full / expected) used by the waiting processor.
+  Future<Map<String, dynamic>> recordingStatus(String sessionId) async {
     try {
-      await _sb.rpc('live_recording_poll', params: {'p_session_id': sessionId});
+      final res = await _sb.rpc('live_recording_poll',
+          params: {'p_session_id': sessionId});
+      if (res is Map) return Map<String, dynamic>.from(res);
     } catch (e) {
-      debugPrint('LiveService.recordingPoll: $e');
+      debugPrint('LiveService.recordingStatus: $e');
     }
-    return getSession(sessionId);
+    return {};
+  }
+
+  /// Registers this host's recorded clip (live_recording_chunks).
+  Future<void> recordingChunkSubmit(
+    String sessionId, {
+    required int offsetMs,
+    required int durationSeconds,
+    required String fileUrl,
+    required int fileSize,
+    bool audioOnly = false,
+    String? fullFileUrl,
+    int? fullDurationSeconds,
+  }) async {
+    await _sb.rpc('live_recording_chunk_submit', params: {
+      'p_session_id': sessionId,
+      'p_offset_ms': offsetMs,
+      'p_duration_seconds': durationSeconds,
+      'p_file_url': fileUrl,
+      'p_file_size': fileSize,
+      'p_audio_only': audioOnly,
+      'p_full_file_url': fullFileUrl,
+      'p_full_duration_seconds': fullDurationSeconds,
+    });
   }
 
   Future<LiveRecordingClaim?> recordingClaim(String sessionId) async {
@@ -554,14 +591,140 @@ class LiveService {
   }
 
   // ── Recording pipeline (device side) ──────────────────────────────────────
+  //
+  // LOCAL pipeline — no external recording service:
+  //   0. the processor also submits its own clip (it may still be recording)
+  //   1. wait (bounded) for the other hosts' clips to arrive
+  //   2. claim → download every host clip
+  //   3. merge into the host grid with FFmpeg — the clips are raw camera/mic
+  //      captures, so the result is a clean, perfectly synced discussion
+  //      video with zero UI elements
+  //   4. thumbnail → Supabase upload → live_recording_complete
+  //   5. optional full-episode merge → YouTube upload
 
-  /// The full post-live processing:
-  ///   claim → download cloud MP4 → trim to the admin-configured in-app
-  ///   seconds → thumbnail → Supabase upload → optional YouTube upload.
-  /// [onProgress] receives 0..100 plus a status line for the UI.
+  /// Upload jobs in flight (one per session — the recorder stop is idempotent
+  /// and the job may be triggered from the room AND the processor).
+  final Set<String> _chunkJobs = {};
+
+  /// Stops the local recorder (if still running), uploads this device's clip
+  /// and registers it as a recording chunk. When YouTube uploads are enabled
+  /// the FULL clip is uploaded afterwards as well. Returns the storage paths
+  /// that were created (used for best-effort cleanup later).
+  Future<List<String>> submitMyChunk(
+    String sessionId, {
+    required int offsetMs,
+    required bool cameraOn,
+  }) async {
+    if (!_chunkJobs.add(sessionId)) return const [];
+    final storagePaths = <String>[];
+    try {
+      final file = await LiveChunkRecorder.instance.stopAndCollect();
+      if (file == null) {
+        debugPrint('submitMyChunk: no usable clip on this device');
+        return storagePaths;
+      }
+      final cfg = await loadConfig();
+      final fullSeconds =
+          await FFmpegService().probeDurationSeconds(file.path);
+      debugPrint('submitMyChunk: clip ${fullSeconds}s, offset ${offsetMs}ms');
+
+      final tmp = await getTemporaryDirectory();
+      // How much of this clip falls inside the admin-configured in-app window.
+      int keepSeconds = 0;
+      if (fullSeconds > 0) {
+        if (fullSeconds <= cfg.recordingInAppSeconds) {
+          keepSeconds = fullSeconds;
+        } else {
+          keepSeconds = cfg.recordingInAppSeconds - (offsetMs / 1000).floor();
+        }
+      }
+
+      String? keepUrl;
+      int keepSize = 0;
+      if (keepSeconds > 0) {
+        File keep = file;
+        if (keepSeconds < fullSeconds) {
+          final trimmed =
+              File('${tmp.path}/live_keep_${sessionId}_$offsetMs.mp4');
+          var ok = await FFmpegService()
+              .trimVideoCopy(file.path, trimmed.path, keepSeconds);
+          if (!ok) {
+            ok = await FFmpegService()
+                .trimVideoReencode(file.path, trimmed.path, keepSeconds);
+          }
+          if (ok && await trimmed.exists() && await trimmed.length() > 0) {
+            keep = trimmed;
+          }
+        }
+        try {
+          keepUrl = await SupabaseService.instance.uploadMedia(
+            file: keep,
+            path: 'live_recordings/chunks/$sessionId',
+            bucket: 'post_media',
+            onStatus: (_) {},
+          );
+          keepSize = keep.lengthSync();
+          storagePaths.add(_storagePathOf(keepUrl));
+          await recordingChunkSubmit(
+            sessionId,
+            offsetMs: offsetMs,
+            durationSeconds: keepSeconds,
+            fileUrl: keepUrl,
+            fileSize: keepSize,
+            audioOnly: !cameraOn,
+          );
+          debugPrint('submitMyChunk: in-app clip registered ($keepSeconds s)');
+        } catch (e) {
+          debugPrint('submitMyChunk: in-app clip upload failed: $e');
+        }
+      }
+
+      // Full clip — only needed for the YouTube episode.
+      if (cfg.youtubeEnabled && keepSeconds != fullSeconds) {
+        try {
+          final fullUrl = await SupabaseService.instance.uploadMedia(
+            file: file,
+            path: 'live_recordings/full/$sessionId',
+            bucket: 'post_media',
+            onStatus: (_) {},
+          );
+          storagePaths.add(_storagePathOf(fullUrl));
+          await recordingChunkSubmit(
+            sessionId,
+            offsetMs: offsetMs,
+            durationSeconds: keepSeconds > 0 ? keepSeconds : fullSeconds,
+            fileUrl: keepUrl ?? '',
+            fileSize: keepSize,
+            audioOnly: !cameraOn,
+            fullFileUrl: fullUrl,
+            fullDurationSeconds: fullSeconds,
+          );
+          debugPrint('submitMyChunk: full clip registered for YouTube');
+        } catch (e) {
+          debugPrint('submitMyChunk: full clip upload failed: $e');
+        }
+      }
+    } catch (e) {
+      debugPrint('submitMyChunk: $e');
+    } finally {
+      _chunkJobs.remove(sessionId);
+    }
+    return storagePaths;
+  }
+
+  /// `…/object/public/<bucket>/<path>` → `<path>` (for storage cleanup).
+  String _storagePathOf(String publicUrl) {
+    final m = RegExp(r'/object/public/[^/]+/(.+)').firstMatch(publicUrl);
+    return m?.group(1) ?? publicUrl;
+  }
+
+  /// The full post-live processing. [ownChunk] makes the processor submit its
+  /// own clip first (the main host usually is still recording when the
+  /// pipeline starts). [onProgress] receives 0..100 plus a status line.
   Future<bool> processRecording(
     String sessionId, {
     void Function(int progress, String status)? onProgress,
+    ({int offsetMs, bool cameraOn})? ownChunk,
   }) async {
     bool fail(String msg) {
       recordingFail(sessionId, msg);
@@ -570,83 +733,86 @@ class LiveService {
     }
 
     try {
-      onProgress?.call(2, 'Preparing recording…');
+      final tmp = await getTemporaryDirectory();
+
+      // 0) Make sure our own clip is in (2).
+      if (ownChunk != null) {
+        onProgress?.call(2, 'Collecting your clip…');
+        await submitMyChunk(
+          sessionId,
+          offsetMs: ownChunk.offsetMs,
+          cameraOn: ownChunk.cameraOn,
+        );
+      }
+
+      // 1) Wait for the other hosts' clips (2 → 10). The roster size is the
+      //    target; a 60 s ceiling keeps one stuck device from blocking.
+      onProgress?.call(4, 'Waiting for all hosts…');
+      final deadline = DateTime.now().add(const Duration(seconds: 60));
+      while (DateTime.now().isBefore(deadline)) {
+        final st = await recordingStatus(sessionId);
+        final expected = max(((st['expected'] as num?)?.toInt() ?? 1), 1);
+        final have = (st['chunks'] as num?)?.toInt() ?? 0;
+        final status = (st['status'] ?? '').toString();
+        if (have >= expected || status == 'processing' || status == 'failed') {
+          break;
+        }
+        await Future.delayed(const Duration(seconds: 3));
+      }
+
+      // 2) Claim + download every host clip (10 → 40).
       final claim = await recordingClaim(sessionId);
       if (claim == null) return fail('Recording could not be claimed');
-      if (claim.fileUrl.isEmpty) return fail('Cloud file URL missing');
+      final usable = claim.chunks.where((c) => c.fileUrl.isNotEmpty).toList();
+      if (usable.isEmpty) {
+        return fail('No host clips were received for this recording');
+      }
 
-      final tmp = await getTemporaryDirectory();
-      final raw = File('${tmp.path}/live_raw_$sessionId.mp4');
-      if (await raw.exists()) await raw.delete();
-
-      // 1) Download the mixed cloud recording (2 → 40).
-      onProgress?.call(4, 'Downloading recording…');
-      final client = http.Client();
+      final localPaths = <String>[];
       try {
-        final req = http.Request('GET', Uri.parse(claim.fileUrl))
-          ..followRedirects = true;
-        final res = await client.send(req).timeout(const Duration(minutes: 10));
-        if (res.statusCode >= 300) return fail('Cloud download failed (${res.statusCode})');
-        final total = res.contentLength ?? 0;
-        final sink = raw.openWrite();
-        int received = 0;
-        await for (final chunk in res.stream) {
-          received += chunk.length;
-          sink.add(chunk);
-          if (total > 0) {
-            onProgress?.call(4 + (received / total * 36).round(), 'Downloading recording…');
-          }
+        for (var i = 0; i < usable.length; i++) {
+          final c = usable[i];
+          onProgress?.call(
+              10 + (i * 30 ~/ usable.length), 'Downloading ${c.name}…');
+          final dest = File(
+              '${tmp.path}/live_dl_${sessionId}_$i.${c.audioOnly ? "m4a" : "mp4"}');
+          await _downloadTo(c.fileUrl, dest);
+          localPaths.add(dest.path);
         }
-        await sink.flush();
-        await sink.close();
-      } finally {
-        client.close();
-      }
-      if (!await raw.exists() || await raw.length() == 0) {
-        return fail('Downloaded recording is empty');
-      }
-
-      final fullSeconds = claim.fullDurationSeconds;
-      final keepSeconds = (fullSeconds <= claim.inAppSeconds)
-          ? fullSeconds
-          : claim.inAppSeconds;
-
-      // 2) Trim to the configured in-app duration (40 → 60). Stream copy first
-      //    (instant), re-encode as a fallback if the container refuses.
-      onProgress?.call(40, 'Preparing in-app portion…');
-      File keep = raw;
-      if (keepSeconds > 0 && fullSeconds > claim.inAppSeconds) {
-        final trimmed = File('${tmp.path}/live_keep_$sessionId.mp4');
-        var ok = await FFmpegService().trimVideoCopy(
-            raw.path, trimmed.path, keepSeconds);
-        if (!ok) {
-          ok = await FFmpegService().trimVideoReencode(
-              raw.path, trimmed.path, keepSeconds);
-        }
-        if (ok && await trimmed.exists() && await trimmed.length() > 0) {
-          keep = trimmed;
-        }
-      }
-
-      // 3) Upload the in-app portion (60 → 80).
-      onProgress?.call(62, 'Saving recording…');
-      String? videoUrl;
-      try {
-        videoUrl = await SupabaseService.instance.uploadMedia(
-          file: keep,
-          path: 'live_recordings',
-          bucket: 'post_media',
-          onStatus: (_) {},
-        );
       } catch (e) {
-        return fail('Could not save the recording: $e');
+        return fail('Could not download a host clip: $e');
       }
 
-      // 4) Thumbnail (80 → 85).
+      // The in-app window — never longer than what the hosts actually cover.
+      int keepSeconds = claim.inAppSeconds;
+      int maxSpan = 0;
+      for (final c in usable) {
+        final end = (c.offsetMs / 1000).floor() + c.durationSeconds;
+        if (end > maxSpan) maxSpan = end;
+      }
+      if (maxSpan > 0 && maxSpan < keepSeconds) keepSeconds = maxSpan;
+
+      // 3) Merge into the grid (40 → 65).
+      onProgress?.call(40, 'Building your recording…');
+      final merged = File('${tmp.path}/live_merged_$sessionId.mp4');
+      final inputs = <LiveChunkInput>[];
+      for (var i = 0; i < usable.length; i++) {
+        inputs.add(LiveChunkInput(
+          path: localPaths[i],
+          offsetSec: usable[i].offsetMs / 1000.0,
+          audioOnly: usable[i].audioOnly,
+        ));
+      }
+      final mergedOk = await FFmpegService().mergeLiveGrid(
+          chunks: inputs, outputPath: merged.path, maxSeconds: keepSeconds);
+      if (!mergedOk) return fail('The recording could not be merged');
+
+      // 4) Thumbnail + upload (65 → 85).
+      onProgress?.call(65, 'Saving recording…');
       String? thumbUrl;
       try {
-        final thumb = await FFmpegService().videoSnapshot(keep.path,
-            '${tmp.path}/live_thumb_$sessionId.jpg');
+        final thumb = await FFmpegService().videoSnapshot(
+            merged.path, '${tmp.path}/live_thumb_$sessionId.jpg');
         if (thumb != null) {
           thumbUrl = await SupabaseService.instance.uploadMedia(
             file: File(thumb),
@@ -659,23 +825,59 @@ class LiveService {
         debugPrint('thumbnail: $e');
       }
 
+      String? videoUrl;
+      try {
+        videoUrl = await SupabaseService.instance.uploadMedia(
+          file: merged,
+          path: 'live_recordings',
+          bucket: 'post_media',
+          onStatus: (_) {},
+        );
+      } catch (e) {
+        return fail('Could not save the recording: $e');
+      }
+
       // 5) Full episode → YouTube (85 → 98).
       String? ytVideoId;
       String? ytUrl;
       if (claim.youtubeUpload) {
-        onProgress?.call(85, 'Uploading full episode to YouTube…');
         try {
-          ytVideoId = await uploadToYouTube(
-            file: raw,
-            title: '${claim.hostName} — ${claim.title} (Shabdika Live)',
-            description: 'Recorded live on Shabdika.',
-            privacy: claim.youtubePrivacy,
-            onProgress: (p) => onProgress?.call(85 + (p * 0.13).round(), 'Uploading full episode to YouTube…'),
-          );
-          if (ytVideoId != null) ytUrl = 'https://youtube.com/watch?v=$ytVideoId';
+          final fulls = <LiveChunkInput>[];
+          for (var i = 0; i < usable.length; i++) {
+            final url = usable[i].fullFileUrl ?? usable[i].fileUrl;
+            if (url.isEmpty) continue;
+            onProgress?.call(84, 'Downloading ${usable[i].name} (full)…');
+            final dest = File(
+                '${tmp.path}/live_fulldl_${sessionId}_$i.${usable[i].audioOnly ? "m4a" : "mp4"}');
+            await _downloadTo(url, dest);
+            fulls.add(LiveChunkInput(
+              path: dest.path,
+              offsetSec: usable[i].offsetMs / 1000.0,
+              audioOnly: usable[i].audioOnly,
+            ));
+          }
+          if (fulls.isNotEmpty) {
+            onProgress?.call(86, 'Building the full episode…');
+            final fullFile = File('${tmp.path}/live_full_$sessionId.mp4');
+            if (await FFmpegService()
+                .mergeLiveGrid(chunks: fulls, outputPath: fullFile.path)) {
+              onProgress?.call(90, 'Uploading full episode to YouTube…');
+              ytVideoId = await uploadToYouTube(
+                file: fullFile,
+                title: '${claim.hostName} — ${claim.title} (Shabdika Live)',
+                description: 'Recorded live on Shabdika.',
+                privacy: claim.youtubePrivacy,
+                onProgress: (p) => onProgress?.call(
+                    90 + (p * 0.08).round(), 'Uploading full episode to YouTube…'),
+              );
+              if (ytVideoId != null) {
+                ytUrl = 'https://youtube.com/watch?v=$ytVideoId';
+              }
+            }
+          }
         } catch (e) {
           debugPrint('YouTube upload failed: $e');
-          // The in-app recording is still saved — surface the partial success.
+          // The in-app recording is still saved — partial success.
         }
       }
 
@@ -684,16 +886,61 @@ class LiveService {
         sessionId,
         videoUrl: videoUrl,
         thumbUrl: thumbUrl,
-        durationSeconds: keepSeconds > 0 ? keepSeconds : fullSeconds,
-        fileSize: keep.lengthSync(),
+        durationSeconds: keepSeconds,
+        fileSize: merged.lengthSync(),
         youtubeVideoId: ytVideoId,
         youtubeUrl: ytUrl,
       );
       onProgress?.call(100, 'Recording saved');
+      _cleanupLocalFiles(tmp, sessionId);
       return true;
     } catch (e) {
       return fail('Recording processing failed: $e');
     }
+  }
+
+  Future<void> _downloadTo(String url, File dest) async {
+    if (await dest.exists()) await dest.delete();
+    final client = http.Client();
+    try {
+      final req = http.Request('GET', Uri.parse(url))..followRedirects = true;
+      final res = await client.send(req).timeout(const Duration(minutes: 10));
+      if (res.statusCode >= 300) {
+        throw Exception('download failed (${res.statusCode})');
+      }
+      final sink = dest.openWrite();
+      try {
+        await for (final chunk in res.stream) {
+          sink.add(chunk);
+        }
+      } finally {
+        await sink.flush();
+        await sink.close();
+      }
+    } finally {
+      client.close();
+    }
+    if (!await dest.exists() || await dest.length() == 0) {
+      throw Exception('downloaded clip is empty');
+    }
+  }
+
+  void _cleanupLocalFiles(Directory tmp, String sessionId) {
+    try {
+      for (final f in tmp.listSync()) {
+        if (f.path.contains(sessionId) &&
+            (f.path.contains('live_dl_') ||
+                f.path.contains('live_fulldl_') ||
+                f.path.contains('live_merged_') ||
+                f.path.contains('live_full_') ||
+                f.path.contains('live_keep_') ||
+                f.path.contains('live_thumb_'))) {
+          try {
+            f.deleteSync();
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
   }
 
   /// Resumable upload to the YouTube Data API v3. Returns the video id.

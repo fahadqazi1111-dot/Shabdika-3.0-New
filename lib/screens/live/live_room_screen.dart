@@ -8,18 +8,21 @@
 //     everyone plays every host stream into a 1/2/4-cell premium grid.
 //   • Viewers watch all hosts, comment in the realtime chat rail, send
 //     gifts from the existing coin economy and see TikTok-style animations.
-//   • The main host has a dedicated Record button: Zego CLOUD RECORDING
-//     mixes every host's video+audio on the server (RecordMode=2), so the
+//   • The main host has a dedicated Record button: every host captures its
+//     own camera+mic locally (Zego captured-data recorder) and the clips are
+//     merged into the host grid with FFmpeg — raw captures only, so the
 //     saved MP4 contains the real discussion with NO app UI.
 //   • Signaling/presence: Supabase realtime (session row, host roster,
 //     comments) + viewer heartbeat RPC.
 // ═══════════════════════════════════════════════════════════════════════════
 
 import 'dart:async';
+import 'dart:math' show max;
 
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:supabase_flutter/supabase_flutter.dart' show RealtimeChannel;
+import 'package:supabase_flutter/supabase_flutter.dart'
+    show RealtimeChannel, Supabase;
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:zego_express_engine/zego_express_engine.dart';
 
@@ -27,6 +30,7 @@ import '../../models/live_session_models.dart';
 import '../../services/auth_service.dart';
 import '../../services/call_keep_alive.dart';
 import '../../services/coin_service.dart';
+import '../../services/live_local_recorder.dart';
 import '../../services/live_service.dart';
 import '../../utils/camera_permission.dart';
 import '../../utils/constants.dart';
@@ -71,7 +75,6 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   RealtimeChannel? _hostsCh;
   RealtimeChannel? _commentsCh;
   Timer? _heartbeat;
-  Timer? _recPoll;
   Timer? _elapsed;
 
   // ── Chat + gifts ─────────────────────────────────────────────────────────
@@ -84,9 +87,12 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   final ScrollController _chatScroll = ScrollController();
   int _viewers = 0;
 
-  // ── Recording ────────────────────────────────────────────────────────────
+  // ── Recording (local pipeline — every host captures its own clip) ─────
   bool _recordingBusy = false;
   bool _processingRecording = false;
+  int _myOffsetMs = 0;
+  bool _myChunkStarted = false;
+  final List<String> _myChunkStoragePaths = [];
 
   bool _ended = false;
   bool _popped = false;
@@ -100,11 +106,20 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   }
 
   bool get _recordingActive =>
-      _session.recordingStatus == 'starting' ||
       _session.recordingStatus == 'recording' ||
       _session.recordingStatus == 'stopping';
 
   Future<void> _bootstrap() async {
+    // Refresh the row — the widget's session object may be stale (a host
+    // joining mid-recording must see recordingStatus == 'recording').
+    final fresh = await LiveService.instance.getSession(_session.id);
+    if (!mounted) return;
+    if (fresh != null) {
+      final prev = _session.recordingStatus;
+      setState(() => _session = fresh);
+      _onRecordingSideEffects(prev, fresh);
+    }
+
     await _loadHosts();
 
     // Everyone (hosts included) contributes to the presence count.
@@ -153,12 +168,103 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     _sessionCh = LiveService.instance.subscribeSession(_session.id, (s) {
       if (!mounted) return;
       final wasLive = _session.isLive;
+      final prevStatus = _session.recordingStatus;
       setState(() => _session = s);
+      _onRecordingSideEffects(prevStatus, s);
       if (wasLive && !s.isLive && !_ended) _onSessionEnded();
     });
     _hostsCh =
         LiveService.instance.subscribeHosts(_session.id, () => _loadHosts());
     _commentsCh = LiveService.instance.subscribeComments(_session.id, _onComment);
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // LOCAL RECORDING — every host captures its own clip
+  // ═══════════════════════════════════════════════════════════════
+
+  /// Session-row side effects shared by hosts and viewers: publishing hosts
+  /// start/stop their local clip recorder, finished recordings clean up the
+  /// raw uploads of this device.
+  void _onRecordingSideEffects(String prevStatus, LiveSession s) {
+    // Recording became active → every publishing host records itself.
+    if (s.recordingStatus == 'recording' &&
+        prevStatus != 'recording' &&
+        s.recordingStartedAt != null) {
+      if (_publishing && !_myChunkStarted && !_ended) {
+        _myChunkStarted = true;
+        unawaited(_startMyChunk());
+      }
+    }
+    // Recording stopped → hand the clip in.
+    if (prevStatus == 'recording' &&
+        s.recordingStatus != 'recording' &&
+        LiveChunkRecorder.instance.isRecording &&
+        LiveChunkRecorder.instance.sessionId == s.id) {
+      _handInMyChunk();
+    }
+    // Recording finished → delete this device's raw uploads (best effort).
+    if ((s.recordingStatus == 'saved' || s.recordingStatus == 'failed') &&
+        _myChunkStoragePaths.isNotEmpty) {
+      final paths = List<String>.from(_myChunkStoragePaths);
+      _myChunkStoragePaths.clear();
+      unawaited(_deleteStorageObjects(paths));
+    }
+  }
+
+  /// Measures this device's clock against the server (half-RTT corrected)
+  /// and starts the local clip recorder at the right spot on the session
+  /// timeline. Works for the main host AND for co-hosts joining
+  /// mid-recording.
+  Future<void> _startMyChunk() async {
+    final startedAt = _session.recordingStartedAt;
+    if (startedAt == null || !_publishing) return;
+    try {
+      final t0 = DateTime.now();
+      final serverMs = await LiveService.instance.serverTime();
+      final t1 = DateTime.now();
+      final deviceAtServer =
+          t0.millisecondsSinceEpoch + t1.difference(t0).inMilliseconds ~/ 2;
+      final skew = deviceAtServer - serverMs;
+      _myOffsetMs = max(
+          0,
+          DateTime.now().millisecondsSinceEpoch -
+              skew -
+              startedAt.millisecondsSinceEpoch);
+    } catch (_) {
+      _myOffsetMs = 0;
+    }
+    final ok = await LiveChunkRecorder.instance.start(
+      sessionId: _session.id,
+      cameraOn: _cameraOn,
+      offsetSec: _myOffsetMs / 1000.0,
+    );
+    if (!ok && mounted && _isMainHost) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('This device could not join the recording — '
+            'your video will be missing from it'),
+        backgroundColor: Colors.redAccent,
+      ));
+    }
+  }
+
+  /// Stops the local recorder and uploads + registers the clip in the
+  /// background (the job survives leaving the room).
+  void _handInMyChunk() {
+    final sessionId = _session.id;
+    unawaited(LiveService.instance
+        .submitMyChunk(sessionId,
+            offsetMs: _myOffsetMs, cameraOn: _cameraOn)
+        .then((paths) {
+      if (paths.isNotEmpty) _myChunkStoragePaths.addAll(paths);
+    }));
+  }
+
+  Future<void> _deleteStorageObjects(List<String> paths) async {
+    try {
+      await Supabase.instance.client.storage.from('post_media').remove(paths);
+    } catch (e) {
+      debugPrint('chunk cleanup: $e');
+    }
   }
 
   void _onComment(LiveComment c) {
@@ -303,6 +409,15 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       final sid = LiveService.streamForUid(h.uid);
       if (sid != myStreamId) _ensureRemoteCanvas(sid);
     }
+
+    // A host that went live while a recording is already running must join
+    // it (co-hosts joining mid-live, or the app restarted mid-session).
+    if (!playOnly && _recordingActive &&
+        _session.recordingStatus == 'recording' &&
+        !_myChunkStarted) {
+      _myChunkStarted = true;
+      unawaited(_startMyChunk());
+    }
   }
 
   void _ensureLocalCanvas() {
@@ -385,8 +500,14 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   Future<void> _toggleCamera() async {
     if (!_publishing) return;
     if (_cameraOn) {
-      await ZegoExpressEngine.instance.mutePublishStreamVideo(true,
-          channel: ZegoPublishChannel.Main);
+      // While recording, capture must actually stop so the recorded file
+      // matches what the audience sees (publish-mute only hides the video).
+      if (LiveChunkRecorder.instance.isRecording) {
+        await ZegoExpressEngine.instance.enableCamera(false);
+      } else {
+        await ZegoExpressEngine.instance.mutePublishStreamVideo(true,
+            channel: ZegoPublishChannel.Main);
+      }
       await ZegoExpressEngine.instance.stopPreview();
       _previewStarted = false;
     } else {
@@ -411,8 +532,13 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
 
   Future<void> _toggleMic() async {
     if (!_publishing) return;
-    await ZegoExpressEngine.instance.mutePublishStreamAudio(_micOn,
-        channel: ZegoPublishChannel.Main);
+    if (LiveChunkRecorder.instance.isRecording) {
+      // Capture-level mute: the recorded clip must match the audience.
+      await ZegoExpressEngine.instance.muteMicrophone(_micOn);
+    } else {
+      await ZegoExpressEngine.instance.mutePublishStreamAudio(_micOn,
+          channel: ZegoPublishChannel.Main);
+    }
     if (mounted) setState(() => _micOn = !_micOn);
   }
 
@@ -420,6 +546,11 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     unawaited(CallKeepAlive.stop());
     unawaited(WakelockPlus.disable());
     _heartbeat?.cancel();
+    // Finalize a still-running local clip BEFORE the engine goes away —
+    // idempotent; the background upload job reuses the finished file.
+    try {
+      await LiveChunkRecorder.instance.stopAndCollect();
+    } catch (_) {}
     final engine = ZegoExpressEngine.instance;
     try {
       if (_previewStarted) await engine.stopPreview();
@@ -450,7 +581,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   }
 
   // ═════════════════════════════════════════════════════════════════════════
-  // RECORDING (main host) — server-side mixed capture of all hosts
+  // RECORDING (main host) — every host records itself, device-side merge
   // ═════════════════════════════════════════════════════════════════════════
 
   Future<void> _startRecording() async {
@@ -458,24 +589,20 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     setState(() => _recordingBusy = true);
     try {
       await LiveService.instance.recordingStart(_session.id);
-      final s = await LiveService.instance.recordingPoll(_session.id);
-      if (mounted && s != null) setState(() => _session = s);
-      if (mounted) {
-        if (_session.recordingStatus == 'failed') {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content:
-                Text(_session.recordingError ?? 'Recording failed to start'),
-            backgroundColor: Colors.redAccent,
-          ));
-        } else {
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content:
-                Text('Recording started — every host is being captured'),
-            backgroundColor: AppConstants.inkColor,
-          ));
-        }
+      // Refresh the row so the side-effect handler starts our own recorder
+      // (the realtime echo may arrive a moment later).
+      final s = await LiveService.instance.getSession(_session.id);
+      if (mounted && s != null) {
+        final prev = _session.recordingStatus;
+        setState(() => _session = s);
+        _onRecordingSideEffects(prev, s);
       }
-      _startRecPoll();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Recording started — every host is being captured'),
+          backgroundColor: AppConstants.inkColor,
+        ));
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -488,14 +615,19 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     }
   }
 
-  Future<void> _stopRecording({required bool thenProcess}) async {
+  Future<void> _stopRecording() async {
     if (_recordingBusy || !_recordingActive) return;
     setState(() => _recordingBusy = true);
     try {
+      // Flips the session to 'stopping' — every host's app (including ours,
+      // via the side-effect handler) now hands its clip in.
       await LiveService.instance.recordingStop(_session.id);
-      final s = await LiveService.instance.recordingPoll(_session.id);
-      if (mounted && s != null) setState(() => _session = s);
-      if (thenProcess) _startRecPoll();
+      final s = await LiveService.instance.getSession(_session.id);
+      if (mounted && s != null) {
+        final prev = _session.recordingStatus;
+        setState(() => _session = s);
+        _onRecordingSideEffects(prev, s);
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -505,31 +637,6 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       }
     } finally {
       if (mounted) setState(() => _recordingBusy = false);
-    }
-  }
-
-  void _startRecPoll() {
-    _recPoll?.cancel();
-    _recPoll =
-        Timer.periodic(const Duration(seconds: 3), (_) => unawaited(_recPollTick()));
-  }
-
-  Future<void> _recPollTick() async {
-    if (_processingRecording) return;
-    final s = await LiveService.instance.recordingPoll(_session.id);
-    if (!mounted || s == null) return;
-    setState(() => _session = s);
-    if (s.recordingStatus == 'ready_on_cloud') {
-      _recPoll?.cancel();
-      await _processRecording();
-    } else if (s.recordingStatus == 'failed' || s.recordingStatus == 'saved') {
-      _recPoll?.cancel();
-      if (s.recordingStatus == 'failed' && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(s.recordingError ?? 'Recording failed'),
-          backgroundColor: Colors.redAccent,
-        ));
-      }
     }
   }
 
@@ -544,9 +651,13 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
         builder: (_) => _RecordingProgressDialog(progress: progress),
       );
     }
-    final ok = await LiveService.instance.processRecording(_session.id,
-        onProgress: (p, status) => progress.update(p, status));
-    _recPoll?.cancel();
+    // ownChunk is a no-op while the side-effect job is already uploading
+    // (submitMyChunk runs once per session) and a safety net otherwise.
+    final ok = await LiveService.instance.processRecording(
+      _session.id,
+      onProgress: (p, status) => progress.update(p, status),
+      ownChunk: (offsetMs: _myOffsetMs, cameraOn: _cameraOn),
+    );
     if (mounted) {
       final nav = Navigator.of(context, rootNavigator: true);
       if (nav.canPop()) nav.pop();
@@ -592,16 +703,28 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     );
     if (sure != true || !mounted) return;
 
-    if (_recordingActive) await _stopRecording(thenProcess: true);
+    final wasRecording = _recordingActive;
+    if (wasRecording) await _stopRecording();
     try {
       await LiveService.instance.endSession(_session.id);
     } catch (_) {}
     await _teardownEngine();
     if (mounted) setState(() => _ended = true);
-    _popNow();
+    if (wasRecording) {
+      // Keep the room open until the merge + upload finish; it pops itself.
+      await _processRecording();
+    } else {
+      _popNow();
+    }
   }
 
   Future<void> _leaveAsCoHost() async {
+    // Hand in our clip first — the recorder stop must happen before the
+    // engine is destroyed (teardown awaits the same idempotent stop).
+    if (LiveChunkRecorder.instance.isRecording &&
+        LiveChunkRecorder.instance.sessionId == _session.id) {
+      _handInMyChunk();
+    }
     await LiveService.instance.leaveHost(_session.id);
     await _teardownEngine();
     if (mounted) _popNow();
@@ -609,9 +732,19 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
 
   void _onSessionEnded() {
     _ended = true;
-    _recPoll?.cancel();
-    // If the cloud file is ready and nobody processed it, grab it on the way out.
-    if (_session.recordingStatus == 'ready_on_cloud' && _iAmHost) {
+    // Hand in our clip (the recorder stop happens in teardown if needed).
+    if (_iAmHost &&
+        LiveChunkRecorder.instance.isRecording &&
+        LiveChunkRecorder.instance.sessionId == _session.id) {
+      _handInMyChunk();
+    }
+    // Main host: run the merge pipeline when nobody processed it yet.
+    if (_isMainHost &&
+        (_session.recordingStatus == 'stopping' ||
+            _session.recordingStatus == 'recording')) {
+      unawaited(LiveService.instance
+          .recordingStop(_session.id)
+          .catchError((_) {}));
       unawaited(_processRecording());
       return; // pop happens when processing completes
     }
@@ -1184,9 +1317,14 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                       customBorder: const CircleBorder(),
                       onTap: _recordingBusy
                           ? null
-                          : () => _recordingActive
-                              ? _stopRecording(thenProcess: true)
-                              : _startRecording(),
+                          : () async {
+                              if (_recordingActive) {
+                                await _stopRecording();
+                                await _processRecording();
+                              } else {
+                                await _startRecording();
+                              }
+                            },
                       child: Padding(
                         padding: const EdgeInsets.all(8),
                         child: Icon(
@@ -1306,7 +1444,6 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   @override
   void dispose() {
     _heartbeat?.cancel();
-    _recPoll?.cancel();
     _elapsed?.cancel();
     _sessionCh?.unsubscribe();
     _hostsCh?.unsubscribe();

@@ -4,11 +4,15 @@
 // Shabdika 3.0 — Admin: Live Management
 //
 // Full control over the LIVE feature:
-//   • Overview — stats, active sessions (force-end), Zego recording status
+//   • Overview — stats, active sessions (force-end), recording pipeline status
 //   • Recordings — per-session recording pipeline status + recover actions
 //   • Settings — enable/disable live, in-app recording duration, YouTube on/off
 //   • YouTube — connect the channel via OAuth (device-side redirect), setup
 //     guide, disconnect, upload privacy
+//
+// Recordings use the LOCAL on-device pipeline: every host captures its own
+// camera+mic, the processor device merges all clips with FFmpeg. No Zego
+// Cloud-Recording credentials are involved.
 //
 // Modelled on GoldAdminPage: embedded Column + TabBar, settings persisted
 // through admin RPCs (no direct table writes from the client).
@@ -25,7 +29,6 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../services/live_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/constants.dart';
-import '../audio/live_room_screen.dart' show ZegoConfig;
 
 class LiveAdminPage extends StatefulWidget {
   const LiveAdminPage({super.key});
@@ -42,7 +45,6 @@ class _LiveAdminPageState extends State<LiveAdminPage>
 
   Map<String, String> _settings = {};
   Map<String, dynamic>? _overview;
-  Map<String, dynamic>? _zego;
   Map<String, dynamic>? _youtube;
   bool _loading = true;
   String _busyKey = '';
@@ -50,8 +52,6 @@ class _LiveAdminPageState extends State<LiveAdminPage>
   Timer? _connectPoll;
 
   // Credential form controllers.
-  final _zegoAppIdCtrl = TextEditingController();
-  final _zegoSecretCtrl = TextEditingController();
   final _ytClientIdCtrl = TextEditingController();
   final _ytClientSecretCtrl = TextEditingController();
 
@@ -66,7 +66,6 @@ class _LiveAdminPageState extends State<LiveAdminPage>
       final rows = await Future.wait<dynamic>([
         _sb.from('v3_settings').select('key,value'),
         _sb.rpc('admin_live_overview'),
-        _sb.rpc('admin_zego_credentials_status'),
         _sb.rpc('admin_youtube_status'),
       ]);
       final settingsMap = <String, String>{};
@@ -77,14 +76,8 @@ class _LiveAdminPageState extends State<LiveAdminPage>
       setState(() {
         _settings = settingsMap;
         _overview = Map<String, dynamic>.from(rows[1] as Map);
-        _zego = Map<String, dynamic>.from(rows[2] as Map);
-        _youtube = Map<String, dynamic>.from(rows[3] as Map);
+        _youtube = Map<String, dynamic>.from(rows[2] as Map);
         _loading = false;
-        if (_zego?['app_id']?.toString().isNotEmpty ?? false) {
-          _zegoAppIdCtrl.text = _zego!['app_id'].toString();
-        } else {
-          _zegoAppIdCtrl.text = ZegoConfig.appId.toString();
-        }
         if ((_youtube?['client_id']?.toString().isNotEmpty ?? false)) {
           _ytClientIdCtrl.text = _youtube!['client_id'].toString();
         }
@@ -173,10 +166,6 @@ class _LiveAdminPageState extends State<LiveAdminPage>
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        if (_overview?['zego_configured'] != true)
-          _warningCard(
-              'Cloud recording is not configured. Add the Zego App ID + Server Secret below (Recording tab lives in Settings).',
-              col),
         if ((_overview?['youtube_connected'] == false) &&
             (_settings['live_youtube_enabled'] == 'true'))
           _warningCard(
@@ -371,7 +360,7 @@ class _LiveAdminPageState extends State<LiveAdminPage>
     final color = switch (recStatus) {
       'saved' => Colors.green,
       'failed' => Colors.redAccent,
-      'ready_on_cloud' || 'processing' || 'stopping' => Colors.orange,
+      'recording' || 'processing' || 'stopping' => Colors.orange,
       _ => Colors.grey,
     };
     return Container(
@@ -547,64 +536,29 @@ class _LiveAdminPageState extends State<LiveAdminPage>
           ),
         ),
         const SizedBox(height: 10),
-        // Zego cloud recording credentials.
+        // Recording pipeline info (no credentials needed).
         _settingCard(
           col,
-          title: 'Zego Cloud Recording credentials',
+          title: 'Recording pipeline',
           subtitle:
-              'Required for the Record button. ZEGOCLOUD Console → your project → Server API → copy the App ID and Server Secret here.',
-          child: Column(
+              'On-device: every host captures its own camera + mic, and the main host\'s phone merges all clips into the clean grid video with FFmpeg. No external recording service or credentials needed. Keep the phone plugged in during long lives.',
+          child: Row(
             children: [
-              TextField(
-                controller: _zegoAppIdCtrl,
-                decoration: const InputDecoration(
-                    labelText: 'Zego App ID', border: OutlineInputBorder()),
-                keyboardType: TextInputType.number,
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: _zegoSecretCtrl,
-                obscureText: true,
-                decoration: const InputDecoration(
-                    labelText: 'Zego Server Secret', border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 10),
-              Align(
-                alignment: Alignment.centerRight,
-                child: FilledButton(
-                  onPressed: _busyKey == 'zego' ? null : _saveZego,
-                  child: Text(_busyKey == 'zego' ? 'Saving…' : 'Save credentials',
-                      style: GoogleFonts.dmSans(fontWeight: FontWeight.w800)),
-                ),
+              const Icon(Icons.videocam_rounded,
+                  color: Colors.green, size: 20),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text('Ready — works automatically with the Record button',
+                    style: GoogleFonts.dmSans(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.green)),
               ),
             ],
           ),
         ),
       ],
     );
-  }
-
-  Future<void> _saveZego() async {
-    setState(() => _busyKey = 'zego');
-    try {
-      await _sb.rpc('admin_zego_credentials_set', params: {
-        'p_app_id': _zegoAppIdCtrl.text.trim(),
-        'p_server_secret': _zegoSecretCtrl.text.trim(),
-      });
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('Zego credentials saved'),
-            backgroundColor: AppConstants.inkColor));
-      }
-      _zegoSecretCtrl.clear();
-      await _load();
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text(_friendly(e)), backgroundColor: Colors.redAccent));
-      }
-    }
-    if (mounted) setState(() => _busyKey = '');
   }
 
   // ── YouTube ───────────────────────────────────────────────────────────────
@@ -908,8 +862,6 @@ class _LiveAdminPageState extends State<LiveAdminPage>
   void dispose() {
     _tabs.dispose();
     _connectPoll?.cancel();
-    _zegoAppIdCtrl.dispose();
-    _zegoSecretCtrl.dispose();
     _ytClientIdCtrl.dispose();
     _ytClientSecretCtrl.dispose();
     super.dispose();

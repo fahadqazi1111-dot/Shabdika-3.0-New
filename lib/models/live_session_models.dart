@@ -239,11 +239,50 @@ class LiveInvite {
       );
 }
 
-/// Result of the server-side recording claim — everything the device needs to
-/// download, trim, upload and (optionally) push the full recording to YouTube.
-class LiveRecordingClaim {
+/// One per-host clip of a recorded live session (from live_recording_chunks).
+class LiveRecordingChunk {
+  final String uid;
+  final String name;
+  final bool audioOnly;
+  final int offsetMs;
+  final int durationSeconds;
   final String fileUrl;
-  final int fullDurationSeconds;
+  final String? fullFileUrl;
+  final int? fullDurationSeconds;
+  final int fileSize;
+
+  const LiveRecordingChunk({
+    required this.uid,
+    required this.name,
+    this.audioOnly = false,
+    this.offsetMs = 0,
+    this.durationSeconds = 0,
+    this.fileUrl = '',
+    this.fullFileUrl,
+    this.fullDurationSeconds,
+    this.fileSize = 0,
+  });
+
+  factory LiveRecordingChunk.fromMap(Map<String, dynamic> m) =>
+      LiveRecordingChunk(
+        uid: (m['uid'] as String?) ?? '',
+        name: (m['name'] as String?) ?? 'Writer',
+        audioOnly: m['audio_only'] == true,
+        offsetMs: (m['offset_ms'] as num?)?.toInt() ?? 0,
+        durationSeconds: (m['duration_seconds'] as num?)?.toInt() ?? 0,
+        fileUrl: (m['file_url'] as String?) ?? '',
+        fullFileUrl: m['full_file_url'] as String?,
+        fullDurationSeconds:
+            (m['full_duration_seconds'] as num?)?.toInt(),
+        fileSize: (m['file_size'] as num?)?.toInt() ?? 0,
+      );
+}
+
+/// Result of the recording claim — everything the device needs to merge the
+/// per-host clips into the grid video and (optionally) push the full episode
+/// to YouTube.
+class LiveRecordingClaim {
+  final List<LiveRecordingChunk> chunks;
   final int inAppSeconds;
   final bool youtubeUpload;
   final String youtubePrivacy;
@@ -251,8 +290,7 @@ class LiveRecordingClaim {
   final String hostName;
 
   const LiveRecordingClaim({
-    required this.fileUrl,
-    required this.fullDurationSeconds,
+    required this.chunks,
     required this.inAppSeconds,
     required this.youtubeUpload,
     required this.youtubePrivacy,
@@ -262,8 +300,10 @@ class LiveRecordingClaim {
 
   factory LiveRecordingClaim.fromMap(Map<String, dynamic> m) =>
       LiveRecordingClaim(
-        fileUrl: (m['file_url'] as String?) ?? '',
-        fullDurationSeconds: (m['full_duration_seconds'] as num?)?.toInt() ?? 0,
+        chunks: ((m['chunks'] as List?) ?? const [])
+            .map((c) =>
+                LiveRecordingChunk.fromMap(Map<String, dynamic>.from(c)))
+            .toList(),
         inAppSeconds: (m['in_app_seconds'] as num?)?.toInt() ?? 300,
         youtubeUpload: m['youtube_upload'] == true,
         youtubePrivacy: (m['youtube_privacy'] as String?) ?? 'unlisted',
