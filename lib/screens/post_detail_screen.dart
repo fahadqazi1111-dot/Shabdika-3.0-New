@@ -35,6 +35,7 @@ import '../widgets/social_post_content.dart';
 import '../widgets/clickable_caption.dart';
 import '../widgets/relative_time_text.dart';
 import '../widgets/post_options_sheet.dart';
+import '../services/translation_service.dart'; // Shabdika 3.0 — Translate on profile posts
 
 /// Opens a single post (deep links, notifications, feeds, etc.).
 /// For the Instagram-style vertical pager used on profile grids, see
@@ -520,6 +521,13 @@ class _PostDetailBodyState extends State<_PostDetailBody> {
               ] else ...[
                 _buildHeader(),
                 _buildContent(),
+                // Shabdika 3.0 — Translate option on written posts opened
+                // from a profile (same detection + sheet as the home feed).
+                if ((_post.content ?? '').trim().isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                    child: _buildTranslateButton(),
+                  ),
                 _buildActionButtons(),
                 _buildLikesAndCaption(),
                 const SizedBox(height: 32),
@@ -839,93 +847,119 @@ class _PostDetailBodyState extends State<_PostDetailBody> {
 
 // In PostDetailScreen - Update _buildActionButtons
 
+/// Bottom action row of a post page.
+///
+/// Responsive: the classic single Row (icon buttons + counts) overflows on
+/// narrow phones — the last buttons (Save / Save Video) were pushed outside
+/// the screen. This layout measures the available width and switches between
+/// a roomy single row and a compact one; a Wrap guarantees every button
+/// stays fully visible on any screen size (nothing is clipped, nothing
+/// overflows horizontally).
 Widget _buildActionButtons() {
   final originalId = _post.originalPostId ?? _post.id;
 
+  Widget likeAction() => _buildActionIcon(
+        icon: _isLiked ? Icons.favorite : Icons.favorite_border,
+        color: _isLiked ? AppConstants.roseColor : AppColors.of(context).ink,
+        count: _post.likesCount,
+        onTap: _handleToggleLike,
+      );
+
+  Widget commentAction() => StreamBuilder<List<CommentModel>>(
+        stream: _commentsStream,
+        builder: (context, snapshot) {
+          final count = snapshot.data?.length ?? _post.commentsCount;
+          return _buildActionIcon(
+            icon: Icons.chat_bubble_outline,
+            count: count,
+            onTap: _showComments,
+          );
+        },
+      );
+
+  Widget repostAction() => _buildActionIcon(
+        icon: Icons.repeat,
+        color: _isReposted ? Colors.green.shade600 : AppColors.of(context).ink,
+        count: _liveRepostCount,
+        onTap: _handleToggleRepost,
+      );
+
+  Widget shareAction() => _buildActionIcon(
+        icon: Icons.send_rounded,
+        count: _post.sharesCount,
+        onTap: () {
+          // Task 46 — Instagram-style share sheet (DM share + platforms).
+          PostShareSheet.show(context, _post);
+        },
+        isShare: true,
+      );
+
+  Widget giftAction() => _buildActionIcon(
+        icon: Icons.card_giftcard_rounded,
+        color: AppConstants.goldColor,
+        count: null,
+        onTap: () {
+          GiftPickerSheet.show(
+            context,
+            originalId,
+            authorName: _post.authorName,
+            isReel: _post.type == 'reel',
+          );
+        },
+      );
+
+  Widget saveAction() => IconButton(
+        padding: EdgeInsets.zero,
+        constraints: const BoxConstraints(),
+        icon: Icon(_isSaved ? Icons.bookmark : Icons.bookmark_border,
+            size: 28,
+            color: _isSaved ? AppConstants.goldColor : AppColors.of(context).ink),
+        onPressed: () {
+          final targetId = _post.originalPostId ?? _post.id;
+          setState(() => _isSaved = !_isSaved);
+          _supabaseService.toggleSavePost(targetId);
+        },
+      );
+
+  Widget downloadAction() => _isDownloading
+          ? SizedBox(
+              width: 22, height: 22,
+              child: CircularProgressIndicator(
+                  strokeWidth: 2, color: AppColors.of(context).ink),
+            )
+          : IconButton(
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(),
+              icon: Icon(Icons.download_rounded,
+                  size: 26, color: AppColors.of(context).ink),
+              onPressed: _downloadPost,
+            );
+
   return Padding(
     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-    child: Row(
-      children: [
-        _buildActionIcon(
-          icon: _isLiked ? Icons.favorite : Icons.favorite_border,
-          color: _isLiked ? AppConstants.roseColor : AppColors.of(context).ink,
-          count: _post.likesCount,
-          onTap: _handleToggleLike,
-        ),
-        const SizedBox(width: 24),
-
-        StreamBuilder<List<CommentModel>>(
-          stream: _commentsStream,
-          builder: (context, snapshot) {
-            final count = snapshot.data?.length ?? _post.commentsCount;
-            return _buildActionIcon(
-              icon: Icons.chat_bubble_outline,
-              count: count,
-              onTap: _showComments,
-            );
-          }
-        ),
-        const SizedBox(width: 24),
-
-        // USE _liveRepostCount HERE
-        _buildActionIcon(
-          icon: Icons.repeat,
-          color: _isReposted ? Colors.green.shade600 : AppColors.of(context).ink,
-          count: _liveRepostCount,
-          onTap: _handleToggleRepost,
-        ),
-        const SizedBox(width: 24),
-
-        _buildActionIcon(
-          icon: Icons.send_rounded,
-          count: _post.sharesCount,
-          onTap: () {
-            // Task 46 — Instagram-style share sheet (DM share + platforms).
-            PostShareSheet.show(context, _post);
-          },
-          isShare: true,
-        ),
-        // Shabdika 3.0 — Gift button beside Share on the detail page too.
-        const SizedBox(width: 24),
-        _buildActionIcon(
-          icon: Icons.card_giftcard_rounded,
-          color: AppConstants.goldColor,
-          count: null,
-          onTap: () {
-            GiftPickerSheet.show(
-              context,
-              originalId,
-              authorName: _post.authorName,
-              isReel: _post.type == 'reel',
-            );
-          },
-        ),
-        const Spacer(),
-
-        IconButton(
-          padding: EdgeInsets.zero,
-          constraints: const BoxConstraints(),
-          icon: Icon(_isSaved ? Icons.bookmark : Icons.bookmark_border, size: 28, color: _isSaved ? AppConstants.goldColor : AppColors.of(context).ink),
-          onPressed: () {
-            final targetId = _post.originalPostId ?? _post.id;
-            setState(() => _isSaved = !_isSaved);
-            _supabaseService.toggleSavePost(targetId);
-          },
-        ),
-        const SizedBox(width: 8),
-        _isDownloading
-            ? SizedBox(
-                width: 22, height: 22,
-                child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.of(context).ink),
-              )
-            : IconButton(
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(),
-                icon: Icon(Icons.download_rounded, size: 26, color: AppColors.of(context).ink),
-                onPressed: _downloadPost,
-              ),
-      ],
-    ),
+    child: LayoutBuilder(builder: (context, constraints) {
+      // ~330 px is the tightest realistic width for one row with every
+      // count visible (5 icons + counts + save + download + gaps). On
+      // narrower screens the Wrap moves the trailing buttons to a second
+      // line instead of clipping them off-screen.
+      final roomy = constraints.maxWidth >= 400;
+      final gap = roomy ? 24.0 : 12.0;
+      return Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: gap,
+        runSpacing: 10,
+        children: [
+          likeAction(),
+          commentAction(),
+          repostAction(),
+          shareAction(),
+          giftAction(),
+          saveAction(),
+          downloadAction(),
+        ],
+      );
+    }),
   );
 }
 
@@ -1061,4 +1095,197 @@ Widget _buildActionButtons() {
     );
   }
 
+  // ── Shabdika 3.0 — Translate on profile posts ─────────────────────────────
+  // Same language detection + translation behaviour as the home feed's
+  // written posts. The original post text is never replaced — the
+  // translation opens in its own sheet.
+
+  Widget _buildTranslateButton() {
+    final detected = TranslationService.detect(_post.content ?? '');
+    if (detected == PostLanguage.unknown) return const SizedBox.shrink();
+    final options = TranslationService.optionsFor(detected);
+    if (options.isEmpty) return const SizedBox.shrink();
+    return GestureDetector(
+      onTap: () => _showTranslateSheet(detected, options),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        decoration: BoxDecoration(
+          color: const Color(0xFF6A0DAD).withOpacity(0.08),
+          borderRadius: BorderRadius.circular(99),
+          border: Border.all(color: const Color(0xFF6A0DAD).withOpacity(0.35)),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          const Icon(Icons.translate_rounded,
+              size: 14, color: Color(0xFF6A0DAD)),
+          const SizedBox(width: 6),
+          Text(
+            'Translate (${TranslationService.detectedLabel(detected)})',
+            style: GoogleFonts.dmSans(
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+                color: const Color(0xFF6A0DAD)),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  void _showTranslateSheet(
+      PostLanguage detected, List<TranslationOption> options) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        final col = AppColors.of(ctx);
+        return Container(
+          constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(ctx).size.height * 0.8),
+          decoration: BoxDecoration(
+            color: col.surface,
+            borderRadius:
+                const BorderRadius.vertical(top: Radius.circular(28)),
+          ),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const SizedBox(height: 14),
+            Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                    color: col.border,
+                    borderRadius: BorderRadius.circular(2))),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 14, 24, 6),
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Translate',
+                        style: GoogleFonts.playfairDisplay(
+                            fontSize: 20,
+                            fontWeight: FontWeight.bold,
+                            color: col.text)),
+                    Text(
+                        'Original: ${TranslationService.detectedLabel(detected)}',
+                        style: GoogleFonts.dmSans(
+                            fontSize: 12, color: col.muted)),
+                  ]),
+            ),
+            Flexible(
+              child: ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+                children: [
+                  for (final opt in options)
+                    _PostTranslateOptionTile(
+                      label: opt.label,
+                      text: _post.content ?? '',
+                      target: opt.targetCode,
+                    ),
+                ],
+              ),
+            ),
+          ]),
+        );
+      },
+    );
+  }
+
+}
+
+/// One translation target inside the post translate sheet: shows the label,
+/// lazily translates on first tap and reveals the result beneath it.
+class _PostTranslateOptionTile extends StatefulWidget {
+  final String label;
+  final String text;
+  final String target; // google translate code
+
+  const _PostTranslateOptionTile({
+    required this.label,
+    required this.text,
+    required this.target,
+  });
+
+  @override
+  State<_PostTranslateOptionTile> createState() =>
+      _PostTranslateOptionTileState();
+}
+
+class _PostTranslateOptionTileState extends State<_PostTranslateOptionTile> {
+  String? _translated;
+  bool _loading = false;
+  String? _error;
+
+  Future<void> _load() async {
+    if (_translated != null || _loading) return;
+    setState(() => _loading = true);
+    try {
+      final out = await TranslationService.translate(widget.text, widget.target);
+      if (mounted) setState(() {
+        _translated = out;
+        _loading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() {
+        _error = 'Translation unavailable right now';
+        _loading = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final col = AppColors.of(context);
+    final open = _translated != null || _error != null;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      decoration: BoxDecoration(
+        color: col.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+            color: const Color(0xFF6A0DAD).withOpacity(open ? 0.5 : 0.3)),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: _load,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+            child: Row(children: [
+              const Icon(Icons.translate_rounded,
+                  size: 16, color: Color(0xFF6A0DAD)),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(widget.label,
+                    style: GoogleFonts.dmSans(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                        color: col.text)),
+              ),
+              if (_loading)
+                const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2, color: Color(0xFF6A0DAD)))
+              else
+                Icon(
+                    open
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
+                    size: 20, color: col.muted),
+            ]),
+          ),
+        ),
+        if (open)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+            child: Text(
+              _error ?? _translated!,
+              style: GoogleFonts.dmSans(
+                  fontSize: 14, height: 1.7, color: col.text),
+            ),
+          ),
+      ]),
+    );
+  }
 }

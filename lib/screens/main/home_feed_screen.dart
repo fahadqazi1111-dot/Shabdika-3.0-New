@@ -921,16 +921,16 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
             );
           },
         ),
-        // Shabdika 3.0: Live — multi-host video live hub (TikTok-style),
-        // placed between the notification bell and Bytes. Hidden when the
-        // admin disables the Live feature.
+        // Shabdika 3.0: Shabdika Podcast — multi-host live podcast hub
+        // (TikTok-style), placed between the notification bell and Bytes.
+        // Hidden when the admin disables the feature.
         FutureBuilder<LiveConfig>(
           future: _liveConfigFuture,
           builder: (context, snap) {
             final cfg = snap.data;
             if (cfg != null && !cfg.enabled) return const SizedBox.shrink();
             return IconButton(
-              tooltip: 'Live',
+              tooltip: 'Shabdika Podcast',
               onPressed: () => Navigator.push(
                 context,
                 MaterialPageRoute(builder: (_) => const LiveExploreScreen()),
@@ -2599,6 +2599,13 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
         _localLiked[post.id] = isCurrentlyLiked;
         _localPostUpdates[post.id] = effective;
       });
+    }
+    // Post of the Day — keep "likes today" honest: when the featured post
+    // itself is liked/unliked, refetch the server's featured-window count.
+    final featuredId = _postOfTheDay?.id;
+    if (ok && featuredId != null &&
+        (post.id == featuredId || post.originalPostId == featuredId)) {
+      _loadEconomyExtras();
     }
   }
 

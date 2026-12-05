@@ -8,12 +8,16 @@
 class LiveConfig {
   final bool enabled;
   final int maxHosts;
+  final int freeMaxHosts;
+  final bool recordingGoldOnly;
   final int recordingInAppSeconds;
   final bool youtubeEnabled;
 
   const LiveConfig({
     required this.enabled,
     required this.maxHosts,
+    this.freeMaxHosts = 2,
+    this.recordingGoldOnly = true,
     required this.recordingInAppSeconds,
     required this.youtubeEnabled,
   });
@@ -21,12 +25,19 @@ class LiveConfig {
   factory LiveConfig.fromMap(Map<String, dynamic> m) => LiveConfig(
         enabled: m['enabled'] == true,
         maxHosts: (m['max_hosts'] as num?)?.toInt() ?? 4,
+        freeMaxHosts: (m['free_max_hosts'] as num?)?.toInt() ?? 2,
+        recordingGoldOnly: m['recording_gold_only'] != false,
         recordingInAppSeconds: (m['recording_in_app_seconds'] as num?)?.toInt() ?? 300,
         youtubeEnabled: m['youtube_enabled'] == true,
       );
 
   static const fallback = LiveConfig(
-      enabled: true, maxHosts: 4, recordingInAppSeconds: 300, youtubeEnabled: false);
+      enabled: true,
+      maxHosts: 4,
+      freeMaxHosts: 2,
+      recordingGoldOnly: true,
+      recordingInAppSeconds: 300,
+      youtubeEnabled: false);
 }
 
 class LiveSession {
@@ -45,6 +56,9 @@ class LiveSession {
   final String? recordingError;
   final int? recordingDurationSeconds;
   final DateTime? recordingStartedAt;
+  /// 'grid' — every host is merged into the grid video;
+  /// 'main' — only the main host's video is recorded, full screen.
+  final String recordingLayout;
   final String youtubeStatus;
   final String? youtubeUrl;
   final String? videoUrl;
@@ -68,6 +82,7 @@ class LiveSession {
     this.recordingError,
     this.recordingDurationSeconds,
     this.recordingStartedAt,
+    this.recordingLayout = 'grid',
     this.youtubeStatus = 'none',
     this.youtubeUrl,
     this.videoUrl,
@@ -101,6 +116,7 @@ class LiveSession {
         recordingDurationSeconds:
             (d['recording_duration_seconds'] as num?)?.toInt(),
         recordingStartedAt: _ts(d['recording_started_at']),
+        recordingLayout: (d['recording_layout'] as String?) ?? 'grid',
         youtubeStatus: (d['youtube_status'] as String?) ?? 'none',
         youtubeUrl: d['youtube_url'] as String?,
         videoUrl: d['video_url'] as String?,
@@ -288,6 +304,9 @@ class LiveRecordingClaim {
   final String youtubePrivacy;
   final String title;
   final String hostName;
+  /// 'grid' — merge every host clip into the host grid;
+  /// 'main' — only the main host's clip, full screen.
+  final String layout;
 
   const LiveRecordingClaim({
     required this.chunks,
@@ -296,7 +315,10 @@ class LiveRecordingClaim {
     required this.youtubePrivacy,
     required this.title,
     required this.hostName,
+    this.layout = 'grid',
   });
+
+  bool get mainOnlyLayout => layout == 'main';
 
   factory LiveRecordingClaim.fromMap(Map<String, dynamic> m) =>
       LiveRecordingClaim(
@@ -309,5 +331,6 @@ class LiveRecordingClaim {
         youtubePrivacy: (m['youtube_privacy'] as String?) ?? 'unlisted',
         title: (m['title'] as String?) ?? 'Live',
         hostName: (m['host_name'] as String?) ?? 'Writer',
+        layout: (m['layout'] as String?) ?? 'grid',
       );
 }

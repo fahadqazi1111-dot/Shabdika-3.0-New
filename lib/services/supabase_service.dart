@@ -4015,7 +4015,7 @@ class SupabaseService {
               : '$senderName tagged you in a post';
           break;
         case 'live_room':
-          title = '$senderName is Live now! 🎙️';
+          title = '$senderName started a podcast! 🎙️';
           body = content != null && content.isNotEmpty ? content : 'Join them now';
           break;
         case 'room_invite':

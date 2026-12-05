@@ -132,7 +132,7 @@ class _LiveRecordingsScreenState extends State<LiveRecordingsScreen> {
         backgroundColor: col.surface,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
-        title: Text('Live Recordings',
+        title: Text('Podcast Recordings',
             style: GoogleFonts.playfairDisplay(
                 fontSize: 20, fontWeight: FontWeight.bold, color: col.text)),
       ),
@@ -156,7 +156,7 @@ class _LiveRecordingsScreenState extends State<LiveRecordingsScreen> {
                                 color: col.text)),
                         const SizedBox(height: 6),
                         Text(
-                            'When a host records a live session, the saved episode appears here.',
+                            'When a host records a podcast session, the saved episode appears here.',
                             textAlign: TextAlign.center,
                             style: GoogleFonts.dmSans(
                                 fontSize: 13, color: col.muted)),

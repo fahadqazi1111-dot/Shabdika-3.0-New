@@ -1,12 +1,14 @@
 // ignore_for_file: deprecated_member_use, use_build_context_synchronously
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Shabdika 3.0 — Admin: Live Management
+// Shabdika 3.0 — Admin: SHABDIKA PODCAST Management
 //
-// Full control over the LIVE feature:
+// Full control over the Shabdika Podcast feature:
 //   • Overview — stats, active sessions (force-end), recording pipeline status
 //   • Recordings — per-session recording pipeline status + recover actions
-//   • Settings — enable/disable live, in-app recording duration, YouTube on/off
+//   • Settings — enable/disable the feature, the Gold stage size (2–4 hosts),
+//     the free-tier host cap, Gold-only recording, in-app recording duration,
+//     YouTube on/off
 //   • YouTube — connect the channel via OAuth (device-side redirect), setup
 //     guide, disconnect, upload privacy
 //
@@ -178,7 +180,7 @@ class _LiveAdminPageState extends State<LiveAdminPage>
           mainAxisSpacing: 10,
           crossAxisSpacing: 10,
           children: [
-            _statCard('Live now', '${stats['live_now'] ?? 0}',
+            _statCard('Podcasts live', '${stats['live_now'] ?? 0}',
                 Icons.sensors_rounded, const Color(0xFFFF3B5C)),
             _statCard('Total sessions', '${stats['total_sessions'] ?? 0}',
                 Icons.history_rounded, col.ink),
@@ -307,7 +309,7 @@ class _LiveAdminPageState extends State<LiveAdminPage>
     final sure = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Force end this live?'),
+        title: const Text('Force end this podcast?'),
         content: const Text(
             'All hosts are disconnected immediately. An active recording is stopped and saved.'),
         actions: [
@@ -317,7 +319,7 @@ class _LiveAdminPageState extends State<LiveAdminPage>
           FilledButton(
               style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('End live')),
+              child: const Text('End podcast')),
         ],
       ),
     );
@@ -327,7 +329,7 @@ class _LiveAdminPageState extends State<LiveAdminPage>
       await _sb.rpc('admin_live_end_session', params: {'p_session_id': sessionId});
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('Live ended'), backgroundColor: AppConstants.inkColor));
+            content: Text('Podcast ended'), backgroundColor: AppConstants.inkColor));
       }
       await _load();
     } catch (e) {
@@ -428,7 +430,7 @@ class _LiveAdminPageState extends State<LiveAdminPage>
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
             content: Text(
-                'Recording reset — a host or admin can now finish it from Live → Recordings'),
+                'Recording reset — a host or admin can now finish it from Podcast → Recordings'),
             backgroundColor: AppConstants.inkColor));
       }
       await _load();
@@ -462,15 +464,21 @@ class _LiveAdminPageState extends State<LiveAdminPage>
     final seconds =
         int.tryParse(_settings['live_recording_in_app_seconds'] ?? '') ?? 300;
     final privacy = _settings['live_youtube_privacy'] ?? 'unlisted';
+    final maxHosts =
+        int.tryParse(_settings['live_max_hosts'] ?? '') ?? 4;
+    final freeMaxHosts =
+        int.tryParse(_settings['live_free_max_hosts'] ?? '') ?? 2;
+    final recordingGoldOnly =
+        _settings['live_recording_gold_only'] != 'false';
 
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
         _settingCard(
           col,
-          title: 'Live feature',
+          title: 'Shabdika Podcast feature',
           subtitle:
-              'Turn the whole LIVE experience (Go Live, header icon, community box) on or off',
+              'Turn the whole Shabdika Podcast experience (Go Live, header icon, community box) on or off',
           child: Switch(
             value: enabled,
             activeColor: AppConstants.inkColor,
@@ -479,9 +487,69 @@ class _LiveAdminPageState extends State<LiveAdminPage>
         ),
         _settingCard(
           col,
+          title: 'Gold stage size — max hosts',
+          subtitle:
+              'How many hosts can be on a podcast stage hosted by a Shabdika Gold member (main host + invited co-hosts). Free accounts are always limited to $freeMaxHosts hosts.',
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final n in const [2, 3, 4])
+                ChoiceChip(
+                  label: Text('$n hosts',
+                      style: GoogleFonts.dmSans(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: maxHosts == n ? Colors.white : col.text)),
+                  selected: maxHosts == n,
+                  selectedColor: AppConstants.inkColor,
+                  backgroundColor: col.inputFill,
+                  onSelected: (_) => _saveSettings({'live_max_hosts': '$n'}),
+                ),
+            ],
+          ),
+        ),
+        _settingCard(
+          col,
+          title: 'Free stage limit — max hosts',
+          subtitle:
+              'Sessions hosted without Shabdika Gold are capped at this many hosts (main host + invited). Users cannot bypass the cap through invitations — it is re-checked on every invite and every accept.',
+          child: Wrap(
+            spacing: 8,
+            children: [
+              for (final n in const [1, 2])
+                ChoiceChip(
+                  label: Text('$n host${n == 1 ? '' : 's'}',
+                      style: GoogleFonts.dmSans(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: freeMaxHosts == n ? Colors.white : col.text)),
+                  selected: freeMaxHosts == n,
+                  selectedColor: AppConstants.inkColor,
+                  backgroundColor: col.inputFill,
+                  onSelected: (_) =>
+                      _saveSettings({'live_free_max_hosts': '$n'}),
+                ),
+            ],
+          ),
+        ),
+        _settingCard(
+          col,
+          title: 'Recording is a Shabdika Gold feature',
+          subtitle:
+              'When on, only the main host with an active Shabdika Gold sees a working Record button. Free users are shown an upgrade prompt instead.',
+          child: Switch(
+            value: recordingGoldOnly,
+            activeColor: AppConstants.inkColor,
+            onChanged: (v) =>
+                _saveSettings({'live_recording_gold_only': '$v'}),
+          ),
+        ),
+        _settingCard(
+          col,
           title: 'In-app recording duration',
           subtitle:
-              'How much of each live recording is saved inside the app. The full episode goes to YouTube when connected.',
+              'How much of each podcast recording is saved inside the app. The full episode goes to YouTube when connected.',
           child: Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -506,7 +574,7 @@ class _LiveAdminPageState extends State<LiveAdminPage>
           col,
           title: 'YouTube uploads',
           subtitle:
-              'Upload the FULL live recording to the connected YouTube channel',
+              'Upload the FULL podcast recording to the connected YouTube channel',
           child: Switch(
             value: ytEnabled,
             activeColor: AppConstants.inkColor,
@@ -541,7 +609,7 @@ class _LiveAdminPageState extends State<LiveAdminPage>
           col,
           title: 'Recording pipeline',
           subtitle:
-              'On-device: every host captures its own camera + mic, and the main host\'s phone merges all clips into the clean grid video with FFmpeg. No external recording service or credentials needed. Keep the phone plugged in during long lives.',
+              'On-device: every host captures its own camera + mic, and the main host\'s phone merges all clips into the clean grid video with FFmpeg. The main host can also record a solo layout with only their own video. No external recording service or credentials needed. Keep the phone plugged in during long podcasts.',
           child: Row(
             children: [
               const Icon(Icons.videocam_rounded,

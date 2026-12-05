@@ -466,9 +466,15 @@ class CoinService {
       if (res['found'] != true) return null;
       final post = res['post'];
       if (post is Map && post.isNotEmpty) {
-        final model =
-            PostModel.fromSupabase(Map<String, dynamic>.from(post));
-        final likes = (res['day_likes'] as num?)?.toInt() ?? 0;
+        final postMap = Map<String, dynamic>.from(post);
+        final model = PostModel.fromSupabase(postMap);
+        // The RPC exposes the featured-window like count as `likes_count`
+        // (the post map itself repeats it as `day_likes`). Reading only the
+        // top-level `day_likes` always yielded null, which pinned the card
+        // at "0 likes today" even when likes existed.
+        final likes = (res['likes_count'] as num?)?.toInt() ??
+            (postMap['day_likes'] as num?)?.toInt() ??
+            0;
         return (model, likes);
       }
       return null;

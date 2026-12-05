@@ -228,8 +228,8 @@ class _CommunityScreenState extends State<CommunityScreen> {
     );
   }
 
-  /// Shabdika 3.0 — LIVE entry (multi-host video live). Hidden when the
-  /// admin disables the Live feature (v3_settings.live_enabled).
+  /// Shabdika 3.0 — SHABDIKA PODCAST entry (multi-host live podcast).
+  /// Hidden when the admin disables the feature (v3_settings.live_enabled).
   Widget _buildLiveEntry(AppColors col) {
     return FutureBuilder<LiveConfig>(
       future: _liveConfigFuture,
@@ -279,7 +279,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
                       Row(
                         children: [
                           Text(
-                            'Live',
+                            'Shabdika Podcast',
                             style: GoogleFonts.dmSans(
                                 fontSize: 15.5,
                                 fontWeight: FontWeight.w800,
@@ -317,7 +317,7 @@ class _CommunityScreenState extends State<CommunityScreen> {
                       ),
                       const SizedBox(height: 3),
                       Text(
-                        'Go live with up to 4 hosts · chat · gifts · recordings',
+                        'Host podcasts · co-hosts · chat · gifts · recordings',
                         style: GoogleFonts.dmSans(
                             fontSize: 12, color: Colors.white70),
                       ),

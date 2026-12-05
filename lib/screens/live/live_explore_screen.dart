@@ -1,19 +1,21 @@
 // ignore_for_file: deprecated_member_use, use_build_context_synchronously
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Shabdika 3.0 — LIVE hub
+// Shabdika 3.0 — SHABDIKA PODCAST hub
 //
-// Opened from the Community "Live" box and the home header live icon:
+// Opened from the Community "Shabdika Podcast" box and the home header icon:
 //   • Go Live hero (title → permission gate → session → room as main host)
 //   • pending co-host invitations with one-tap accept/decline
-//   • live now list (join as viewer)
-//   • Recordings entry (Bytes-style saved live replays)
+//   • live now list (join as viewer) — realtime: an ended session is
+//     removed the moment its row flips to `ended`, no refresh needed
+//   • Recordings entry (saved podcast replays)
 // ═══════════════════════════════════════════════════════════════════════════
 
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show RealtimeChannel;
 
 import '../../models/live_session_models.dart';
 import '../../services/auth_service.dart';
@@ -36,6 +38,7 @@ class LiveExploreScreen extends StatefulWidget {
 
 class _LiveExploreScreenState extends State<LiveExploreScreen> {
   StreamSubscription? _sessionsSub;
+  RealtimeChannel? _allSessionsCh;
   Timer? _inviteTimer;
   List<LiveSession>? _sessions;
   List<LiveInvite> _invites = [];
@@ -53,9 +56,29 @@ class _LiveExploreScreenState extends State<LiveExploreScreen> {
     }, onError: (_) {
       if (mounted) setState(() => _sessions = []);
     });
+    // Realtime session events — instant removal when a host ends their
+    // podcast (the 15 s poll above is only the fallback).
+    _allSessionsCh =
+        LiveService.instance.subscribeAllSessions(_onSessionEvent);
     _loadInvites();
     _inviteTimer = Timer.periodic(
         const Duration(seconds: 12), (_) => _loadInvites());
+  }
+
+  /// Applies a live_sessions realtime event to the visible list immediately:
+  /// inserts new live sessions, removes ended/deleted ones in place.
+  void _onSessionEvent(String eventType, LiveSession? session) {
+    if (!mounted) return;
+    setState(() {
+      final list = _sessions;
+      if (list == null) return; // first poll hasn't landed yet
+      if (session == null) {
+        // Unknown delete — resync from the poll stream instead of guessing.
+        return;
+      }
+      list.removeWhere((s) => s.id == session.id);
+      if (session.isLive) list.insert(0, session);
+    });
   }
 
   Future<void> _loadConfig() async {
@@ -71,6 +94,7 @@ class _LiveExploreScreenState extends State<LiveExploreScreen> {
   @override
   void dispose() {
     _sessionsSub?.cancel();
+    _allSessionsCh?.unsubscribe();
     _inviteTimer?.cancel();
     super.dispose();
   }
@@ -81,7 +105,7 @@ class _LiveExploreScreenState extends State<LiveExploreScreen> {
     if (_starting) return;
     if (!_config.enabled) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('Live is currently disabled by the admin'),
+        content: Text('Shabdika Podcast is currently disabled by the admin'),
         backgroundColor: Colors.redAccent,
       ));
       return;
@@ -156,7 +180,7 @@ class _LiveExploreScreenState extends State<LiveExploreScreen> {
         backgroundColor: const Color(0xFF2C1338),
         shape:
             RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Text('What is your live about?',
+        title: Text('What is your podcast about?',
             style: GoogleFonts.dmSans(
                 fontWeight: FontWeight.w800, color: Colors.white)),
         content: TextField(
@@ -184,7 +208,7 @@ class _LiveExploreScreenState extends State<LiveExploreScreen> {
                 backgroundColor: AppConstants.goldColor,
                 foregroundColor: const Color(0xFF3A2500)),
             onPressed: () =>
-                Navigator.pop(ctx, ctrl.text.trim().isEmpty ? 'Live' : ctrl.text.trim()),
+                Navigator.pop(ctx, ctrl.text.trim().isEmpty ? 'Podcast' : ctrl.text.trim()),
             child: Text('Go Live',
                 style: GoogleFonts.dmSans(fontWeight: FontWeight.w800)),
           ),
@@ -270,7 +294,7 @@ class _LiveExploreScreenState extends State<LiveExploreScreen> {
               ),
             ),
             const SizedBox(width: 10),
-            Text('Shabdika Live',
+            Text('Shabdika Podcast',
                 style: GoogleFonts.playfairDisplay(
                     fontSize: 19, fontWeight: FontWeight.bold, color: col.text)),
           ],
@@ -312,11 +336,11 @@ class _LiveExploreScreenState extends State<LiveExploreScreen> {
             Icon(Icons.videocam_off_rounded,
                 size: 56, color: col.ink.withValues(alpha: 0.3)),
             const SizedBox(height: 16),
-            Text('Live is currently unavailable',
+            Text('Shabdika Podcast is unavailable',
                 style: GoogleFonts.dmSans(
                     fontSize: 16, fontWeight: FontWeight.w800, color: col.text)),
             const SizedBox(height: 6),
-            Text('The admin has disabled the Live feature for now.',
+            Text('The admin has disabled the Shabdika Podcast feature for now.',
                 textAlign: TextAlign.center,
                 style: GoogleFonts.dmSans(fontSize: 13, color: col.muted)),
           ],
@@ -350,7 +374,7 @@ class _LiveExploreScreenState extends State<LiveExploreScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('You are invited to join a live stage',
+                    Text('You are invited to join a podcast stage',
                         style: GoogleFonts.dmSans(
                             fontSize: 13.5,
                             fontWeight: FontWeight.w800,
@@ -443,14 +467,14 @@ class _LiveExploreScreenState extends State<LiveExploreScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Go Live now',
+                  Text('Start a Podcast',
                       style: GoogleFonts.dmSans(
                           fontSize: 17,
                           fontWeight: FontWeight.w900,
                           color: Colors.white)),
                   const SizedBox(height: 3),
                   Text(
-                      'Host a video live — invite up to ${_config.maxHosts - 1} co-hosts, chat, gift and record',
+                      'Host a live podcast — invite co-hosts, chat, gift and record',
                       style: GoogleFonts.dmSans(
                           fontSize: 12, color: Colors.white.withValues(alpha: 0.9))),
                 ],
@@ -505,7 +529,7 @@ class _LiveExploreScreenState extends State<LiveExploreScreen> {
                           fontWeight: FontWeight.w800,
                           color: col.text)),
                   const SizedBox(height: 2),
-                  Text('Watch saved live episodes like Bytes',
+                  Text('Watch saved podcast episodes like Bytes',
                       style: GoogleFonts.dmSans(
                           fontSize: 12, color: col.muted)),
                 ],
@@ -549,11 +573,11 @@ class _LiveExploreScreenState extends State<LiveExploreScreen> {
             Icon(Icons.sensors_off_rounded,
                 size: 44, color: col.ink.withValues(alpha: 0.25)),
             const SizedBox(height: 10),
-            Text('No one is live right now',
+            Text('No podcast is live right now',
                 style: GoogleFonts.dmSans(
                     fontSize: 14, fontWeight: FontWeight.w700, color: col.text)),
             const SizedBox(height: 4),
-            Text('Be the first — start your own live above!',
+            Text('Be the first — start your own podcast above!',
                 style: GoogleFonts.dmSans(fontSize: 12.5, color: col.muted)),
           ],
         ),

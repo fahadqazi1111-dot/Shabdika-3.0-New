@@ -205,6 +205,37 @@ class LiveService {
         .subscribe();
   }
 
+  /// Realtime feed of ALL session-row changes (insert / update / delete).
+  /// Powers the instant "Live now" removal — an ended session disappears the
+  /// moment its row flips to `ended`, without waiting for the next poll.
+  RealtimeChannel subscribeAllSessions(
+      void Function(String eventType, LiveSession? session) onEvent) {
+    return _sb
+        .channel('lsess_all')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'live_sessions',
+          callback: (payload) {
+            final newRec = payload.newRecord;
+            if (newRec.isNotEmpty) {
+              onEvent(
+                  payload.eventType.name,
+                  LiveSession.fromMap(Map<String, dynamic>.from(newRec)));
+              return;
+            }
+            // Delete: only the old row is present in the payload.
+            final oldRec = payload.oldRecord;
+            onEvent(
+                payload.eventType.name,
+                oldRec.isNotEmpty
+                    ? LiveSession.fromMap(Map<String, dynamic>.from(oldRec))
+                    : null);
+          },
+        )
+        .subscribe();
+  }
+
   // ── Hosts ─────────────────────────────────────────────────────────────────
 
   Future<List<LiveHost>> hosts(String sessionId) async {
@@ -435,9 +466,13 @@ class LiveService {
 
   // ── Local recording control (no external service — on-device pipeline) ───
 
-  Future<void> recordingStart(String sessionId) async {
+  /// Starts recording. [layout] selects what the saved video shows:
+  /// 'grid' — every host merged into the host grid; 'main' — only the main
+  /// host's video, full screen.
+  Future<void> recordingStart(String sessionId, {String layout = 'grid'}) async {
     try {
-      await _sb.rpc('live_recording_start', params: {'p_session_id': sessionId});
+      await _sb.rpc('live_recording_start',
+          params: {'p_session_id': sessionId, 'p_layout': layout});
     } catch (e) {
       throw Exception(await _friendly(e));
     }
@@ -745,10 +780,13 @@ class LiveService {
         );
       }
 
-      // 1) Wait for the other hosts' clips (2 → 10). The roster size is the
-      //    target; a 60 s ceiling keeps one stuck device from blocking.
-      onProgress?.call(4, 'Waiting for all hosts…');
-      final deadline = DateTime.now().add(const Duration(seconds: 60));
+      // 1) Wait for the other hosts' clips (2 → 10). The poll's `expected`
+      //    count only includes hosts that can still deliver their clip
+      //    (chunks already in + hosts still on stage without a chunk), so
+      //    hosts that left early or crashed never stall the pipeline. A 30 s
+      //    ceiling keeps the wait bounded in every case.
+      final deadline = DateTime.now().add(const Duration(seconds: 30));
+      onProgress?.call(4, 'Collecting host clips…');
       while (DateTime.now().isBefore(deadline)) {
         final st = await recordingStatus(sessionId);
         final expected = max(((st['expected'] as num?)?.toInt() ?? 1), 1);
@@ -757,15 +795,40 @@ class LiveService {
         if (have >= expected || status == 'processing' || status == 'failed') {
           break;
         }
+        onProgress?.call(4, have > 0
+            ? 'Waiting for host clips ($have of $expected received)…'
+            : 'Waiting for host clips…');
         await Future.delayed(const Duration(seconds: 3));
       }
 
       // 2) Claim + download every host clip (10 → 40).
       final claim = await recordingClaim(sessionId);
-      if (claim == null) return fail('Recording could not be claimed');
-      final usable = claim.chunks.where((c) => c.fileUrl.isNotEmpty).toList();
-      if (usable.isEmpty) {
+      if (claim == null) {
+        final st = await recordingStatus(sessionId);
+        final status = (st['status'] ?? '').toString();
+        return fail(status == 'saved'
+            ? 'This recording was already saved'
+            : 'Recording could not be claimed');
+      }
+      final usableAll = claim.chunks.where((c) => c.fileUrl.isNotEmpty).toList();
+      if (usableAll.isEmpty) {
         return fail('No host clips were received for this recording');
+      }
+
+      // Layout: 'main' saves ONLY the main host's video, full screen.
+      // 'grid' (default) merges every host clip into the host grid.
+      List<LiveRecordingChunk> usable = usableAll;
+      if (claim.mainOnlyLayout) {
+        final session = await getSession(sessionId);
+        final hostUid = session?.hostUid ?? '';
+        final hostChunk = usableAll.where((c) => c.uid == hostUid).toList();
+        if (hostChunk.isEmpty) {
+          // The main host never produced a clip — fall back to the grid merge
+          // rather than saving nothing.
+          debugPrint('processRecording: main layout without a main-host clip');
+        } else {
+          usable = hostChunk;
+        }
       }
 
       final localPaths = <String>[];
@@ -864,8 +927,8 @@ class LiveService {
               onProgress?.call(90, 'Uploading full episode to YouTube…');
               ytVideoId = await uploadToYouTube(
                 file: fullFile,
-                title: '${claim.hostName} — ${claim.title} (Shabdika Live)',
-                description: 'Recorded live on Shabdika.',
+                title: '${claim.hostName} — ${claim.title} (Shabdika Podcast)',
+                description: 'Recorded live on Shabdika Podcast.',
                 privacy: claim.youtubePrivacy,
                 onProgress: (p) => onProgress?.call(
                     90 + (p * 0.08).round(), 'Uploading full episode to YouTube…'),
@@ -1026,15 +1089,32 @@ class LiveService {
 
   // ── Search (invite sheet) ─────────────────────────────────────────────────
 
+  /// Smart host search: partial display-name + @username matching, exact
+  /// username matches ranked first, with profile info (username, photo, Gold
+  /// badge) so same-name users are distinguishable. Runs through the
+  /// `live_search_users` SECURITY DEFINER RPC; falls back to a direct query
+  /// when the RPC has not been applied yet.
   Future<List<Map<String, dynamic>>> searchUsers(String query,
       {int limit = 20}) async {
     final q = query.trim();
     if (q.isEmpty) return [];
     try {
+      final res = await _sb.rpc('live_search_users',
+          params: {'p_query': q, 'p_limit': limit});
+      if (res is List) {
+        return res
+            .map((r) => Map<String, dynamic>.from(r as Map))
+            .toList();
+      }
+    } catch (e) {
+      debugPrint('LiveService.searchUsers(rpc): $e');
+    }
+    // Fallback — direct table query with the columns that actually exist.
+    try {
       final rows = await _sb
           .from('users')
-          .select('uid, username, display_name, name, photo_url, profile_image_url, is_gold')
-          .or('display_name.ilike.%$q%,username.ilike.%$q%,name.ilike.%$q%')
+          .select('uid, username, display_name, photo_url')
+          .or('display_name.ilike.%$q%,username.ilike.%$q%')
           .limit(limit);
       return (rows as List)
           .map((r) => Map<String, dynamic>.from(r))

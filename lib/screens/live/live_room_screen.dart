@@ -1,23 +1,27 @@
 // ignore_for_file: deprecated_member_use, use_build_context_synchronously
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Shabdika 3.0 — LIVE room (TikTok-style multi-host video live)
+// Shabdika 3.0 — SHABDIKA PODCAST room (TikTok-style multi-host video live)
 //
 //   • Up to 4 hosts on camera together (main host + invited co-hosts) —
 //     each publishes `zs_<zegoUid>` into Zego room `live_<sessionId>`;
 //     everyone plays every host stream into a 1/2/4-cell premium grid.
+//     Free accounts run a 2-host stage; Shabdika Gold unlocks the
+//     admin-configured maximum (up to 4).
 //   • Viewers watch all hosts, comment in the realtime chat rail, send
 //     gifts from the existing coin economy and see TikTok-style animations.
-//   • The main host has a dedicated Record button: every host captures its
-//     own camera+mic locally (Zego captured-data recorder) and the clips are
-//     merged into the host grid with FFmpeg — raw captures only, so the
-//     saved MP4 contains the real discussion with NO app UI.
+//   • The main host has a dedicated Record button (Shabdika Gold only):
+//     every host captures its own camera+mic locally (Zego captured-data
+//     recorder) and the clips are merged into the host grid with FFmpeg —
+//     raw captures only, so the saved MP4 contains the real discussion with
+//     NO app UI. The main host can also record a "solo" layout where only
+//     their own video fills the screen.
 //   • Signaling/presence: Supabase realtime (session row, host roster,
 //     comments) + viewer heartbeat RPC.
 // ═══════════════════════════════════════════════════════════════════════════
 
 import 'dart:async';
-import 'dart:math' show max;
+import 'dart:math' show max, min;
 
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -30,6 +34,7 @@ import '../../models/live_session_models.dart';
 import '../../services/auth_service.dart';
 import '../../services/call_keep_alive.dart';
 import '../../services/coin_service.dart';
+import '../../services/gold_service.dart';
 import '../../services/live_local_recorder.dart';
 import '../../services/live_service.dart';
 import '../../utils/camera_permission.dart';
@@ -38,6 +43,7 @@ import '../../utils/mic_permission.dart';
 import '../../widgets/live_gift_effects.dart';
 import '../../widgets/user_avatar.dart';
 import '../audio/live_room_screen.dart' show ZegoConfig;
+import '../gifting/gold_screen.dart';
 import 'live_gift_sheet.dart';
 import 'live_invite_sheet.dart';
 
@@ -54,12 +60,25 @@ class LiveRoomScreen extends StatefulWidget {
 class _LiveRoomScreenState extends State<LiveRoomScreen> {
   late LiveSession _session;
   List<LiveHost> _hosts = [];
+  LiveConfig _config = LiveConfig.fallback;
+  bool _isGold = false;
 
   bool get _isMainHost => _session.hostUid == widget.myUid;
   bool get _iAmHost => _isMainHost || _hosts.any((h) => h.uid == widget.myUid);
 
+  /// Seats on this stage. Free sessions: main host + 1 invited host.
+  /// Gold sessions: the admin-configured maximum (≤ 4).
+  int get _hostCap {
+    final cap = _isGold ? _config.maxHosts : _config.freeMaxHosts;
+    return max(min(max(cap, 1), max(_config.maxHosts, 1)), 1);
+  }
+
+  /// Recording requires an active Shabdika Gold (admins always allowed).
+  bool get _canRecord => !_config.recordingGoldOnly || _isGold;
+
   // ── Zego state ───────────────────────────────────────────────────────────
   bool _engineReady = false;
+  bool _roomLoggedIn = false;
   bool _publishing = false;
   bool _cameraOn = true;
   bool _micOn = true;
@@ -69,6 +88,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   bool _previewStarted = false;
   final Map<String, Widget> _remoteCanvases = {}; // streamId → canvas widget
   final Map<String, int> _remoteViewIds = {}; // streamId → viewId
+  final Set<String> _playingStreams = {}; // streamIds actively playing
 
   // ── Realtime / timers ────────────────────────────────────────────────────
   RealtimeChannel? _sessionCh;
@@ -120,6 +140,9 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       _onRecordingSideEffects(prev, fresh);
     }
 
+    // Stage cap (free 2 hosts / Gold admin-max) + recording entitlement.
+    unawaited(_loadEntitlements());
+
     await _loadHosts();
 
     // Everyone (hosts included) contributes to the presence count.
@@ -138,6 +161,18 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     // Hosts start the engine through the permission gate in _loadHosts → _goLiveHost.
 
     _subscribeRealtime();
+  }
+
+  /// Stage limits + entitlements: admin config (max hosts, recording gate)
+  /// and the viewer's own Shabdika Gold status.
+  Future<void> _loadEntitlements() async {
+    final cfg = await LiveService.instance.loadConfig();
+    final gold = await GoldService.instance.fetchStatus();
+    if (!mounted) return;
+    setState(() {
+      _config = cfg;
+      _isGold = gold['isGold'] == true || gold['isPro'] == true;
+    });
   }
 
   Future<void> _loadHosts() async {
@@ -187,10 +222,16 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   /// raw uploads of this device.
   void _onRecordingSideEffects(String prevStatus, LiveSession s) {
     // Recording became active → every publishing host records itself.
+    // In the 'main' (solo) layout only the main host's device records —
+    // co-host clips would never appear in the merged video anyway.
     if (s.recordingStatus == 'recording' &&
         prevStatus != 'recording' &&
         s.recordingStartedAt != null) {
-      if (_publishing && !_myChunkStarted && !_ended) {
+      final shouldRecord = _publishing &&
+          (s.recordingLayout != 'main' || _isMainHost) &&
+          !_myChunkStarted &&
+          !_ended;
+      if (shouldRecord) {
         _myChunkStarted = true;
         unawaited(_startMyChunk());
       }
@@ -385,6 +426,8 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       return;
     }
     if (!mounted || _ended) return;
+    // Inside the room from here on — queued remote streams can now start.
+    _roomLoggedIn = true;
 
     await ZegoExpressEngine.instance.setAudioConfig(
         ZegoAudioConfig.preset(ZegoAudioConfigPreset.HighQuality));
@@ -404,16 +447,21 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       if (mounted) setState(() => _publishing = true);
     }
 
-    // Play the host streams that already exist.
+    // Play the host streams that already exist (queued during bootstrap —
+    // canvases are created before loginRoom, so the actual play must wait
+    // until we are inside the room).
     for (final h in _hosts) {
       final sid = LiveService.streamForUid(h.uid);
       if (sid != myStreamId) _ensureRemoteCanvas(sid);
     }
+    _flushPendingPlays();
 
     // A host that went live while a recording is already running must join
     // it (co-hosts joining mid-live, or the app restarted mid-session).
-    if (!playOnly && _recordingActive &&
+    if (!playOnly &&
+        _recordingActive &&
         _session.recordingStatus == 'recording' &&
+        (_session.recordingLayout != 'main' || _isMainHost) &&
         !_myChunkStarted) {
       _myChunkStarted = true;
       unawaited(_startMyChunk());
@@ -440,26 +488,55 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
         });
   }
 
+  /// Creates (once) the render canvas for a remote host stream and starts
+  /// playing it as soon as BOTH the canvas view and the room login exist.
+  /// Streams discovered before `loginRoom` completes stay queued — calling
+  /// startPlayingStream before joining the room silently fails, which used
+  /// to leave viewers with a black grid and no audio.
   void _ensureRemoteCanvas(String streamId) {
-    if (_remoteCanvases.containsKey(streamId)) return;
-    _remoteCanvases[streamId] = const SizedBox.expand(); // placeholder
+    final alreadyQueued = _remoteCanvases.containsKey(streamId);
+    if (!alreadyQueued) {
+      _remoteCanvases[streamId] = const SizedBox.expand(); // placeholder
+      ZegoExpressEngine.instance
+          .createCanvasView((viewId) {
+            _remoteViewIds[streamId] = viewId;
+            _maybePlayRemote(streamId, viewId);
+          })
+          .then((w) {
+            if (w != null && mounted) setState(() => _remoteCanvases[streamId] = w);
+            // Canvas arrived after the room login — play now.
+            _maybePlayRemote(streamId);
+          })
+          .catchError((e) {
+            debugPrint('createCanvasView($streamId): $e');
+            if (mounted) setState(() => _remoteCanvases.remove(streamId));
+          });
+    }
+    _maybePlayRemote(streamId);
+  }
+
+  /// Plays [streamId] when the canvas view exists and we are logged into the
+  /// room; otherwise it stays queued until the missing piece arrives.
+  void _maybePlayRemote(String streamId, [int? viewId]) {
+    if (_playingStreams.contains(streamId)) return;
+    final vid = viewId ?? _remoteViewIds[streamId];
+    if (vid == null || !_roomLoggedIn) return; // still queued
+    _playingStreams.add(streamId);
     ZegoExpressEngine.instance
-        .createCanvasView((viewId) async {
-          _remoteViewIds[streamId] = viewId;
-          try {
-            await ZegoExpressEngine.instance.startPlayingStream(streamId,
-                canvas: ZegoCanvas(viewId, viewMode: ZegoViewMode.AspectFill));
-          } catch (e) {
-            debugPrint('startPlayingStream($streamId): $e');
-          }
-        })
-        .then((w) {
-          if (w != null && mounted) setState(() => _remoteCanvases[streamId] = w);
-        })
+        .startPlayingStream(streamId,
+            canvas: ZegoCanvas(vid, viewMode: ZegoViewMode.AspectFill))
         .catchError((e) {
-          debugPrint('createCanvasView($streamId): $e');
-          if (mounted) setState(() => _remoteCanvases.remove(streamId));
-        });
+      debugPrint('startPlayingStream($streamId): $e');
+      _playingStreams.remove(streamId);
+    });
+  }
+
+  /// Starts (or restarts) every queued remote stream — called right after
+  /// loginRoom and whenever the room delivers new streams.
+  void _flushPendingPlays() {
+    for (final streamId in _remoteCanvases.keys.toList()) {
+      _maybePlayRemote(streamId);
+    }
   }
 
   void _assignZegoHandlers() {
@@ -472,10 +549,12 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
           if (s.streamID == LiveService.streamForUid(widget.myUid)) continue;
           _ensureRemoteCanvas(s.streamID);
         }
+        _flushPendingPlays();
       } else if (updateType == ZegoUpdateType.Delete) {
         for (final s in streamList) {
           if (!_remoteCanvases.containsKey(s.streamID)) continue;
           ZegoExpressEngine.instance.stopPlayingStream(s.streamID);
+          _playingStreams.remove(s.streamID);
           if (mounted) {
             setState(() {
               _remoteCanvases.remove(s.streamID);
@@ -493,7 +572,23 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     ZegoExpressEngine.onPlayerStateUpdate =
         (String streamID, ZegoPlayerState state, int errorCode,
             Map<String, dynamic> extendedData) {
-      if (errorCode != 0) debugPrint('Zego play $streamID err $errorCode');
+      if (errorCode != 0) {
+        debugPrint('Zego play $streamID err $errorCode');
+        // Allow a retry — the stream may have arrived before we were ready.
+        _playingStreams.remove(streamID);
+        if (_roomLoggedIn && _remoteViewIds.containsKey(streamID)) {
+          Future.delayed(const Duration(seconds: 2), () {
+            if (mounted &&
+                _roomLoggedIn &&
+                _remoteCanvases.containsKey(streamID) &&
+                !_playingStreams.contains(streamID)) {
+              _maybePlayRemote(streamID);
+            }
+          });
+        }
+      } else if (state == ZegoPlayerState.NoPlay) {
+        _playingStreams.remove(streamID);
+      }
     };
   }
 
@@ -576,19 +671,115 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       debugPrint('teardownEngine: $e');
     }
     _engineReady = false;
+    _roomLoggedIn = false;
     _publishing = false;
     _previewStarted = false;
+    _playingStreams.clear();
+    _remoteCanvases.clear();
+    _remoteViewIds.clear();
   }
 
   // ═════════════════════════════════════════════════════════════════════════
-  // RECORDING (main host) — every host records itself, device-side merge
+  // RECORDING (main host, Shabdika Gold only) — every host records itself,
+  // device-side merge. The main host picks the layout: the host grid or a
+  // solo full-screen video of just their own camera.
   // ═════════════════════════════════════════════════════════════════════════
 
-  Future<void> _startRecording() async {
+  /// The exact message shown when a non-Gold user tries to record.
+  static const String _recordingGoldMessage =
+      'Recording is a Shabdika Gold feature. Upgrade to Shabdika Gold to '
+      'unlock podcast recordings.';
+
+  void _showGoldRecordingDialog() {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF2C1338),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        icon: const Icon(Icons.workspace_premium_rounded,
+            color: AppConstants.goldColor, size: 40),
+        title: Text('Shabdika Gold feature',
+            style: GoogleFonts.dmSans(
+                fontWeight: FontWeight.w800, color: Colors.white)),
+        content: Text(_recordingGoldMessage,
+            style: GoogleFonts.dmSans(color: Colors.white70, height: 1.5)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text('Maybe later',
+                  style: GoogleFonts.dmSans(color: Colors.white54))),
+          FilledButton(
+            style: FilledButton.styleFrom(
+                backgroundColor: AppConstants.goldColor,
+                foregroundColor: const Color(0xFF3A2500)),
+            onPressed: () {
+              Navigator.pop(ctx);
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                    builder: (_) => const GoldScreen()),
+              );
+            },
+            child: Text('Upgrade to Gold',
+                style: GoogleFonts.dmSans(fontWeight: FontWeight.w800)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Asks the main host what the saved video should look like:
+  /// the full host grid, or only their own camera full screen.
+  Future<String?> _askRecordingLayout() async {
+    final others = _hosts.length > 1;
+    if (!others) return 'grid'; // solo session — nothing to choose
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF2C1338),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Recording layout',
+            style: GoogleFonts.dmSans(
+                fontWeight: FontWeight.w800, color: Colors.white)),
+        content: Text(
+            'Choose what the saved podcast video will show.',
+            style: GoogleFonts.dmSans(color: Colors.white70)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text('Cancel',
+                  style: GoogleFonts.dmSans(color: Colors.white54))),
+          FilledButton(
+            style: FilledButton.styleFrom(
+                backgroundColor: Colors.white.withValues(alpha: 0.12),
+                foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, 'main'),
+            child: Text('Only me (full screen)',
+                style: GoogleFonts.dmSans(fontWeight: FontWeight.w700)),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+                backgroundColor: AppConstants.goldColor,
+                foregroundColor: const Color(0xFF3A2500)),
+            onPressed: () => Navigator.pop(ctx, 'grid'),
+            child: Text('All hosts (grid)',
+                style: GoogleFonts.dmSans(fontWeight: FontWeight.w800)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _startRecording([String layout = 'grid']) async {
     if (_recordingBusy || _recordingActive) return;
+    // Subscription check first — recording is a Shabdika Gold feature.
+    if (!_canRecord) {
+      _showGoldRecordingDialog();
+      return;
+    }
     setState(() => _recordingBusy = true);
     try {
-      await LiveService.instance.recordingStart(_session.id);
+      await LiveService.instance.recordingStart(_session.id, layout: layout);
       // Refresh the row so the side-effect handler starts our own recorder
       // (the realtime echo may arrive a moment later).
       final s = await LiveService.instance.getSession(_session.id);
@@ -598,8 +789,10 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
         _onRecordingSideEffects(prev, s);
       }
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Recording started — every host is being captured'),
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(layout == 'main'
+              ? 'Recording started — your camera is being captured full screen'
+              : 'Recording started — every host is being captured'),
           backgroundColor: AppConstants.inkColor,
         ));
       }
@@ -663,8 +856,8 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       if (nav.canPop()) nav.pop();
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(ok
-            ? 'Recording saved — find it in Live → Recordings'
-            : 'Recording could not be processed — retry from Live → Recordings'),
+            ? 'Recording saved — find it in Podcast → Recordings'
+            : 'Recording could not be processed — retry from Podcast → Recordings'),
         backgroundColor: ok ? AppConstants.inkColor : Colors.redAccent,
       ));
     }
@@ -681,13 +874,13 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF2C1338),
-        title: Text('End live?',
+        title: Text('End podcast?',
             style: GoogleFonts.dmSans(
                 fontWeight: FontWeight.w800, color: Colors.white)),
         content: Text(
             _recordingActive
                 ? 'Your recording will stop and be saved automatically.'
-                : 'Everyone will leave the live session.',
+                : 'Everyone will leave the podcast session.',
             style: GoogleFonts.dmSans(color: Colors.white70)),
         actions: [
           TextButton(
@@ -696,7 +889,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('End live'),
+            child: const Text('End podcast'),
           ),
         ],
       ),
@@ -767,7 +960,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
               const Icon(Icons.sensors_off_rounded,
                   color: Colors.white70, size: 40),
               const SizedBox(height: 12),
-              Text('The live has ended',
+              Text('The podcast has ended',
                   style: GoogleFonts.dmSans(
                       color: Colors.white, fontWeight: FontWeight.w700)),
             ],
@@ -829,8 +1022,12 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) =>
-          LiveInviteSheet(sessionId: _session.id, existingHostUids: used),
+      builder: (_) => LiveInviteSheet(
+        sessionId: _session.id,
+        existingHostUids: used,
+        remainingSeats: max(_hostCap - _hosts.length, 0),
+        goldStage: _isGold,
+      ),
     );
     _loadHosts();
   }
@@ -1247,8 +1444,9 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                     ),
                   ),
                 ),
-              // Invite (main host, until the 4-host stage is full).
-              if (_isMainHost && _hosts.length < 4)
+              // Invite (main host, until the stage cap is reached — free
+              // sessions: 2 hosts, Gold sessions: the admin-configured max).
+              if (_isMainHost && _hosts.length < _hostCap)
                 Padding(
                   padding: const EdgeInsets.only(left: 6),
                   child: Material(
@@ -1304,14 +1502,16 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                   ),
                 ),
               ],
-              // Record (main host only).
+              // Record (main host only — Shabdika Gold feature).
               if (_isMainHost)
                 Padding(
                   padding: const EdgeInsets.only(left: 6),
                   child: Material(
                     color: _recordingActive
                         ? Colors.redAccent
-                        : Colors.white.withValues(alpha: 0.16),
+                        : _canRecord
+                            ? Colors.white.withValues(alpha: 0.16)
+                            : Colors.white.withValues(alpha: 0.10),
                     shape: const CircleBorder(),
                     child: InkWell(
                       customBorder: const CircleBorder(),
@@ -1322,7 +1522,16 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                                 await _stopRecording();
                                 await _processRecording();
                               } else {
-                                await _startRecording();
+                                if (!_canRecord) {
+                                  _showGoldRecordingDialog();
+                                  return;
+                                }
+                                final layout = await _askRecordingLayout();
+                                if (layout != null &&
+                                    mounted &&
+                                    !_recordingActive) {
+                                  await _startRecording(layout);
+                                }
                               }
                             },
                       child: Padding(
@@ -1332,7 +1541,9 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                               ? Icons.stop_rounded
                               : Icons.fiber_manual_record_rounded,
                           size: 20,
-                          color: Colors.white,
+                          color: _canRecord || _recordingActive
+                              ? Colors.white
+                              : Colors.white38,
                         ),
                       ),
                     ),
