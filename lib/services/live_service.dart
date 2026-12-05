@@ -644,6 +644,137 @@ class LiveService {
   //   4. thumbnail → Supabase upload → live_recording_complete
   //   5. optional full-episode merge → YouTube upload
 
+  /// Chunk-upload jobs in flight, one per session: the recorder stop is
+  /// idempotent and the job may be triggered from the room AND from the
+  /// processor — the processor awaits the running job instead of racing it.
+  final Map<String, Future<List<String>>> _chunkJobs = {};
+
+  /// Stops the local recorder (if still running), uploads this device's clip
+  /// and registers it as a recording chunk. When YouTube uploads are enabled
+  /// the FULL clip is uploaded afterwards as well. Returns the storage paths
+  /// that were created (used for best-effort cleanup later). When a job for
+  /// this session is already running, its result is returned instead of
+  /// starting a second one.
+  Future<List<String>> submitMyChunk(
+    String sessionId, {
+    required int offsetMs,
+    required bool cameraOn,
+  }) {
+    final inflight = _chunkJobs[sessionId];
+    if (inflight != null) return inflight;
+    final job = _doSubmitMyChunk(sessionId,
+        offsetMs: offsetMs, cameraOn: cameraOn);
+    _chunkJobs[sessionId] = job;
+    return job.whenComplete(() => _chunkJobs.remove(sessionId));
+  }
+
+  Future<List<String>> _doSubmitMyChunk(
+    String sessionId, {
+    required int offsetMs,
+    required bool cameraOn,
+  }) async {
+    final storagePaths = <String>[];
+    try {
+      final file = await LiveChunkRecorder.instance.stopAndCollect();
+      if (file == null) {
+        debugPrint('submitMyChunk: no usable clip on this device');
+        return storagePaths;
+      }
+      final cfg = await loadConfig();
+      final fullSeconds =
+          await FFmpegService().probeDurationSeconds(file.path);
+      debugPrint('submitMyChunk: clip ${fullSeconds}s, offset ${offsetMs}ms');
+
+      final tmp = await getTemporaryDirectory();
+      // How much of this clip falls inside the admin-configured in-app window.
+      int keepSeconds = 0;
+      if (fullSeconds > 0) {
+        if (fullSeconds <= cfg.recordingInAppSeconds) {
+          keepSeconds = fullSeconds;
+        } else {
+          keepSeconds = cfg.recordingInAppSeconds - (offsetMs / 1000).floor();
+        }
+      }
+
+      String? keepUrl;
+      int keepSize = 0;
+      if (keepSeconds > 0) {
+        File keep = file;
+        if (keepSeconds < fullSeconds) {
+          final trimmed =
+              File('${tmp.path}/live_keep_${sessionId}_$offsetMs.mp4');
+          var ok = await FFmpegService()
+              .trimVideoCopy(file.path, trimmed.path, keepSeconds);
+          if (!ok) {
+            ok = await FFmpegService()
+                .trimVideoReencode(file.path, trimmed.path, keepSeconds);
+          }
+          if (ok && await trimmed.exists() && await trimmed.length() > 0) {
+            keep = trimmed;
+          }
+        }
+        try {
+          keepUrl = await _uploadToStorage(
+              keep, 'live_recordings/chunks/$sessionId');
+          keepSize = keep.lengthSync();
+          storagePaths.add(_storagePathOf(keepUrl));
+          await recordingChunkSubmit(
+            sessionId,
+            offsetMs: offsetMs,
+            durationSeconds: keepSeconds,
+            fileUrl: keepUrl,
+            fileSize: keepSize,
+            audioOnly: !cameraOn,
+          );
+          debugPrint('submitMyChunk: in-app clip registered ($keepSeconds s)');
+        } catch (e) {
+          debugPrint('submitMyChunk: in-app clip upload failed: $e');
+        }
+      }
+
+      // Full clip — only needed for the YouTube episode.
+      if (cfg.youtubeEnabled && keepSeconds != fullSeconds) {
+        try {
+          final fullUrl =
+              await _uploadToStorage(file, 'live_recordings/full/$sessionId');
+          storagePaths.add(_storagePathOf(fullUrl));
+          await recordingChunkSubmit(
+            sessionId,
+            offsetMs: offsetMs,
+            durationSeconds: keepSeconds > 0 ? keepSeconds : fullSeconds,
+            fileUrl: keepUrl ?? '',
+            fileSize: keepSize,
+            audioOnly: !cameraOn,
+            fullFileUrl: fullUrl,
+            fullDurationSeconds: fullSeconds,
+          );
+          debugPrint('submitMyChunk: full clip registered for YouTube');
+        } catch (e) {
+          debugPrint('submitMyChunk: full clip upload failed: $e');
+        }
+      }
+    } catch (e) {
+      debugPrint('submitMyChunk: $e');
+    }
+    return storagePaths;
+  }
+
+  /// `…/object/public/<bucket>/<path>` → `<path>` (for storage cleanup).
+  String _storagePathOf(String publicUrl) {
+    final m = RegExp(r'/object/public/[^/]+/(.+)').firstMatch(publicUrl);
+    return m?.group(1) ?? publicUrl;
+  }
+
+  /// Uploads a file into [folder] of the app media bucket and returns its
+  /// public URL (thumbnails, chunk clips and finished recordings).
+  Future<String> _uploadToStorage(File file, String folder) =>
+      SupabaseService.instance.uploadMedia(
+        file: file,
+        path: folder,
+        bucket: 'post_media',
+        onStatus: (_) {},
+      );
+
   /// The full post-live processing. [ownChunk] makes the processor submit its
   /// own clip first (the main host usually is still recording when the
   /// pipeline starts). [onProgress] receives 0..100 plus a status line.
@@ -908,7 +1039,7 @@ class LiveService {
       // 6) Finalize.
       await recordingComplete(
         sessionId,
-        videoUrl: videoUrl,
+        videoUrl: videoUrl!,
         thumbUrl: thumbUrl,
         durationSeconds: keepSeconds,
         fileSize: merged.lengthSync(),
