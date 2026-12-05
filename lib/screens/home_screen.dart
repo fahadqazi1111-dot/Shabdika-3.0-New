@@ -18,6 +18,7 @@ import '../screens/post_detail_screen.dart';
 import '../screens/profile/user_list_screen.dart';
 import '../widgets/skeleton_loading.dart';
 import '../widgets/badge_icon.dart';
+import '../widgets/founding_member_badge.dart'; // Shabdika 3.0 — founding member badge
 import '../utils/format_util.dart';
 import '../screens/profile/edit_profile_screen.dart';
 import '../screens/profile/insights_screen.dart';
@@ -70,6 +71,10 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
   // Shabdika 3.0 — birthday celebration flag (privacy-safe: only a boolean
   // is exposed by the RPC; the raw date of birth never leaves the database).
   bool _isBirthday = false;
+
+  // Shabdika 3.0 — Founding Member badge (first 100 accounts ever created).
+  // Cached per uid so revisiting a profile doesn't re-hit the RPC.
+  final Map<String, bool> _foundingMember = {};
 
   // ── Shabdika Gold — membership status for the premium profile card.
   // Loaded LAZILY (first time the card builds / profile refresh) so the
@@ -276,6 +281,23 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     // Shabdika 2.0 — prefetch followers/following lists so tapping those
     // stats opens the list INSTANTLY (no cold two-query wait).
     SupabaseService.instance.warmFollowLists(_targetUid!);
+    // Shabdika 3.0 — Founding Member badge (runs for own AND other profiles).
+    _loadFoundingMember();
+  }
+
+  /// Shabdika 3.0 — asks the server whether this profile is one of the first
+  /// 100 accounts ever created (RPC is_founding_member) and shows the badge.
+  Future<void> _loadFoundingMember() async {
+    final uid = _targetUid;
+    if (uid == null || uid.isEmpty || _foundingMember.containsKey(uid)) return;
+    try {
+      final res = await Supabase.instance.client
+          .rpc('is_founding_member', params: {'p_uid': uid});
+      if (!mounted) return;
+      setState(() => _foundingMember[uid] = res == true);
+    } catch (_) {
+      // Absent RPC / network hiccup — silently skip, the badge is decorative.
+    }
   }
 
   /// Loads (or refreshes) the target user's active story group for the
@@ -1680,6 +1702,13 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                 textAlign: TextAlign.center,
                 style: GoogleFonts.dmSans(fontSize: 12.5, color: col.subtext, height: 1.45),
                 maxLines: 3, overflow: TextOverflow.ellipsis),
+          ],
+          // Shabdika 3.0 — Founding Member badge: the first 100 accounts ever
+          // created on Shabdika carry the gold-wreath banner on their profile
+          // (visible to everyone, owner and visitors alike).
+          if (_foundingMember[user.uid] == true) ...[
+            const SizedBox(height: 12),
+            const FoundingMemberBadge(),
           ],
           const SizedBox(height: 14),
           if (_isOwner)

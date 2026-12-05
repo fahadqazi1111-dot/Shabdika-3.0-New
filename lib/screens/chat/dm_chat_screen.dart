@@ -9,6 +9,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart'; // Shabdika 2.0: voice messages
 import '../../utils/mic_permission.dart'; // Shabdika 2.0: iOS-safe mic gate
+import '../../utils/camera_permission.dart'; // Shabdika 3.0 rev 4: camera gate for video calls
 import '../../services/chat_service.dart';
 import '../../services/supabase_service.dart';
 import '../../services/voice_call_service.dart';
@@ -1094,6 +1095,18 @@ class _DmChatScreenState extends State<DmChatScreen> {
     }
     final micOk = await ensureMicPermission(context: context, feature: 'calls');
     if (!micOk) return;
+
+    // Shabdika 3.0 revision 4 — CAMERA permission BEFORE the video call
+    // starts (the requirement: check at button-click, not mid-call).
+    //   • granted / first-ask accepted  → the call starts with live video
+    //   • permanently denied            → the call does NOT start; the user
+    //     is pointed to Settings (no point starting a video call their
+    //     camera can never serve)
+    //   • plain denial for this ask     → the call still starts audio-first;
+    //     the call screen shows the no-camera fallback, no error popup.
+    // Voice calls are untouched (no camera ask below).
+    final cam = await ensureCameraPermission(context: context, feature: 'video calls');
+    if (cam == CameraPermissionResult.permanentlyDenied) return;
 
     showDialog(
       context: context,

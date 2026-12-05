@@ -468,9 +468,18 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
     // result paint the ENDED overlay with "Camera permission is off…").
     if (_abandoned) return;
 
-    // Shabdika 3.0 — best-effort CAMERA permission for video calls. Never
-    // aborts the call (audio still works, Zego prompts natively too); a
-    // denial degrades the local preview but the call continues.
+    // Shabdika 3.0 — CAMERA permission for video calls. Never aborts the
+    // call (audio still works); a denial degrades the local preview but the
+    // call continues. Revision 4: the app manifest now DECLARES
+    // android.permission.CAMERA, so this request actually prompts on
+    // Android — before that fix the request could only fail, which is why
+    // every video call showed "Camera permission is off".
+    //
+    // Revision 4 guarantees:
+    //   • permission already granted → NO prompt, NO hint (status short-circuits)
+    //   • not yet requested          → the system ask runs now (callee path:
+    //     right after Accept); only a REAL denial after that ask can set the
+    //     in-call hint — never before a request, never after the call ends.
     if (_isVideo) {
       try {
         var st = await Permission.camera.status;
@@ -597,7 +606,15 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
   }
 
   Future<void> _startLocalPreview() async {
-    if (_localPreviewStarted || _localViewId == null || !_isVideo) return;
+    // Revision 4 — `_cameraPermissionOk` guard: with the camera DENIED the
+    // canvas would just render black, so the preview never starts and the
+    // UI keeps the avatar fallback instead.
+    if (_localPreviewStarted ||
+        _localViewId == null ||
+        !_isVideo ||
+        !_cameraPermissionOk) {
+      return;
+    }
     try {
       await ZegoExpressEngine.instance.startPreview(
           canvas: ZegoCanvas(_localViewId!, viewMode: ZegoViewMode.AspectFill));
@@ -871,6 +888,10 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
       return _videoRingingStage();
     }
 
+    // Revision 4 — video ringing/connecting WITHOUT a usable camera (denied
+    // permission or canvas not ready yet): show the peer avatar + "Connecting
+    // video…" exactly like the voice stage. The in-call hint (a REAL denial
+    // after the system ask) still surfaces under the subtitle.
     return Stack(
       children: [
         Column(
@@ -1274,7 +1295,11 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
                   ],
                 ),
                 clipBehavior: Clip.antiAlias,
-                child: (_cameraOn && _localVideoView != null)
+                // Revision 4 — also require `_cameraPermissionOk`: with the
+                // camera denied the canvas would only ever render black.
+                child: (_cameraOn &&
+                        _cameraPermissionOk &&
+                        _localVideoView != null)
                     ? _localVideoView!
                     : Column(
                         mainAxisAlignment: MainAxisAlignment.center,
