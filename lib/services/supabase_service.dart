@@ -200,9 +200,20 @@ class SupabaseService {
           _activePolls.putIfAbsent(cacheKey, () => []).add(controller);
         }
 
-        final T? cached = cacheKey != null ? _cache[cacheKey] as T? : null;
+        // Revision 3 — resolve the cached value WITHOUT a hard cast. The disk
+        // cache can hold a `List<dynamic>` for keys like 'pubchalls'; a blind
+        // `as T?` threw right here inside onListen, which killed the initial
+        // emission AND the poll timer — the StreamBuilder then sat in
+        // ConnectionState.waiting forever (the Community "Challenges &
+        // Contests" infinite spinner). A mismatched cache entry is now simply
+        // ignored and the fresh fetch supplies the real data.
+        T? cached;
+        if (cacheKey != null) {
+          final raw = _cache[cacheKey];
+          if (raw is T) cached = raw;
+        }
         // Always emit something immediately so the UI never shows an indefinite spinner.
-        controller.add(cached ?? defaultValue);
+        if (!controller.isClosed) controller.add(cached ?? defaultValue);
         poll();
         timer = Timer.periodic(interval, (_) => poll());
       },
@@ -311,6 +322,15 @@ class SupabaseService {
             _cache[entry.key] = (data as List).map((m) => UserModel.fromSupabase(m)).toList();
           } else if (entry.key.startsWith('user|')) {
             _cache[entry.key] = UserModel.fromSupabase(data);
+          } else if (entry.key == 'pubchalls' || entry.key == 'challs') {
+            // Revision 3 — restore these as List<Map<String, dynamic>> so the
+            // typed poll-stream cache lookup (`raw is T`) matches. Previously
+            // the raw jsonDecode List<dynamic> landed here and poisoned the
+            // Challenges & Contests stream.
+            _cache[entry.key] = (data as List)
+                .whereType<Map>()
+                .map((m) => Map<String, dynamic>.from(m))
+                .toList();
           } else {
             _cache[entry.key] = data;
           }

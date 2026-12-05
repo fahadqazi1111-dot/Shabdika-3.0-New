@@ -23,7 +23,12 @@ import '../../utils/time_util.dart';
 //   • Reset Individual / Reset All restore the original values
 //
 // Wired RPCs:
-//   admin_engagement_lookup(p_query)      — search user + full breakdown
+//   admin_engagement_search(p_query)      — Revision 3: ALL matching accounts
+//                                         (partial name/username/email, ranked,
+//                                         exact matches flagged) — never one.
+//   admin_user_posts(p_uid, p_search,     — Revision 3: EVERY post of the user,
+//     p_limit, p_offset)                    paginated + searchable + true total.
+//   admin_engagement_lookup(p_query)      — full breakdown for one chosen account
 //   admin_add_engagement_boost(p_post_id, p_likes, p_views)
 //   admin_deduct_engagement_boost(p_post_id, p_likes, p_views)  (-1 = all)
 //   admin_add_followers_boost(p_uid, p_count)
@@ -52,8 +57,22 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
   final _searchCtrl = TextEditingController();
   bool _searching = false;
   String? _searchError;
+  // Revision 3 — FULL account search: every matching account is shown, not
+  // just one. The admin taps the correct one to load its breakdown.
+  List<Map<String, dynamic>> _candidates = const [];
   Map<String, dynamic>? _lookup; // admin_engagement_lookup result
+  String _selectedUid = ''; // uid of the currently loaded account
+
+  // Revision 3 — paginated posts. The old code showed at most the 50 posts
+  // embedded in the lookup payload (Pratima Mishra: 1,602 posts → 50 shown).
+  // Now every post is reachable: accurate total + search + Load more.
   List<Map<String, dynamic>> _posts = const [];
+  int _postsTotal = 0;
+  int _postsOffset = 0;
+  bool _loadingPosts = false;
+  bool _postsHasMore = false;
+  String _appliedPostSearch = '';
+  final _postSearchCtrl = TextEditingController();
 
   // Injections log state
   bool _loadingInjections = true;
@@ -83,6 +102,7 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
   void dispose() {
     _tabs.dispose();
     _searchCtrl.dispose();
+    _postSearchCtrl.dispose();
     super.dispose();
   }
 
@@ -151,8 +171,11 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
     }
   }
 
-  /// Search a user by ID, @username, email or display name and load the
-  /// full engagement breakdown (real vs admin-added).
+  /// Revision 3 — account search now returns EVERY matching account (exact
+  /// uid / exact username first, then partial username, display name and
+  /// email matches) so two writers named "Fahad" both appear and the admin
+  /// picks the right one. One result auto-selects; several results show the
+  /// pick list.
   Future<void> _searchUser() async {
     final q = _searchCtrl.text.trim();
     if (q.isEmpty) {
@@ -164,27 +187,46 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
       _searchError = null;
     });
     try {
-      final res = await _sb.rpc('admin_engagement_lookup',
-          params: {'p_query': q});
+      final res = await _sb.rpc('admin_engagement_search', params: {'p_query': q});
+      final list = res is List
+          ? res
+              .whereType<Map>()
+              .map((r) => Map<String, dynamic>.from(r))
+              .toList()
+          : <Map<String, dynamic>>[];
       if (!mounted) return;
-      final map = res is Map ? Map<String, dynamic>.from(res) : null;
-      if (map == null || map['found'] != true) {
+      if (list.isEmpty) {
         setState(() {
           _searching = false;
           _searchError = 'No user matched "$q"';
+          _candidates = const [];
           _lookup = null;
+          _selectedUid = '';
           _posts = const [];
+          _postsTotal = 0;
+          _postsOffset = 0;
+          _postsHasMore = false;
         });
         return;
       }
       setState(() {
-        _lookup = map;
-        _posts = (map['posts'] as List? ?? [])
-            .whereType<Map>()
-            .map((r) => Map<String, dynamic>.from(r))
-            .toList();
         _searching = false;
+        _candidates = list;
       });
+      if (list.length == 1) {
+        await _selectUser(list.first);
+      } else {
+        // Multiple matches — clear any previously selected account so the
+        // pick list is front and center.
+        setState(() {
+          _lookup = null;
+          _selectedUid = '';
+          _posts = const [];
+          _postsTotal = 0;
+          _postsOffset = 0;
+          _postsHasMore = false;
+        });
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -194,13 +236,99 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
     }
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // ACTIONS
-  // ─────────────────────────────────────────────────────────────────────────
+  /// Loads the full engagement breakdown for one chosen account (exact uid)
+  /// and starts the paginated post list.
+  Future<void> _selectUser(Map<String, dynamic> user) async {
+    final uid = user['uid']?.toString() ?? '';
+    if (uid.isEmpty) return;
+    setState(() {
+      _searching = true;
+      _searchError = null;
+    });
+    await _loadSelectedUser(uid);
+  }
 
+  Future<void> _loadSelectedUser(String uid) async {
+    try {
+      final res = await _sb.rpc('admin_engagement_lookup', params: {'p_query': uid});
+      if (!mounted) return;
+      final map = res is Map ? Map<String, dynamic>.from(res) : null;
+      if (map == null || map['found'] != true) {
+        setState(() {
+          _searching = false;
+          _searchError = 'Could not load that account';
+        });
+        return;
+      }
+      setState(() {
+        _lookup = map;
+        _selectedUid = uid;
+        _searching = false;
+        _posts = const [];
+        _postsTotal = 0;
+        _postsOffset = 0;
+        _postsHasMore = false;
+        _appliedPostSearch = '';
+        _postSearchCtrl.clear();
+      });
+      await _loadPostsPage(reset: true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _searching = false;
+        _searchError = 'Search failed: $e';
+      });
+    }
+  }
+
+  /// Revision 3 — after a mutation, reload the CURRENTLY selected account
+  /// (never re-run the free-text search, which with multiple matches would
+  /// kick the admin back to the pick list).
   Future<void> _refreshAfterMutation() async {
-    await _searchUser(); // reload the breakdown
+    if (_selectedUid.isNotEmpty) {
+      await _loadSelectedUser(_selectedUid);
+    }
     _loadInjections();
+  }
+
+  /// Loads one page of this account's posts (50 at a time, ALL of them
+  /// reachable) with an accurate total and an optional title/content filter.
+  Future<void> _loadPostsPage({bool reset = false}) async {
+    if (_selectedUid.isEmpty || _loadingPosts) return;
+    final offset = reset ? 0 : _postsOffset;
+    setState(() => _loadingPosts = true);
+    try {
+      final res = await _sb.rpc('admin_user_posts', params: {
+        'p_uid': _selectedUid,
+        'p_search': _appliedPostSearch,
+        'p_limit': 50,
+        'p_offset': offset,
+      });
+      if (!mounted) return;
+      final map = res is Map ? Map<String, dynamic>.from(res) : null;
+      final newPosts = ((map?['posts'] as List? ?? []))
+          .whereType<Map>()
+          .map((r) => Map<String, dynamic>.from(r))
+          .toList();
+      final total = (map?['total'] as num?)?.toInt() ?? 0;
+      setState(() {
+        _loadingPosts = false;
+        _posts = reset ? newPosts : [..._posts, ...newPosts];
+        _postsTotal = total;
+        _postsOffset = offset + newPosts.length;
+        _postsHasMore = _posts.length < total;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _loadingPosts = false);
+      _toast('Could not load posts: $e', error: true);
+    }
+  }
+
+  /// Applies the post search box (title / content filter) from page one.
+  Future<void> _applyPostSearch() async {
+    setState(() => _appliedPostSearch = _postSearchCtrl.text.trim());
+    await _loadPostsPage(reset: true);
   }
 
   int _parseCount(String text, {bool allowZero = false}) {
@@ -775,28 +903,253 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
       children: [
         _searchCard(col),
         const SizedBox(height: 14),
-        if (_lookup != null) ...[
-          _userCard(col, Map<String, dynamic>.from(_lookup!['user'] as Map)),
-          const SizedBox(height: 14),
-          Text('Posts & Bytes (${_posts.length})',
+        // Revision 3 — multiple matching accounts: show them ALL so the admin
+        // always picks the right writer ("Fahad" must not collapse to one).
+        if (_lookup == null && _candidates.isNotEmpty) ...[
+          Text('Matching accounts (${_candidates.length}) — tap to open',
               style: GoogleFonts.dmSans(
                   fontSize: 13,
                   fontWeight: FontWeight.bold,
                   color: col.text)),
           const SizedBox(height: 8),
-          if (_posts.isEmpty)
-            _emptyBox(col, 'This user has no posts or Bytes yet')
+          ..._candidates.map((c) => Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: _candidateCard(col, c),
+              )),
+        ],
+        if (_searching && _lookup == null)
+          const Padding(
+            padding: EdgeInsets.all(24),
+            child: Center(
+                child: CircularProgressIndicator(color: AppConstants.goldColor)),
+          ),
+        if (_lookup != null) ...[
+          _userCard(col, Map<String, dynamic>.from(_lookup!['user'] as Map)),
+          const SizedBox(height: 14),
+          _postsHeader(col),
+          const SizedBox(height: 8),
+          if (_posts.isEmpty && !_loadingPosts)
+            _emptyBox(col,
+                _appliedPostSearch.isEmpty
+                    ? 'This user has no posts or Bytes yet'
+                    : 'No posts match "${_appliedPostSearch}"')
           else
             ..._posts.map((p) => Padding(
                   padding: const EdgeInsets.only(bottom: 10),
                   child: _postCard(col, p),
                 )),
+          if (_loadingPosts)
+            const Padding(
+              padding: EdgeInsets.all(20),
+              child: Center(
+                  child: CircularProgressIndicator(color: AppConstants.goldColor)),
+            ),
+          if (_postsHasMore && !_loadingPosts)
+            Padding(
+              padding: const EdgeInsets.only(top: 4, bottom: 8),
+              child: Center(
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppConstants.goldColor,
+                    side: BorderSide(
+                        color: AppConstants.goldColor.withValues(alpha: 0.5)),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                  ),
+                  onPressed: _loadPostsPage,
+                  icon: const Icon(Icons.unfold_more_rounded, size: 17),
+                  label: Text(
+                      'Load more (${_fmt(_posts.length)} of ${_fmt(_postsTotal)})',
+                      style: GoogleFonts.dmSans(
+                          fontSize: 12.5, fontWeight: FontWeight.bold)),
+                ),
+              ),
+            ),
         ],
         const SizedBox(height: 14),
         _resetAllCard(col),
         const SizedBox(height: 24),
       ],
     );
+  }
+
+  /// One matching account in the pick list — avatar, name, @username, email,
+  /// follower breakdown and the TRUE total post count.
+  Widget _candidateCard(AppColors col, Map<String, dynamic> user) {
+    final name = user['display_name']?.toString() ?? 'User';
+    final username = user['username']?.toString() ?? '';
+    final email = user['email']?.toString() ?? '';
+    final photo = user['photo_url']?.toString();
+    final totalFollowers = (user['total_followers'] as num?)?.toInt() ?? 0;
+    final postsTotal = (user['posts_total'] as num?)?.toInt() ?? 0;
+    final exact = user['exact_match'] == true;
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: _searching ? null : () => _selectUser(user),
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: col.card,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+                color: exact
+                    ? AppConstants.goldColor.withValues(alpha: 0.55)
+                    : col.border,
+                width: exact ? 1.4 : 1),
+          ),
+          child: Row(children: [
+            CircleAvatar(
+              radius: 20,
+              backgroundColor: AppConstants.goldColor.withValues(alpha: 0.14),
+              backgroundImage: (photo != null && photo.isNotEmpty)
+                  ? NetworkImage(photo)
+                  : null,
+              child: (photo == null || photo.isEmpty)
+                  ? Text(name.isNotEmpty ? name[0].toUpperCase() : '?',
+                      style: GoogleFonts.dmSans(
+                          fontWeight: FontWeight.bold,
+                          color: AppConstants.goldColor))
+                  : null,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(children: [
+                      Flexible(
+                        child: Text(name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.dmSans(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.bold,
+                                color: col.text)),
+                      ),
+                      if (exact) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: AppConstants.goldColor.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(99),
+                          ),
+                          child: Text('EXACT',
+                              style: GoogleFonts.dmSans(
+                                  fontSize: 8.5,
+                                  fontWeight: FontWeight.bold,
+                                  letterSpacing: 0.6,
+                                  color: AppConstants.goldColor)),
+                        ),
+                      ],
+                    ]),
+                    if (username.isNotEmpty)
+                      Text(username,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.dmSans(
+                              fontSize: 11, color: col.muted)),
+                    if (email.isNotEmpty)
+                      Text(email,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.dmSans(
+                              fontSize: 10, color: col.muted)),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${_fmt(totalFollowers)} followers · ${_fmt(postsTotal)} post${postsTotal == 1 ? '' : 's'}',
+                      style: GoogleFonts.dmSans(
+                          fontSize: 10.5, color: col.subtext),
+                    ),
+                  ]),
+            ),
+            const Icon(Icons.chevron_right_rounded,
+                size: 18, color: Colors.grey),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  /// Posts & Bytes header — the TRUE total (not the page size), plus a search
+  /// box so the admin can find any post without scrolling through hundreds.
+  Widget _postsHeader(AppColors col) {
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [
+        Expanded(
+          child: Text('Posts & Bytes (${_fmt(_postsTotal)})',
+              style: GoogleFonts.dmSans(
+                  fontSize: 13,
+                  fontWeight: FontWeight.bold,
+                  color: col.text)),
+        ),
+        TextButton.icon(
+          style: TextButton.styleFrom(
+            foregroundColor: Colors.redAccent,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            minimumSize: const Size(0, 34),
+          ),
+          onPressed: _searching
+              ? null
+              : () => setState(() {
+                    _lookup = null;
+                    _selectedUid = '';
+                    _posts = const [];
+                    _postsTotal = 0;
+                    _postsOffset = 0;
+                    _postsHasMore = false;
+                  }),
+          icon: const Icon(Icons.swap_horiz_rounded, size: 15),
+          label: Text('Change account',
+              style: GoogleFonts.dmSans(fontSize: 11.5)),
+        ),
+      ]),
+      const SizedBox(height: 8),
+      TextField(
+        controller: _postSearchCtrl,
+        onSubmitted: (_) => _applyPostSearch(),
+        onChanged: (_) => setState(() {}),
+        style: GoogleFonts.dmSans(fontSize: 12.5, color: col.text),
+        decoration: InputDecoration(
+          hintText: "Search this user's posts by title or text…",
+          hintStyle: GoogleFonts.dmSans(fontSize: 11.5, color: col.muted),
+          isDense: true,
+          prefixIcon: const Icon(Icons.search_rounded, size: 18),
+          suffixIcon: _postSearchCtrl.text.isNotEmpty
+              ? IconButton(
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.close_rounded, size: 16),
+                  onPressed: () {
+                    _postSearchCtrl.clear();
+                    _applyPostSearch();
+                  })
+              : null,
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          filled: true,
+          fillColor: col.inputFill,
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide(color: col.border),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: const BorderSide(color: AppConstants.goldColor),
+          ),
+        ),
+      ),
+      const SizedBox(height: 6),
+      Text(
+        'Showing ${_fmt(_posts.length)} of ${_fmt(_postsTotal)} — use Load more for older posts',
+        style: GoogleFonts.dmSans(fontSize: 10, color: col.muted),
+      ),
+    ]);
   }
 
   Widget _searchCard(AppColors col) {
@@ -831,7 +1184,7 @@ class _GrowthAdminPageState extends State<GrowthAdminPage>
                           color: col.text)),
                   const SizedBox(height: 2),
                   Text(
-                      'Search by user ID, @username, email or display name',
+                      'Search by user ID, @username, email or name — every matching account is listed',
                       style: GoogleFonts.dmSans(
                           fontSize: 11, color: col.muted)),
                 ]),

@@ -18,7 +18,6 @@ import '../../utils/constants.dart';
 //   • blue_tick_price()       — the CURRENT price (coins) shown before apply
 //   • blue_tick_apply_wallet(p_tier) — debits coins, creates the application
 //                               → {ok, status:'pending', price_coins, …}
-//   • finance_public_config() — coin→USD→PKR rates for the local-currency hint
 //
 // The sheet is opened from the feed suggestion card and the profile via
 // BlueTickApplySheet.show(context).
@@ -76,9 +75,6 @@ class _BlueTickApplySheetState extends State<BlueTickApplySheet> {
   int? _currentPrice;
   bool? _applicationsEnabled;
 
-  // ── PKR hint (finance_public_config: finance_coin_to_usd × finance_usd_pkr)
-  double? _pkrPerCoin;
-
   // ── Form state ──
   int _selectedTier = 1;
   bool _submitting = false;
@@ -129,20 +125,11 @@ class _BlueTickApplySheetState extends State<BlueTickApplySheet> {
       hasTick = true;
     }
 
-    // Tiers + current price + enabled flag + finance rates (all best-effort).
+    // Tiers + current price + enabled flag (all best-effort).
     final t1 = await _rpcMap('blue_tick_tier', params: {'p_tier': 1});
     final t2 = await _rpcMap('blue_tick_tier', params: {'p_tier': 2});
     final priceRes = await _rpcRaw('blue_tick_price');
     final enabledRes = await _rpcRaw('blue_tick_enabled');
-    final config = await _rpcMap('finance_public_config');
-
-    double? pkrPerCoin;
-    if (config != null) {
-      final coinToUsd = _num(
-          config['finance_coin_to_usd'] ?? config['coin_to_usd']);
-      final usdToPkr = _num(config['finance_usd_pkr'] ?? config['usd_pkr']);
-      if (coinToUsd > 0 && usdToPkr > 0) pkrPerCoin = coinToUsd * usdToPkr;
-    }
 
     if (!mounted) return;
     setState(() {
@@ -174,7 +161,6 @@ class _BlueTickApplySheetState extends State<BlueTickApplySheet> {
       } else {
         _applicationsEnabled = null; // unknown — keep the form available
       }
-      _pkrPerCoin = pkrPerCoin;
       _selectedTier = _tier1?.tier ?? 1;
       _loading = false;
     });
@@ -520,21 +506,13 @@ class _BlueTickApplySheetState extends State<BlueTickApplySheet> {
                     const Icon(Icons.monetization_on_rounded,
                         size: 14, color: AppConstants.goldColor),
                     const SizedBox(width: 4),
-                    Text('${tier.coins}',
+                    Text('${tier.coins} Coins',
                         style: GoogleFonts.dmSans(
                             fontWeight: FontWeight.bold,
                             fontSize: 15,
                             color: col.text)),
                   ],
                 ),
-                if (_pkrPerCoin != null) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    '≈ PKR ${(tier.coins * _pkrPerCoin!).round()}',
-                    style: GoogleFonts.dmSans(
-                        fontSize: 10.5, color: col.muted),
-                  ),
-                ],
               ],
             ),
           ],
@@ -690,12 +668,6 @@ class _BlueTickApplySheetState extends State<BlueTickApplySheet> {
   }
 
   // ── Helpers ──
-
-  static double _num(dynamic v) {
-    if (v == null) return 0;
-    if (v is num) return v.toDouble();
-    return double.tryParse(v.toString()) ?? 0;
-  }
 
   static int? _intOrNull(dynamic v) {
     if (v == null) return null;

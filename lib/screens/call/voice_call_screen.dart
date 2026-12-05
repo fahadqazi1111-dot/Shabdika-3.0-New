@@ -90,6 +90,11 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
   // Voice flow is untouched: every video branch below is gated on [_isVideo].
   bool get _isVideo => _call.isVideo;
   bool _cameraOn = true;
+  // Revision 3 — explicit camera-permission flag. When the user denies the
+  // camera the ringing/connecting stage falls back to the classic avatar
+  // layout instead of mounting a black canvas, and the only hint shown is a
+  // small line while the call is ACTIVE — never after the call ended.
+  bool _cameraPermissionOk = true;
   // Canvas views created via ZegoExpressEngine.createCanvasView (texture
   // mode → viewId resolves synchronously inside onViewCreated; platform-view
   // mode → viewId arrives once the widget mounts, handled by the same
@@ -113,6 +118,12 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
   String get _peerName => _call.otherName(widget.myUid);
   String get _peerImage => _call.otherImage(widget.myUid) ?? '';
   bool get _iAmCaller => _call.iAmCaller(widget.myUid);
+
+  /// Revision 3 — true once the screen is leaving (or the call reached a
+  /// terminal state). Async continuations (permission prompts, engine setup)
+  /// bail on this so a cancelled call can never finish building the engine or
+  /// write UI state that would bleed into the ENDED overlay.
+  bool get _abandoned => _finished || !mounted;
 
   String get _myName {
     final n = _iAmCaller ? _call.callerName : _call.calleeName;
@@ -351,9 +362,14 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
     if (_finished || !mounted) return;
     _finished = true;
     CallRingtone.stopAll(); // Shabdika 2.0: any ring tone off
+    _releaseCameraEarly(); // Revision 3: camera off the instant we end
     setState(() {
       _state = CallUiState.ended;
       _endText = _textForReason(reason);
+      // Revision 3 — the ENDED overlay must be a clean "Call ended" screen.
+      // A camera-permission hint (or any in-call status) leaking here read
+      // like a new error appearing after the call was already over.
+      _statusLine = null;
     });
     _pulse.stop();
     Future.delayed(_autoPopDelay, () {
@@ -364,13 +380,34 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
   void _finishWithText(String text) {
     if (_finished || !mounted) return;
     _finished = true;
+    _releaseCameraEarly(); // Revision 3: camera off the instant we end
     setState(() {
       _state = CallUiState.ended;
       _endText = text;
+      _statusLine = null;
     });
     _pulse.stop();
     Future.delayed(_autoPopDelay, () {
       if (mounted) Navigator.pop(context);
+    });
+  }
+
+  /// Revision 3 — best-effort camera/publish stop the moment the call turns
+  /// terminal, so the camera light goes off immediately instead of staying on
+  /// during the short auto-pop delay. Full teardown still runs in dispose().
+  void _releaseCameraEarly() {
+    if (!_engineStarted) return;
+    Future<void>(() async {
+      try {
+        if (_isVideo) await ZegoExpressEngine.instance.stopPreview();
+      } catch (_) {}
+      try {
+        await ZegoExpressEngine.instance
+            .mutePublishStreamVideo(true, channel: ZegoPublishChannel.Main);
+      } catch (_) {}
+      try {
+        await ZegoExpressEngine.instance.muteMicrophone(true);
+      } catch (_) {}
     });
   }
 
@@ -424,16 +461,31 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
       rethrow;
     }
 
+    // Revision 3 — the call may have been cancelled/ended while the system
+    // mic prompt was on screen. Stop here: never continue engine setup for a
+    // call that no longer exists (this was the leak that left a fresh engine
+    // running after cancel, and the path that let a late camera-permission
+    // result paint the ENDED overlay with "Camera permission is off…").
+    if (_abandoned) return;
+
     // Shabdika 3.0 — best-effort CAMERA permission for video calls. Never
     // aborts the call (audio still works, Zego prompts natively too); a
-    // denial just degrades to an audio-only stream with a status hint.
+    // denial degrades the local preview but the call continues.
     if (_isVideo) {
       try {
         var st = await Permission.camera.status;
         if (!st.isGranted) st = await Permission.camera.request();
-        if (!st.isGranted && mounted) {
-          setState(() => _statusLine =
-              'Camera permission is off — your video will be unavailable.');
+        // Same abandonment guard: cancelling the call while this system
+        // prompt is open must not resume engine setup afterwards.
+        if (_abandoned) return;
+        if (!st.isGranted && mounted && !_finished) {
+          setState(() {
+            _cameraPermissionOk = false;
+            _statusLine =
+                'Camera permission is off — your video will be unavailable.';
+          });
+        } else if (mounted && !_finished) {
+          setState(() => _cameraPermissionOk = true);
         }
       } catch (e) {
         debugPrint('camera permission: $e');
@@ -466,6 +518,8 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
       debugPrint('createEngine (continuing on existing engine): $e');
     }
 
+    if (_abandoned) return;
+
     _assignZegoHandlers();
 
     final login = await ZegoExpressEngine.instance.loginRoom(
@@ -476,6 +530,8 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
     if (login.errorCode != 0) {
       throw Exception('loginRoom failed: ${login.errorCode}');
     }
+
+    if (_abandoned) return;
 
     // Voice-call audio preprocessing + routing (AEC/AGC/ANS on).
     await ZegoExpressEngine.instance.setAudioConfig(
@@ -779,55 +835,164 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
               child: Column(
                 children: [
                   Align(alignment: Alignment.topCenter, child: _headerPill()),
-                  Expanded(
-                    child: (_isVideo && _state == CallUiState.connected)
-                        // Shabdika 3.0 — live video stage (remote fill + local PiP)
-                        ? _videoStage()
-                        // Revision 2 — ringing/connecting: the avatar stage
-                        // (voice unchanged) PLUS a live local-camera PiP for
-                        // the video caller, proving the video interface is
-                        // open before the peer even accepts.
-                        : Stack(
-                            children: [
-                              Column(
-                                children: [
-                                  const Spacer(),
-                                  _centerStage(),
-                                  const Spacer(),
-                                ],
-                              ),
-                              if (_isVideo &&
-                                  _iAmCaller &&
-                                  _cameraOn &&
-                                  _localVideoView != null &&
-                                  (_state == CallUiState.ringing ||
-                                      _state == CallUiState.connecting))
-                                Positioned(
-                                  right: 0,
-                                  bottom: 10,
-                                  child: Container(
-                                    width: 96,
-                                    height: 130,
-                                    decoration: BoxDecoration(
-                                      color: Colors.black,
-                                      borderRadius: BorderRadius.circular(14),
-                                      border: Border.all(
-                                          color: AppConstants.goldColor
-                                              .withValues(alpha: 0.45),
-                                          width: 1.4),
-                                    ),
-                                    clipBehavior: Clip.antiAlias,
-                                    child: _localVideoView!,
-                                  ),
-                                ),
-                            ],
-                          ),
-                  ),
+                  Expanded(child: _mainStage()),
                   _bottomControls(),
                 ],
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  /// Revision 3 — the stage resolver.
+  ///
+  ///   • CONNECTED video      → remote video fills the card, my camera as a
+  ///                            top-right PiP (WhatsApp-style, far from the
+  ///                            bottom controls).
+  ///   • RINGING/CONNECTING   → the proper video-call layout: MY live camera
+  ///                            fills the card with the peer info overlaid
+  ///                            (caller rings on their own camera preview;
+  ///                            the callee sees it right after accepting).
+  ///                            The old floating mini-PiP that hugged the call
+  ///                            buttons is gone.
+  ///   • Everything else      → the classic avatar stage (voice calls and the
+  ///                            camera-denied fallback), unchanged.
+  Widget _mainStage() {
+    if (_isVideo && _state == CallUiState.connected) return _videoStage();
+
+    if (_isVideo &&
+        _cameraOn &&
+        _cameraPermissionOk &&
+        _localVideoView != null &&
+        ((_state == CallUiState.ringing && _iAmCaller) ||
+            _state == CallUiState.connecting)) {
+      return _videoRingingStage();
+    }
+
+    return Stack(
+      children: [
+        Column(
+          children: [
+            const Spacer(),
+            _centerStage(),
+            const Spacer(),
+          ],
+        ),
+      ],
+    );
+  }
+
+  /// Revision 3 — RINGING/CONNECTING video stage: my live camera fills the
+  /// card so the call is unmistakably a video call from the very first
+  /// second (no silent voice downgrade, no PiP colliding with the controls).
+  /// Peer identity + state text ride on a bottom scrim; the caller's auto-miss
+  /// countdown still appears after 30s.
+  Widget _videoRingingStage() {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(24),
+      child: Container(
+        color: Colors.black,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            // My live camera — fills the stage the moment the canvas mounts.
+            Positioned.fill(child: _localVideoView!),
+
+            // Bottom scrim so the overlaid text stays readable on any scene.
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: Container(
+                height: 200,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.bottomCenter,
+                    end: Alignment.topCenter,
+                    colors: [
+                      Colors.black.withValues(alpha: 0.72),
+                      Colors.transparent,
+                    ],
+                  ),
+                ),
+              ),
+            ),
+
+            // A "YOU" tag so it is obvious the full-frame feed is my camera.
+            Positioned(
+              top: 12,
+              left: 14,
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(99),
+                  border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.25)),
+                ),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  const Icon(Icons.videocam_rounded,
+                      size: 12, color: Colors.white70),
+                  const SizedBox(width: 5),
+                  Text('You',
+                      style: GoogleFonts.dmSans(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 0.8,
+                          color: Colors.white70)),
+                ]),
+              ),
+            ),
+
+            // Peer identity + state, anchored to the bottom.
+            Positioned(
+              left: 20,
+              right: 20,
+              bottom: 18,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _peerName.isEmpty ? 'Writer' : _peerName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: GoogleFonts.playfairDisplay(
+                      fontSize: 24,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    _videoSubtitle(),
+                    textAlign: TextAlign.center,
+                    style:
+                        GoogleFonts.dmSans(fontSize: 14, color: Colors.white70),
+                  ),
+                  if (_statusLine != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      _statusLine!,
+                      textAlign: TextAlign.center,
+                      style: GoogleFonts.dmSans(
+                          fontSize: 12, color: AppConstants.gold2Color),
+                    ),
+                  ],
+                  if (_state == CallUiState.ringing && _iAmCaller) ...[
+                    const SizedBox(height: 12),
+                    _RingCountdownPill(
+                      totalSeconds: VoiceCallService.ringingTimeoutSeconds,
+                      onTimeout: _onRingTimeout,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -955,6 +1120,18 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
           textAlign: TextAlign.center,
           style: GoogleFonts.dmSans(fontSize: 14.5, color: Colors.white70),
         ),
+        // Revision 3 — in-call hint (e.g. camera permission denied while the
+        // call continues as audio). Shown only while the call is ACTIVE; it is
+        // always cleared the moment the call ends.
+        if (_statusLine != null && _state != CallUiState.ended) ...[
+          const SizedBox(height: 8),
+          Text(
+            _statusLine!,
+            textAlign: TextAlign.center,
+            style: GoogleFonts.dmSans(
+                fontSize: 12.5, color: AppConstants.gold2Color),
+          ),
+        ],
         const SizedBox(height: 18),
         // Caller-only auto-miss countdown (appears after 30s of ringing).
         if (_state == CallUiState.ringing && _iAmCaller)
@@ -1044,17 +1221,19 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
               ),
 
             // Top overlay — peer name + live duration (quota-aware).
+            // Revision 3 — left-aligned and constrained so it can never run
+            // underneath the top-right local PiP.
             Positioned(
               top: 14,
               left: 16,
-              right: 16,
+              right: 136,
               child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
                     _peerName.isEmpty ? 'Writer' : _peerName,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
                     style: GoogleFonts.playfairDisplay(
                         fontSize: 20,
                         fontWeight: FontWeight.bold,
@@ -1070,10 +1249,13 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
               ),
             ),
 
-            // Local picture-in-picture (mirrored feel via preview default).
+            // Local picture-in-picture — top-right (Revision 3). The old
+            // bottom-right position sat directly on top of the call buttons;
+            // the top-right corner is the mainstream calling-app placement
+            // and never collides with any control.
             Positioned(
               right: 12,
-              bottom: 12,
+              top: 76,
               child: Container(
                 width: 108,
                 height: 148,
@@ -1083,6 +1265,13 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
                   border: Border.all(
                       color: AppConstants.goldColor.withValues(alpha: 0.45),
                       width: 1.4),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.4),
+                      blurRadius: 10,
+                      offset: const Offset(0, 3),
+                    ),
+                  ],
                 ),
                 clipBehavior: Clip.antiAlias,
                 child: (_cameraOn && _localVideoView != null)

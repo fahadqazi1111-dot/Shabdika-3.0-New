@@ -13,7 +13,7 @@ import '../../utils/constants.dart';
 // Dark-gold premium presentation on top of GoldService:
 //   • Active        → status card with expiry date + renewal CTA
 //   • Expired/none  → plan cards (gold_plans) with COIN-ONLY pricing
-//                     (revision 1: no PKR / fiat amounts anywhere)
+//                     (revision 1: coin-only pricing, no fiat amounts)
 //   • Admin         → info box instead of any purchase UI (admins already
 //                     have every Gold privilege server-side)
 // The "Everything in Gold" benefit sheet copy matches the design reference
@@ -53,7 +53,6 @@ class _GoldScreenState extends State<GoldScreen> {
   }
 
   Future<void> _load() async {
-    await GoldService.instance.ensureFinanceConfig();
     final results = await Future.wait([
       GoldService.instance.fetchStatus(),
       GoldService.instance.fetchPlans(),
@@ -465,8 +464,7 @@ class _GoldScreenState extends State<GoldScreen> {
               const Icon(Icons.monetization_on_rounded,
                   color: AppConstants.gold2Color, size: 22),
               const SizedBox(width: 6),
-              // Revision 1 — pricing is displayed in COINS ONLY. All fiat
-              // (PKR) labels were removed from the Shabdika Gold interface.
+              // Revision 1 — pricing is displayed in COINS ONLY.
               Text(
                 '$priceCoins Coins',
                 style: GoogleFonts.dmSans(

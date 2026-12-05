@@ -13,8 +13,6 @@ import '../utils/time_util.dart';
 //   • gold_purchase_plan(p_plan_id) → wallet-coin purchase. Admin accounts are
 //     blocked server-side with the `ADMIN_GOLD_BLOCK::` prefix whose suffix is
 //     the exact user-facing message.
-//   • finance_public_config()     → coin_to_usd × usd_pkr, cached once, powers
-//     the "PKR 600" price hints next to coin prices.
 //
 // Status values returned by my_gold_status(): none | active | expired | admin.
 // ═══════════════════════════════════════════════════════════════════════════
@@ -24,37 +22,6 @@ class GoldService {
   static final GoldService instance = GoldService._();
 
   final SupabaseClient _sb = Supabase.instance.client;
-
-  // ── Cached public finance config (PKR price hints) ────────────────────────
-  bool _configLoaded = false;
-  double _coinToUsd = 0.0108;
-  double _usdPkr = 278.0;
-
-  double get coinToUsd => _coinToUsd;
-  double get usdPkr => _usdPkr;
-
-  /// Loads `finance_public_config()` ONCE per session and caches the rates.
-  /// Safe to call repeatedly — only the first call hits the network.
-  Future<void> ensureFinanceConfig() async {
-    if (_configLoaded) return;
-    try {
-      final res = await _sb.rpc('finance_public_config');
-      if (res is Map) {
-        _coinToUsd = _num(res['coin_to_usd'], fallback: _coinToUsd);
-        _usdPkr = _num(res['usd_pkr'], fallback: _usdPkr);
-        _configLoaded = true;
-      }
-    } catch (e) {
-      print('GoldService.ensureFinanceConfig: $e');
-    }
-  }
-
-  /// PKR equivalent of a coin price (coin_to_usd × usd_pkr) so the UI can
-  /// render "200 coins · PKR 600" style hints.
-  double pkrFor(int coins) => coins * _coinToUsd * _usdPkr;
-
-  /// Rounded "PKR 600" label for a coin price.
-  String pkrLabel(int coins) => 'PKR ${pkrFor(coins).round()}';
 
   // ─────────────────────────────────────────────────────────────────────────
   // STATUS
@@ -215,9 +182,4 @@ class GoldService {
   }
 
   static int _int(dynamic v) => (v is num) ? v.toInt() : int.tryParse(v?.toString() ?? '') ?? 0;
-
-  static double _num(dynamic v, {required double fallback}) {
-    if (v is num) return v.toDouble();
-    return double.tryParse(v?.toString() ?? '') ?? fallback;
-  }
 }

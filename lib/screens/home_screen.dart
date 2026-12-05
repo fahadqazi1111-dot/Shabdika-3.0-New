@@ -22,6 +22,7 @@ import '../utils/format_util.dart';
 import '../screens/profile/edit_profile_screen.dart';
 import '../screens/profile/insights_screen.dart';
 import '../screens/rewards/rewards_dashboard_screen.dart';
+import '../screens/support/support_screen.dart'; // Shabdika 3.0 — profile header Support entry
 import '../widgets/writing_stats_widget.dart';
 import '../services/chat_service.dart';
 import '../screens/chat/dm_chat_screen.dart';
@@ -1353,6 +1354,12 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                 title: Text(user.name, style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 16, color: col.text)),
                 actions: [
                   if (_isOwner)
+                    IconButton(
+                      icon: Icon(Icons.headset_mic_outlined, color: col.ink),
+                      tooltip: 'Support',
+                      onPressed: _openSupport,
+                    ),
+                  if (_isOwner)
                     IconButton(icon: Icon(Icons.settings_outlined, color: col.ink), onPressed: _showSettings),
                   if (!_isOwner)
                     IconButton(
@@ -1676,53 +1683,12 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
           ],
           const SizedBox(height: 14),
           if (_isOwner)
-            Row(
-              children: [
-                Expanded(
-                  child: _buildActionPill(
-                    icon: Icons.auto_graph_rounded,
-                    label: 'Insights',
-                    gradient: const LinearGradient(
-                      colors: [Color(0xFF4A145C), Color(0xFF9B30D0)],
-                      begin: Alignment.centerLeft,
-                      end: Alignment.centerRight,
-                    ),
-                    shadow: const Color(0xFF4A145C),
-                    onTap: () => Navigator.push(context,
-                        MaterialPageRoute(builder: (_) => InsightsScreen(uid: _targetUid!))),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _buildActionPill(
-                    icon: Icons.stars_rounded,
-                    label: 'Rewards',
-                    gradient: const LinearGradient(
-                      colors: [Color(0xFF8A6D1B), Color(0xFFD4AF37)],
-                      begin: Alignment.centerLeft,
-                      end: Alignment.centerRight,
-                    ),
-                    shadow: const Color(0xFF8A6D1B),
-                    onTap: _openRewards,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _buildActionPill(
-                    icon: Icons.account_balance_wallet_rounded,
-                    label: 'Wallet',
-                    gradient: const LinearGradient(
-                      colors: [Color(0xFFB8860B), Color(0xFFD4AF37)],
-                      begin: Alignment.centerLeft,
-                      end: Alignment.centerRight,
-                    ),
-                    shadow: const Color(0xFFB8860B),
-                    onTap: () => Navigator.push(context,
-                        MaterialPageRoute(builder: (_) => const WalletScreen())),
-                  ),
-                ),
-              ],
-            )
+            // Revision 3 — compact premium quick-access row. The old three
+            // loud gradient pills (Insights / Rewards / Wallet) felt
+            // cluttered, and Wallet duplicated the Coin Wallet card below.
+            // Removed the Wallet pill; Insights + Rewards live in one clean
+            // divided card.
+            _buildQuickAccessRow(AppColors.of(context))
           else
             _isBlockedByMe
                 ? _buildUnblockRow(user.uid, user.name)
@@ -1768,46 +1734,233 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     );
   }
 
-  /// Soft gradient action pill (owner: Insights / Rewards) — no borders.
-  Widget _buildActionPill({
+  /// Revision 3 — compact premium quick-access row (owner profile).
+  /// Two clean, divided cells (Insights + Rewards) in one bordered card:
+  /// small gradient icon tile, label + one-line caption, chevron. Replaces
+  /// the three loud gradient pills — Wallet is gone because the Coin Wallet
+  /// premium card below already owns that job.
+  Widget _buildQuickAccessRow(AppColors col) {
+    return Container(
+      decoration: BoxDecoration(
+        color: col.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: col.border),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: _buildQuickAccessCell(
+              icon: Icons.auto_graph_rounded,
+              label: 'Insights',
+              caption: 'Views, reads & reach',
+              accent: const Color(0xFF7A2E8E),
+              onTap: () => Navigator.push(context,
+                  MaterialPageRoute(builder: (_) => InsightsScreen(uid: _targetUid!))),
+            ),
+          ),
+          Container(width: 1, height: 46, color: col.border),
+          Expanded(
+            child: _buildQuickAccessCell(
+              icon: Icons.stars_rounded,
+              label: 'Rewards',
+              caption: 'Points, streaks & badges',
+              accent: AppConstants.goldColor,
+              onTap: _openRewards,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildQuickAccessCell({
     required IconData icon,
     required String label,
-    required Gradient gradient,
-    required Color shadow,
+    required String caption,
+    required Color accent,
     required VoidCallback onTap,
   }) {
     return Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(21),
+        borderRadius: BorderRadius.circular(18),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+          child: Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [accent.withValues(alpha: 0.85), accent],
+                  ),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Icon(icon, size: 18, color: Colors.white),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.dmSans(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.bold,
+                            color: AppColors.of(context).text)),
+                    const SizedBox(height: 1),
+                    Text(caption,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.dmSans(
+                            fontSize: 9.5,
+                            color: AppColors.of(context).muted)),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 2),
+              Icon(Icons.chevron_right_rounded,
+                  size: 14, color: AppColors.of(context).muted),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ── Shabdika 3.0 — Support entry from the profile header ─────────────────
+
+  /// Admins and active Shabdika Gold members open Support directly; everyone
+  /// else gets a clear, attractive explanation with a one-tap path to
+  /// upgrade (requirement 7).
+  Future<void> _openSupport() async {
+    final status = _goldStatus?['status']?.toString();
+    final bool cachedGold =
+        status == 'admin' || _goldStatus?['isGold'] == true;
+    if (cachedGold) {
+      _pushSupport();
+      return;
+    }
+    // Status may not be loaded yet (or is stale) — ask the server once.
+    final live = await ChatService.instance.currentUserIsGold();
+    if (!mounted) return;
+    if (live) {
+      _pushSupport();
+    } else {
+      _showSupportUpsell();
+    }
+  }
+
+  void _pushSupport() {
+    Navigator.push(
+        context, MaterialPageRoute(builder: (_) => const SupportScreen()));
+  }
+
+  /// Attractive Gold-gate dialog for the profile Support icon.
+  void _showSupportUpsell() {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
         child: Container(
-          height: 42,
+          padding: const EdgeInsets.fromLTRB(22, 24, 22, 20),
           decoration: BoxDecoration(
-            gradient: gradient,
-            borderRadius: BorderRadius.circular(21),
+            color: const Color(0xFF1C1C2A),
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(
+                color: AppConstants.goldColor.withValues(alpha: 0.45)),
             boxShadow: [
               BoxShadow(
-                color: shadow.withValues(alpha: 0.35),
-                blurRadius: 12,
-                offset: const Offset(0, 4),
+                color: Colors.black.withValues(alpha: 0.35),
+                blurRadius: 24,
+                offset: const Offset(0, 10),
               ),
             ],
           ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 14, color: Colors.white),
-              const SizedBox(width: 7),
-              Text(label,
-                  style: GoogleFonts.dmSans(
-                      fontSize: 13,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white,
-                      letterSpacing: 0.3)),
-              const SizedBox(width: 5),
-              const Icon(Icons.arrow_forward_ios_rounded,
-                  size: 9, color: Colors.white70),
+              Container(
+                width: 62,
+                height: 62,
+                decoration: const BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      Color(0xFFF9E27D),
+                      AppConstants.goldColor,
+                      Color(0xFF8A6D1B),
+                    ],
+                  ),
+                ),
+                child: const Icon(Icons.headset_mic_rounded,
+                    color: Colors.black, size: 28),
+              ),
+              const SizedBox(height: 14),
+              Text(
+                'Priority Support is a Gold benefit',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.playfairDisplay(
+                    fontSize: 17,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Direct, priority help from the Shabdika team is reserved for Shabdika Gold members. Upgrade to reach support instantly, plus unlock unlimited Bytes, the golden badge and more.',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.dmSans(
+                    fontSize: 12.5,
+                    height: 1.5,
+                    color: Colors.white.withValues(alpha: 0.75)),
+              ),
+              const SizedBox(height: 18),
+              SizedBox(
+                width: double.infinity,
+                height: 46,
+                child: ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppConstants.goldColor,
+                    foregroundColor: Colors.black,
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14)),
+                  ),
+                  onPressed: () async {
+                    Navigator.pop(ctx);
+                    await GoldScreen.show(context);
+                    if (mounted) _ensureGoldStatus(force: true);
+                  },
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Icon(Icons.workspace_premium_rounded, size: 18),
+                      const SizedBox(width: 8),
+                      Text('Upgrade to Shabdika Gold',
+                          style: GoogleFonts.dmSans(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.bold)),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text('Maybe later',
+                    style: GoogleFonts.dmSans(
+                        fontSize: 12.5,
+                        color: Colors.white.withValues(alpha: 0.6))),
+              ),
             ],
           ),
         ),
