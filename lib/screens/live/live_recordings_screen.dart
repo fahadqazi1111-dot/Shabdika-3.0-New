@@ -249,7 +249,8 @@ class _LiveRecordingsScreenState extends State<LiveRecordingsScreen> {
       ),
     );
     if (confirmed != true) return;
-    final ok = await LiveService.instance.deleteRecording(s.id);
+    final error = await LiveService.instance.deleteRecordingWithError(s.id);
+    final ok = error == null;
     if (!mounted) return;
     if (ok) {
       setState(() => _recordings?.removeWhere((e) => e.id == s.id));
@@ -258,8 +259,10 @@ class _LiveRecordingsScreenState extends State<LiveRecordingsScreen> {
         backgroundColor: AppConstants.inkColor,
       ));
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('Could not delete the recording — try again later'),
+      // Show the server's actual reason so a permission mismatch (owner vs
+      // admin identity) is never hidden behind a generic message.
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Could not delete the recording: $error'),
         backgroundColor: Colors.redAccent,
       ));
     }

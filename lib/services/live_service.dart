@@ -201,6 +201,21 @@ class LiveService {
     }
   }
 
+  /// Same as [deleteRecording] but returns the server's failure reason
+  /// (null on success) so the UI can show WHY a deletion was refused —
+  /// e.g. 'Only the host or an admin can delete this recording' when the
+  /// signed-in identity does not match the stored host_uid.
+  Future<String?> deleteRecordingWithError(String sessionId) async {
+    try {
+      await _sb.rpc('live_recording_delete',
+          params: {'p_session_id': sessionId});
+      return null;
+    } catch (e) {
+      debugPrint('LiveService.deleteRecording: $e');
+      return e.toString().replaceFirst('Exception: ', '').trim();
+    }
+  }
+
   /// Persist a thumbnail for an older saved recording (client-side frame
   /// extraction backfill — the host or an admin may update their recording).
   Future<bool> setRecordingThumbnail(String sessionId, String thumbUrl) async {

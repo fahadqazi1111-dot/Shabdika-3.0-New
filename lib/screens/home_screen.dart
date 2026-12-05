@@ -1405,8 +1405,6 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                 : TabBarView(
               controller: _tabController!,
               children: [
-                // Shabdika 3.0 — Podcast tab: this host's podcast recordings.
-                _buildPodcastGrid(_targetUid!),
                 // Task 63 — Posts tab: everything EXCEPT reels.
                 (!_isOwner && user.isPrivate)
                     ? _buildPrivacyGatedGrid()
@@ -1420,6 +1418,9 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                     postType: 'reel',
                     emptyLabel: 'No Bytes yet',
                     includeCollab: true),
+                // Shabdika 3.0 — Podcast tab: this host's podcast recordings
+                // (third section, below Posts and Bytes).
+                _buildPodcastGrid(_targetUid!),
                 _buildRepostsGrid(_targetUid!),
                 if (_isOwner) ...[
                   _buildInstagramGrid(_targetUid!, privacy: 'private'),
@@ -2156,11 +2157,11 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
         labelColor: AppConstants.inkColor,
         unselectedLabelColor: Colors.grey.shade400,
         tabs: [
-          // Shabdika 3.0 — Podcast tab (recordings, sits above Posts).
-          const Tab(icon: Icon(Icons.podcasts_rounded, size: 22)),
           const Tab(icon: Icon(Icons.grid_on_rounded, size: 22)),
           // Task 63 — dedicated Bites tab (Shabdika 3.0 rename from Reels).
           const Tab(icon: Icon(Icons.bolt_rounded, size: 22)),
+          // Shabdika 3.0 — Podcast tab (recordings, below Posts & Bytes).
+          const Tab(icon: Icon(Icons.podcasts_rounded, size: 22)),
           const Tab(icon: Icon(Icons.repeat_rounded, size: 22)),
           if (_isOwner) ...[
             const Tab(icon: Icon(Icons.lock_outline_rounded, size: 22)),
@@ -2190,8 +2191,8 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
   }
 
   /// Shabdika 3.0 — Podcast tab: the podcast recordings this user hosted,
-  /// above the Posts grid. Owners (and admins) can delete their recordings
-  /// right from here; everyone else can watch them.
+  /// on the tab BELOW Posts and Bytes. Owners (and admins) can delete their
+  /// recordings right from here; everyone else can watch them.
   /// Stable (refreshable) future for the profile Podcast tab so deletions
   /// can invalidate it without re-triggering on every rebuild.
   Future<List<LiveSession>>? _podcastFuture;
@@ -2393,15 +2394,18 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
       ),
     );
     if (confirmed != true || !mounted) return;
-    final ok = await LiveService.instance.deleteRecording(s.id);
+    final error = await LiveService.instance.deleteRecordingWithError(s.id);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text(ok
+      content: Text(error == null
           ? 'Podcast deleted'
-          : 'Could not delete the podcast — try again later'),
-      backgroundColor: ok ? AppConstants.inkColor : Colors.redAccent,
+          // Surface the server's reason (e.g. 'Only the host or an admin can
+          // delete this recording') so a permission mismatch is never hidden
+          // behind a generic "try again later".
+          : 'Could not delete the podcast: $error'),
+      backgroundColor: error == null ? AppConstants.inkColor : Colors.redAccent,
     ));
-    if (ok) {
+    if (error == null) {
       final u = _podcastFutureUid;
       if (u != null) {
         setState(() =>

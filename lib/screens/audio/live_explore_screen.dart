@@ -76,8 +76,16 @@ class _LiveExploreScreenState extends State<LiveExploreScreen> {
           final rooms = snapshot.data ?? [];
           if (rooms.isEmpty) return _buildEmptyState();
 
-          return ListView.builder(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 100),
+          // Shabdika 3.0 — consistent two-column room grid (2 cards per row)
+          // for Live Now, All Rooms and My Rooms alike.
+          return GridView.builder(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 2,
+              mainAxisSpacing: 14,
+              crossAxisSpacing: 14,
+              childAspectRatio: 0.72,
+            ),
             itemCount: rooms.length,
             itemBuilder: (context, index) => _buildRoomCard(rooms[index]),
           );
@@ -99,122 +107,135 @@ class _LiveExploreScreenState extends State<LiveExploreScreen> {
     return GestureDetector(
       onTap: () => _joinRoom(room),
       child: Container(
-        margin: const EdgeInsets.only(bottom: 16),
         decoration: BoxDecoration(
           color: col.card,
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(18),
           border: Border.all(color: isLive ? col.ink.withValues(alpha: 0.2) : col.border),
           boxShadow: [
             BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 12, offset: const Offset(0, 4)),
           ],
         ),
+        clipBehavior: Clip.antiAlias,
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            ClipRRect(
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-              child: SizedBox(
-                height: 110,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    // Base gradient
-                    DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          colors: isLive
-                              ? [const Color(0xFF4A145C), const Color(0xFF6A0DAD)]
-                              : [Colors.grey.shade400, Colors.grey.shade500],
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  // Base gradient
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: isLive
+                            ? [const Color(0xFF4A145C), const Color(0xFF6A0DAD)]
+                            : [Colors.grey.shade400, Colors.grey.shade500],
+                      ),
+                    ),
+                  ),
+                  // Cover image (roomImageUrl first, fallback to hostImage)
+                  if ((room.roomImageUrl ?? '').isNotEmpty)
+                    Image(image: ImageUtil.getImageProvider(room.roomImageUrl!), fit: BoxFit.cover)
+                  else if ((room.hostImage ?? '').isNotEmpty)
+                    Image(image: ImageUtil.getImageProvider(room.hostImage!), fit: BoxFit.cover)
+                  else
+                    Center(child: Icon(Icons.podcasts_rounded, color: Colors.white.withOpacity(0.25), size: 44)),
+                  // Gradient overlay
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [Colors.transparent, Colors.black.withOpacity(0.5)],
+                      ),
+                    ),
+                  ),
+                  if (isLive)
+                    Positioned(
+                      top: 8, left: 8,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(color: Colors.red, borderRadius: BorderRadius.circular(7)),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.circle, color: Colors.white, size: 6),
+                            const SizedBox(width: 4),
+                            Text("LIVE", style: GoogleFonts.dmSans(fontSize: 9, fontWeight: FontWeight.bold, color: Colors.white)),
+                          ],
                         ),
                       ),
                     ),
-                    // Cover image (roomImageUrl first, fallback to hostImage)
-                    if ((room.roomImageUrl ?? '').isNotEmpty)
-                      Image(image: ImageUtil.getImageProvider(room.roomImageUrl!), fit: BoxFit.cover)
-                    else if ((room.hostImage ?? '').isNotEmpty)
-                      Image(image: ImageUtil.getImageProvider(room.hostImage!), fit: BoxFit.cover)
-                    else
-                      Center(child: Icon(Icons.podcasts_rounded, color: Colors.white.withOpacity(0.25), size: 52)),
-                    // Gradient overlay
-                    DecoratedBox(
+                  // Listener count, top-right.
+                  Positioned(
+                    top: 8, right: 8,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [Colors.transparent, Colors.black.withOpacity(0.5)],
-                        ),
+                        color: Colors.black.withOpacity(0.45),
+                        borderRadius: BorderRadius.circular(7),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.people_outline, size: 11, color: Colors.white.withOpacity(0.9)),
+                          const SizedBox(width: 4),
+                          Text("${room.participants.length}",
+                              style: GoogleFonts.dmSans(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.white)),
+                        ],
                       ),
                     ),
-                    if (isLive)
-                      Positioned(
-                        top: 10, left: 10,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(color: Colors.red, borderRadius: BorderRadius.circular(8)),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(Icons.circle, color: Colors.white, size: 6),
-                              const SizedBox(width: 4),
-                              Text("LIVE", style: GoogleFonts.dmSans(fontSize: 9, fontWeight: FontWeight.bold, color: Colors.white)),
-                            ],
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
             Padding(
-              padding: const EdgeInsets.all(14),
-              child: Row(
+              padding: const EdgeInsets.fromLTRB(10, 9, 10, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Expanded(
-                    child: FutureBuilder(
-                      future: SupabaseService.instance.getUserProfile(room.hostUid),
-                      builder: (context, snap) {
-                        final host = snap.data;
-                        final hostName = host?.name ?? room.hostName;
-                        final hostImage = host?.profileImageUrl ?? room.hostImage ?? '';
-                        return Row(
-                          children: [
-                            CircleAvatar(
-                              radius: 20,
-                              backgroundImage: ImageUtil.getImageProvider(hostImage),
-                              backgroundColor: AppConstants.goldColor.withOpacity(0.1),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(room.title, style: GoogleFonts.playfairDisplay(fontSize: 15, fontWeight: FontWeight.bold, color: col.text), maxLines: 1, overflow: TextOverflow.ellipsis),
-                                  Text("Hosted by $hostName", style: GoogleFonts.dmSans(fontSize: 12, color: col.muted), maxLines: 1, overflow: TextOverflow.ellipsis),
-                                ],
-                              ),
-                            ),
-                          ],
-                        );
-                      },
-                    ),
+                  Text(room.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.playfairDisplay(fontSize: 14.5, fontWeight: FontWeight.bold, color: col.text)),
+                  const SizedBox(height: 6),
+                  FutureBuilder(
+                    future: SupabaseService.instance.getUserProfile(room.hostUid),
+                    builder: (context, snap) {
+                      final host = snap.data;
+                      final hostName = host?.name ?? room.hostName;
+                      final hostImage = host?.profileImageUrl ?? room.hostImage ?? '';
+                      return Row(
+                        children: [
+                          CircleAvatar(
+                            radius: 11,
+                            backgroundImage: ImageUtil.getImageProvider(hostImage),
+                            backgroundColor: AppConstants.goldColor.withOpacity(0.1),
+                          ),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text("Hosted by $hostName",
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: GoogleFonts.dmSans(fontSize: 11.5, color: col.muted)),
+                          ),
+                        ],
+                      );
+                    },
                   ),
-                  const SizedBox(width: 8),
-                  Column(
-                    children: [
-                      Row(children: [
-                        Icon(Icons.people_outline, size: 14, color: col.muted),
-                        const SizedBox(width: 4),
-                        Text("${room.participants.length}", style: GoogleFonts.dmSans(fontSize: 12, color: col.muted)),
-                      ]),
-                      const SizedBox(height: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: isLive ? AppConstants.inkColor : Colors.grey.shade300,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Text(isLive ? "JOIN" : "VIEW", style: GoogleFonts.dmSans(fontSize: 10, fontWeight: FontWeight.bold, color: isLive ? Colors.white : Colors.grey.shade600)),
-                      ),
-                    ],
+                  const SizedBox(height: 9),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(vertical: 7),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: isLive ? AppConstants.inkColor : Colors.grey.shade300,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(isLive ? "JOIN" : "VIEW",
+                        style: GoogleFonts.dmSans(fontSize: 11, fontWeight: FontWeight.bold,
+                            color: isLive ? Colors.white : Colors.grey.shade600)),
                   ),
                 ],
               ),
