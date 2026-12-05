@@ -263,9 +263,10 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
         LiveChunkRecorder.instance.sessionId == s.id) {
       _handInMyChunk();
     }
-    // Recording finished → delete this device's raw uploads (best effort).
-    if ((s.recordingStatus == 'saved' || s.recordingStatus == 'failed') &&
-        _myChunkStoragePaths.isNotEmpty) {
+    // Recording SAVED → delete this device's raw uploads (best effort).
+    // 'failed' keeps the raw clips in storage — a retry from Podcast →
+    // Recordings needs exactly those clips to succeed.
+    if (s.recordingStatus == 'saved' && _myChunkStoragePaths.isNotEmpty) {
       final paths = List<String>.from(_myChunkStoragePaths);
       _myChunkStoragePaths.clear();
       unawaited(_deleteStorageObjects(paths));
@@ -664,7 +665,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     ZegoExpressEngine.onPublisherStateUpdate =
         (String streamID, ZegoPublisherState state, int errorCode,
             Map<String, dynamic> extendedData) {
-      if (state == ZegoPublisherState.Publish) {
+      if (state == ZegoPublisherState.Publishing) {
         if (!_publishConfirmed && mounted) {
           setState(() => _publishConfirmed = true);
         }
