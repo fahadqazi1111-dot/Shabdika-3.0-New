@@ -742,7 +742,7 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
           color: AppColors.of(context).surface,
           borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
         ),
-        padding: const EdgeInsets.fromLTRB(24, 16, 24, 40),
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 36),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -753,43 +753,73 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
                 decoration: BoxDecoration(color: AppColors.of(context).border, borderRadius: BorderRadius.circular(2)),
               ),
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 18),
             Text(
-              "Live Rooms",
+              "Join Live",
               style: GoogleFonts.playfairDisplay(fontSize: 22, fontWeight: FontWeight.bold, color: AppColors.of(context).text),
             ),
-            const SizedBox(height: 20),
-            _buildRoomOption(
-              icon: Icons.cell_tower_rounded,
-              color: Colors.redAccent,
-              label: "Live Rooms",
-              subtitle: "Join rooms that are live right now",
-              onTap: () {
-                Navigator.pop(context);
-                Navigator.push(context, MaterialPageRoute(builder: (_) => const audio_live.LiveExploreScreen()));
-              },
+            const SizedBox(height: 18),
+            // 2×2 grid: Live Rooms · All Rooms · My Rooms · Podcast.
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: _buildRoomTile(
+                    icon: Icons.cell_tower_rounded,
+                    color: Colors.redAccent,
+                    label: "Live Rooms",
+                    subtitle: "Join rooms live right now",
+                    onTap: () {
+                      Navigator.pop(context);
+                      Navigator.push(context, MaterialPageRoute(builder: (_) => const audio_live.LiveExploreScreen()));
+                    },
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: _buildRoomTile(
+                    icon: Icons.grid_view_rounded,
+                    color: AppConstants.inkColor,
+                    label: "All Rooms",
+                    subtitle: "Browse every live room",
+                    onTap: () {
+                      Navigator.pop(context);
+                      Navigator.push(context, MaterialPageRoute(builder: (_) => const audio_live.LiveExploreScreen(allRooms: true)));
+                    },
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 14),
-            _buildRoomOption(
-              icon: Icons.grid_view_rounded,
-              color: AppConstants.inkColor,
-              label: "All Rooms",
-              subtitle: "Browse all available live rooms",
-              onTap: () {
-                Navigator.pop(context);
-                Navigator.push(context, MaterialPageRoute(builder: (_) => const audio_live.LiveExploreScreen(allRooms: true)));
-              },
-            ),
-            const SizedBox(height: 14),
-            _buildRoomOption(
-              icon: Icons.mic_rounded,
-              color: AppConstants.goldColor,
-              label: "My Rooms",
-              subtitle: "Rooms you host or participate in",
-              onTap: () {
-                Navigator.pop(context);
-                Navigator.push(context, MaterialPageRoute(builder: (_) => const audio_live.LiveExploreScreen(myRoomsOnly: true)));
-              },
+            const SizedBox(height: 12),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: _buildRoomTile(
+                    icon: Icons.mic_rounded,
+                    color: AppConstants.goldColor,
+                    label: "My Rooms",
+                    subtitle: "Rooms you host or join",
+                    onTap: () {
+                      Navigator.pop(context);
+                      Navigator.push(context, MaterialPageRoute(builder: (_) => const audio_live.LiveExploreScreen(myRoomsOnly: true)));
+                    },
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: _buildRoomTile(
+                    icon: Icons.podcasts_rounded,
+                    color: const Color(0xFF8B5CF6),
+                    label: "Podcast",
+                    subtitle: "Multi-host video podcasts",
+                    onTap: () {
+                      Navigator.pop(context);
+                      Navigator.push(context, MaterialPageRoute(builder: (_) => const LiveExploreScreen()));
+                    },
+                  ),
+                ),
+              ],
             ),
           ],
         ),
@@ -797,40 +827,52 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
     );
   }
 
-  Widget _buildRoomOption({
+  /// One tile of the Join Live 2×2 grid — icon on top, label + short
+  /// subtitle below. Responsive: tiles share the row width equally.
+  Widget _buildRoomTile({
     required IconData icon,
     required Color color,
     required String label,
     required String subtitle,
     required VoidCallback onTap,
   }) {
+    final textColor = AppColors.of(context).text;
+    final mutedColor = AppColors.of(context).muted;
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
         decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.05),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: color.withValues(alpha: 0.15)),
+          color: color.withValues(alpha: 0.06),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: color.withValues(alpha: 0.18)),
         ),
-        child: Row(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Container(
-              width: 44, height: 44,
-              decoration: BoxDecoration(color: color.withValues(alpha: 0.1), shape: BoxShape.circle),
+              width: 42, height: 42,
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: 0.12),
+                shape: BoxShape.circle,
+              ),
               child: Icon(icon, color: color, size: 22),
             ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(label, style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 15, color: AppColors.of(context).text)),
-                  Text(subtitle, style: GoogleFonts.dmSans(fontSize: 12, color: AppColors.of(context).muted)),
-                ],
-              ),
+            const SizedBox(height: 10),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 14, color: textColor),
             ),
-            Icon(Icons.arrow_forward_ios_rounded, size: 14, color: AppColors.of(context).muted),
+            const SizedBox(height: 3),
+            Text(
+              subtitle,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.dmSans(fontSize: 11, height: 1.25, color: mutedColor),
+            ),
           ],
         ),
       ),

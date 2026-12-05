@@ -90,6 +90,21 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   final Map<String, int> _remoteViewIds = {}; // streamId → viewId
   final Set<String> _playingStreams = {}; // streamIds actively playing
 
+  /// Sentinel for "canvas queued, stream not rendering yet" — lets the grid
+  /// show a friendly connecting state instead of a dead black cell.
+  static const Widget _kCanvasPlaceholder = SizedBox.expand();
+
+  // ── Media self-healing ───────────────────────────────────────────────────
+  // The host sees their own camera via the LOCAL preview even when publishing
+  // silently fails — which used to leave every viewer on a black screen with
+  // no audio. These watchdogs confirm the stream really reached the Zego room
+  // and restart publishing / playing when it did not.
+  bool _publishConfirmed = false; // my stream is really in the room
+  int _publishAttempts = 0;
+  Timer? _publishWatchdog;
+  Timer? _playWatchdog;
+  final Map<String, int> _playRetries = {};
+
   // ── Realtime / timers ────────────────────────────────────────────────────
   RealtimeChannel? _sessionCh;
   RealtimeChannel? _hostsCh;
@@ -143,22 +158,27 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     // Stage cap (free 2 hosts / Gold admin-max) + recording entitlement.
     unawaited(_loadEntitlements());
 
+    // 1Hz refresh for EVERYONE — the LIVE-elapsed and REC timers must tick
+    // smoothly for hosts AND viewers (they used to freeze for anyone who was
+    // not the main host mid-recording).
+    _elapsed = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+
+    // Viewers start the engine BEFORE the host roster is rendered — remote
+    // canvases must be created on a live engine, and any stream discovered
+    // afterwards still arrives through onRoomStreamUpdate. Hosts start the
+    // engine through the permission gate in _loadHosts → _goLiveHost.
+    if (!_iAmHost) {
+      await _startEngine(playOnly: true);
+    }
+
     await _loadHosts();
 
     // Everyone (hosts included) contributes to the presence count.
     _heartbeat = Timer.periodic(
         const Duration(seconds: 10), (_) => unawaited(_doHeartbeat()));
     unawaited(_doHeartbeat());
-
-    // 1Hz refresh only while recording (keeps the REC timer ticking).
-    _elapsed = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && _isMainHost && _recordingActive) setState(() {});
-    });
-
-    if (!_iAmHost) {
-      await _startEngine(playOnly: true);
-    }
-    // Hosts start the engine through the permission gate in _loadHosts → _goLiveHost.
 
     _subscribeRealtime();
   }
@@ -442,10 +462,30 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
           ZegoVideoConfig.preset(ZegoVideoConfigPreset.Preset720P));
       await ZegoExpressEngine.instance.enableCamera(_cameraOn);
       _ensureLocalCanvas();
+      _publishConfirmed = false;
       await ZegoExpressEngine.instance.startPublishingStream(myStreamId,
           channel: ZegoPublishChannel.Main);
       if (mounted) setState(() => _publishing = true);
+      _armPublishWatchdog();
     }
+
+    // Keep healing the play side for as long as the room is open: canvases
+    // created before login, streams that arrived while the app was busy, or
+    // a silent play failure are all recovered by re-flushing.
+    _playWatchdog?.cancel();
+    _playWatchdog = Timer.periodic(const Duration(seconds: 8), (_) {
+      if (!_roomLoggedIn || !mounted) return;
+      // Recreate canvases that never produced a render view (stuck creation
+      // would otherwise leave the cell black forever).
+      for (final streamId in _remoteCanvases.keys.toList()) {
+        if (!_remoteViewIds.containsKey(streamId) &&
+            !_playingStreams.contains(streamId)) {
+          _remoteCanvases.remove(streamId);
+          _ensureRemoteCanvas(streamId);
+        }
+      }
+      _flushPendingPlays();
+    });
 
     // Play the host streams that already exist (queued during bootstrap —
     // canvases are created before loginRoom, so the actual play must wait
@@ -465,6 +505,44 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
         !_myChunkStarted) {
       _myChunkStarted = true;
       unawaited(_startMyChunk());
+    }
+  }
+
+  /// Confirms within 7 s that this device's stream really reached the room
+  /// (onRoomStreamUpdate Add / PublisherState Publish). If not, publishing is
+  /// restarted automatically — the local preview works even when publishing
+  /// silently fails, which used to strand every viewer on a black screen.
+  void _armPublishWatchdog() {
+    _publishWatchdog?.cancel();
+    _publishWatchdog = Timer(const Duration(seconds: 7), () async {
+      if (!mounted || _ended || !_publishing || _publishConfirmed) return;
+      _publishAttempts++;
+      if (_publishAttempts > 10) {
+        setState(() =>
+            _cameraHint = 'Live connection is unstable — trying to reconnect…');
+        return;
+      }
+      debugPrint('publish watchdog: stream not in room — restarting '
+          '(attempt $_publishAttempts)');
+      await _restartPublishing();
+      _armPublishWatchdog();
+    });
+  }
+
+  Future<void> _restartPublishing() async {
+    if (!_publishing || _ended) return;
+    final myStreamId = LiveService.streamForUid(widget.myUid);
+    try {
+      await ZegoExpressEngine.instance
+          .stopPublishingStream(channel: ZegoPublishChannel.Main);
+      if (_cameraOn) {
+        await ZegoExpressEngine.instance.enableCamera(true);
+      }
+      await ZegoExpressEngine.instance.startPublishingStream(myStreamId,
+          channel: ZegoPublishChannel.Main);
+      _publishConfirmed = false;
+    } catch (e) {
+      debugPrint('restartPublishing: $e');
     }
   }
 
@@ -496,7 +574,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   void _ensureRemoteCanvas(String streamId) {
     final alreadyQueued = _remoteCanvases.containsKey(streamId);
     if (!alreadyQueued) {
-      _remoteCanvases[streamId] = const SizedBox.expand(); // placeholder
+      _remoteCanvases[streamId] = _kCanvasPlaceholder; // placeholder
       ZegoExpressEngine.instance
           .createCanvasView((viewId) {
             _remoteViewIds[streamId] = viewId;
@@ -546,7 +624,13 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       if (roomID != LiveService.roomForSession(_session.id)) return;
       if (updateType == ZegoUpdateType.Add) {
         for (final s in streamList) {
-          if (s.streamID == LiveService.streamForUid(widget.myUid)) continue;
+          if (s.streamID == LiveService.streamForUid(widget.myUid)) {
+            // My own stream reached the room — publishing is confirmed.
+            if (!_publishConfirmed && mounted) {
+              setState(() => _publishConfirmed = true);
+            }
+            continue;
+          }
           _ensureRemoteCanvas(s.streamID);
         }
         _flushPendingPlays();
@@ -564,20 +648,48 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
         }
       }
     };
+    ZegoExpressEngine.onRoomStateUpdate =
+        (String roomID, ZegoRoomState state, int errorCode,
+            Map<String, dynamic> extendedData) {
+      if (roomID != LiveService.roomForSession(_session.id)) return;
+      debugPrint('Zego room $roomID → $state (err $errorCode)');
+      if (state == ZegoRoomState.Connecting) {
+        // The SDK is re-connecting after a drop — queued plays resume once
+        // the room is Connected again.
+        _playingStreams.clear();
+      } else if (state == ZegoRoomState.Connected) {
+        _flushPendingPlays();
+      }
+    };
     ZegoExpressEngine.onPublisherStateUpdate =
         (String streamID, ZegoPublisherState state, int errorCode,
             Map<String, dynamic> extendedData) {
-      if (errorCode != 0) debugPrint('Zego publish $streamID err $errorCode');
+      if (state == ZegoPublisherState.Publish) {
+        if (!_publishConfirmed && mounted) {
+          setState(() => _publishConfirmed = true);
+        }
+        return;
+      }
+      if (state == ZegoPublisherState.NoPublish) {
+        debugPrint('Zego publish $streamID err $errorCode — restarting');
+        _publishConfirmed = false;
+        if (mounted && !_ended && errorCode != 0) {
+          Future.delayed(const Duration(seconds: 2), _restartPublishing);
+        }
+      }
     };
     ZegoExpressEngine.onPlayerStateUpdate =
         (String streamID, ZegoPlayerState state, int errorCode,
             Map<String, dynamic> extendedData) {
       if (errorCode != 0) {
         debugPrint('Zego play $streamID err $errorCode');
-        // Allow a retry — the stream may have arrived before we were ready.
+        // Retry with backoff — the stream may have arrived before we were
+        // ready, or the CDN handshake failed once.
         _playingStreams.remove(streamID);
-        if (_roomLoggedIn && _remoteViewIds.containsKey(streamID)) {
-          Future.delayed(const Duration(seconds: 2), () {
+        final tries = (_playRetries[streamID] ?? 0) + 1;
+        _playRetries[streamID] = tries;
+        if (tries <= 5 && _roomLoggedIn && mounted) {
+          Future.delayed(Duration(seconds: 2 * tries), () {
             if (mounted &&
                 _roomLoggedIn &&
                 _remoteCanvases.containsKey(streamID) &&
@@ -586,6 +698,8 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
             }
           });
         }
+      } else if (state == ZegoPlayerState.Playing) {
+        _playRetries.remove(streamID);
       } else if (state == ZegoPlayerState.NoPlay) {
         _playingStreams.remove(streamID);
       }
@@ -641,6 +755,8 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     unawaited(CallKeepAlive.stop());
     unawaited(WakelockPlus.disable());
     _heartbeat?.cancel();
+    _publishWatchdog?.cancel();
+    _playWatchdog?.cancel();
     // Finalize a still-running local clip BEFORE the engine goes away —
     // idempotent; the background upload job reuses the finished file.
     try {
@@ -673,10 +789,12 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     _engineReady = false;
     _roomLoggedIn = false;
     _publishing = false;
+    _publishConfirmed = false;
     _previewStarted = false;
     _playingStreams.clear();
     _remoteCanvases.clear();
     _remoteViewIds.clear();
+    _playRetries.clear();
   }
 
   // ═════════════════════════════════════════════════════════════════════════
@@ -1138,8 +1256,11 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
 
   Widget _hostCell(LiveHost host) {
     final isMe = host.uid == widget.myUid;
+    final canvasId = LiveService.streamForUid(host.uid);
     final Widget? canvas =
-        isMe ? _localCanvas : _remoteCanvases[LiveService.streamForUid(host.uid)];
+        isMe ? _localCanvas : _remoteCanvases[canvasId];
+    final bool connecting =
+        !isMe && identical(canvas, _kCanvasPlaceholder);
     final bool hostMicOn = isMe ? _micOn : host.micOn;
     final bool hostCamOn = isMe ? _cameraOn : host.cameraOn;
     final showAvatar = (!isMe && canvas == null) ||
@@ -1151,7 +1272,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          if (!showAvatar && canvas != null) canvas,
+          if (!showAvatar && canvas != null && !connecting) canvas,
           if (showAvatar)
             Center(
               child: Column(
@@ -1164,6 +1285,27 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                           color: Colors.white70,
                           fontSize: 12,
                           fontWeight: FontWeight.w600)),
+                ],
+              ),
+            ),
+          // Remote cell still waiting for its stream — never a dead black box.
+          if (connecting)
+            Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  UserAvatar(name: host.name, imageUrl: host.image, radius: 30),
+                  const SizedBox(height: 10),
+                  Text('${host.name} is connecting…',
+                      style: GoogleFonts.dmSans(
+                          color: Colors.white60, fontSize: 11.5)),
+                  const SizedBox(height: 10),
+                  const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2, color: AppConstants.goldColor),
+                  ),
                 ],
               ),
             ),

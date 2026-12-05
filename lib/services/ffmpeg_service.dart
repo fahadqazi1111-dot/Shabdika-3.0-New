@@ -1,5 +1,6 @@
 // ignore_for_file: avoid_print
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:ffmpeg_kit_flutter_new_video/ffmpeg_kit.dart';
@@ -30,6 +31,46 @@ class FFmpegService {
   FFmpegService._internal();
 
   bool _isProcessing = false;
+
+  /// Waits up to [stealAfter] for the running FFmpeg job to finish; if it is
+  /// still busy after that (a crashed/stuck session), the running session is
+  /// force-cancelled and the lock is taken. Without this, a stuck trim of one
+  /// clip would block the recording merge forever (`_isProcessing` held).
+  Future<void> _acquire({Duration stealAfter = const Duration(seconds: 10)}) async {
+    final sw = Stopwatch()..start();
+    while (_isProcessing && sw.elapsed < stealAfter) {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
+    if (_isProcessing) {
+      try {
+        await FFmpegKit.cancel();
+      } catch (_) {}
+      _isProcessing = false;
+    }
+    _isProcessing = true;
+  }
+
+  /// Runs [command] with a hard [timeout]: on timeout the session is
+  /// cancelled and `false` returned — an FFmpeg session can silently never
+  /// complete on some devices, which used to freeze the recording pipeline
+  /// with no way out.
+  Future<bool> _runSession(String command, Duration timeout) async {
+    final session = await FFmpegKit.execute(command);
+    try {
+      final code = await session
+          .getReturnCode()
+          .timeout(timeout, onTimeout: () {
+        try {
+          FFmpegKit.cancel(session.getSessionId());
+        } catch (_) {}
+        throw TimeoutException('FFmpeg session exceeded $timeout');
+      });
+      return ReturnCode.isSuccess(code);
+    } catch (e) {
+      print('FFmpeg: session failed/timed out: $e');
+      return false;
+    }
+  }
 
   // ── Shabdika 3.0 LIVE — video helpers for the recording pipeline ──────────
 
@@ -64,6 +105,9 @@ class FFmpegService {
   /// [maxSeconds] caps the output length (the admin-configured in-app
   /// portion); pass null to keep everything (the full YouTube episode).
   ///
+  /// [onProgress] receives 0.0..1.0 from the encoder's actual processed-time
+  /// statistics while the session runs (0 when unknown).
+  ///
   /// Filter graph (validated on FFmpeg 7.1 — the app bundles 7.1.1):
   ///  video: scale→pad→setsar→fps→tpad(lead)→tpad(clone tail)→setpts
   ///  audio: aresample→stereo→adelay(lead silence)→apad
@@ -74,8 +118,9 @@ class FFmpegService {
     int outW = 720,
     int outH = 1280,
     int? maxSeconds,
+    void Function(double fraction)? onProgress,
   }) async {
-    if (_isProcessing) return false;
+    await _acquire();
     if (chunks.isEmpty) return false;
     _isProcessing = true;
     try {
@@ -163,12 +208,45 @@ class FFmpegService {
             '-movflags +faststart $trimArg"$outputPath"';
         print('FFmpeg: mergeLiveGrid → ${videoChunks.length} video / '
             '${chunks.length - videoChunks.length} audio-only clips');
+
         final session = await FFmpegKit.execute(command);
-        final code = await session.getReturnCode();
-        if (ReturnCode.isSuccess(code) &&
-            await File(outputPath).exists() &&
-            await File(outputPath).length() > 0) {
-          return true;
+        final capMs = (maxSeconds != null && maxSeconds > 0)
+            ? maxSeconds * 1000
+            : 0;
+        Timer? progressTimer;
+        if (onProgress != null) {
+          progressTimer = Timer.periodic(const Duration(milliseconds: 700),
+              (_) async {
+            try {
+              // getStatistics() returns one Statistics per stream; the first
+              // carries the processed output time (ms).
+              final stats = await session.getStatistics();
+              final t = stats.isNotEmpty ? stats.first.getTime() : 0;
+              if (capMs > 0 && t > 0) {
+                onProgress((t / capMs).clamp(0.0, 0.95));
+              }
+            } catch (_) {}
+          });
+        }
+        try {
+          final code = await session.getReturnCode().timeout(
+                const Duration(minutes: 8),
+                onTimeout: () {
+                  try {
+                    FFmpegKit.cancel(session.getSessionId());
+                  } catch (_) {}
+                  throw TimeoutException('mergeLiveGrid exceeded 8 min');
+                },
+              );
+          if (ReturnCode.isSuccess(code) &&
+              await File(outputPath).exists() &&
+              await File(outputPath).length() > 0) {
+            return true;
+          }
+        } catch (e) {
+          print('FFmpeg: merge session failed/timed out: $e');
+        } finally {
+          progressTimer?.cancel();
         }
         final logs = (await session.getAllLogsAsString()) ?? '';
         print('FFmpeg: merge attempt failed ($enc): '
@@ -186,16 +264,15 @@ class FFmpegService {
   /// Fast container-level trim of the first [seconds] of a video (stream copy,
   /// no re-encode — instant even for large recordings).
   Future<bool> trimVideoCopy(String inputPath, String outputPath, int seconds) async {
-    if (_isProcessing) return false;
+    await _acquire(stealAfter: const Duration(seconds: 4));
     _isProcessing = true;
     try {
       // Try a copy first (fast, exact bitrate). Some encodings shift keyframes
       // slightly — acceptable for the in-app preview portion.
       final command =
           '-y -ss 0 -i "$inputPath" -t $seconds -c copy -movflags +faststart "$outputPath"';
-      final session = await FFmpegKit.execute(command);
-      final code = await session.getReturnCode();
-      return ReturnCode.isSuccess(code) && await File(outputPath).exists() && await File(outputPath).length() > 0;
+      final ok = await _runSession(command, const Duration(minutes: 4));
+      return ok && await File(outputPath).exists() && await File(outputPath).length() > 0;
     } catch (e) {
       print('FFmpeg: trimVideoCopy failed: $e');
       return false;
@@ -206,7 +283,7 @@ class FFmpegService {
 
   /// Re-encode trim fallback (slower, always produces a valid MP4).
   Future<bool> trimVideoReencode(String inputPath, String outputPath, int seconds) async {
-    if (_isProcessing) return false;
+    await _acquire();
     _isProcessing = true;
     try {
       final encoders = ['libopenh264', 'libx264', 'mpeg4'];
@@ -214,9 +291,8 @@ class FFmpegService {
         final command = '-y -ss 0 -i "$inputPath" -t $seconds '
             '-c:v $enc -preset ultrafast -b:v 1200k -c:a aac -b:a 96k '
             '-movflags +faststart "$outputPath"';
-        final session = await FFmpegKit.execute(command);
-        final code = await session.getReturnCode();
-        if (ReturnCode.isSuccess(code) && await File(outputPath).exists()) {
+        if (await _runSession(command, const Duration(minutes: 6)) &&
+            await File(outputPath).exists()) {
           return true;
         }
       }
@@ -232,20 +308,19 @@ class FFmpegService {
   /// Grabs a poster frame from a video for the recordings grid.
   Future<String?> videoSnapshot(String videoPath, String outputPath,
       {int atSecond = 1}) async {
-    if (_isProcessing) return null;
+    await _acquire(stealAfter: const Duration(seconds: 4));
     _isProcessing = true;
     try {
       final command =
           '-y -ss $atSecond -i "$videoPath" -frames:v 1 -q:v 5 "$outputPath"';
-      final session = await FFmpegKit.execute(command);
-      final code = await session.getReturnCode();
-      if (ReturnCode.isSuccess(code) && await File(outputPath).exists()) {
+      if (await _runSession(command, const Duration(minutes: 1)) &&
+          await File(outputPath).exists()) {
         return outputPath;
       }
       // Retry at 0s in case the video is shorter than 1s.
-      final retry = await FFmpegKit.execute(
-          '-y -ss 0 -i "$videoPath" -frames:v 1 -q:v 5 "$outputPath"');
-      if (ReturnCode.isSuccess(await retry.getReturnCode()) &&
+      if (await _runSession(
+              '-y -ss 0 -i "$videoPath" -frames:v 1 -q:v 5 "$outputPath"',
+              const Duration(minutes: 1)) &&
           await File(outputPath).exists()) {
         return outputPath;
       }
@@ -260,11 +335,7 @@ class FFmpegService {
 
   /// Applies basic noise reduction to an audio file
   Future<String?> applyNoiseReduction(String inputPath) async {
-    if (_isProcessing) {
-      print("FFmpeg: Already processing another session. Ignoring.");
-      return null;
-    }
-    
+    await _acquire();
     _isProcessing = true;
     try {
       final directory = await getTemporaryDirectory();
@@ -297,11 +368,7 @@ class FFmpegService {
 
   /// Mixes voice recording with a background music track
   Future<String?> mixBackgroundMusic(String voicePath, String musicPath, {double musicVolume = 0.2}) async {
-    if (_isProcessing) {
-      print("FFmpeg: Already processing another session. Ignoring.");
-      return null;
-    }
-
+    await _acquire();
     _isProcessing = true;
     try {
       final directory = await getTemporaryDirectory();
@@ -334,8 +401,7 @@ class FFmpegService {
 
   /// Extreme compression for Base64 storage (32kbps mono)
   Future<String?> compressAudio(String inputPath) async {
-    if (_isProcessing) return null;
-
+    await _acquire();
     _isProcessing = true;
     try {
       final directory = await getTemporaryDirectory();

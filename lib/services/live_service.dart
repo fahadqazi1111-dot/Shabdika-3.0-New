@@ -16,7 +16,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' show max;
+import 'dart:math' show max, min;
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -490,8 +490,9 @@ class LiveService {
   /// (chunks / chunks_full / expected) used by the waiting processor.
   Future<Map<String, dynamic>> recordingStatus(String sessionId) async {
     try {
-      final res = await _sb.rpc('live_recording_poll',
-          params: {'p_session_id': sessionId});
+      final res = await _sb
+          .rpc('live_recording_poll', params: {'p_session_id': sessionId})
+          .timeout(const Duration(seconds: 12));
       if (res is Map) return Map<String, dynamic>.from(res);
     } catch (e) {
       debugPrint('LiveService.recordingStatus: $e');
@@ -519,13 +520,14 @@ class LiveService {
       'p_audio_only': audioOnly,
       'p_full_file_url': fullFileUrl,
       'p_full_duration_seconds': fullDurationSeconds,
-    });
+    }).timeout(const Duration(seconds: 20));
   }
 
   Future<LiveRecordingClaim?> recordingClaim(String sessionId) async {
     try {
-      final res = await _sb.rpc('live_recording_claim',
-          params: {'p_session_id': sessionId});
+      final res = await _sb
+          .rpc('live_recording_claim', params: {'p_session_id': sessionId})
+          .timeout(const Duration(seconds: 20));
       if (res is Map && res['ok'] == true) {
         return LiveRecordingClaim.fromMap(Map<String, dynamic>.from(res));
       }
@@ -552,13 +554,15 @@ class LiveService {
       'p_file_size': fileSize,
       'p_youtube_video_id': youtubeVideoId,
       'p_youtube_url': youtubeUrl,
-    });
+    }).timeout(const Duration(seconds: 20));
   }
 
   Future<void> recordingFail(String sessionId, String error) async {
     try {
-      await _sb.rpc('live_recording_fail',
-          params: {'p_session_id': sessionId, 'p_error': error});
+      await _sb
+          .rpc('live_recording_fail',
+              params: {'p_session_id': sessionId, 'p_error': error})
+          .timeout(const Duration(seconds: 12));
     } catch (e) {
       debugPrint('LiveService.recordingFail: $e');
     }
@@ -627,135 +631,23 @@ class LiveService {
 
   // ── Recording pipeline (device side) ──────────────────────────────────────
   //
-  // LOCAL pipeline — no external recording service:
-  //   0. the processor also submits its own clip (it may still be recording)
-  //   1. wait (bounded) for the other hosts' clips to arrive
-  //   2. claim → download every host clip
-  //   3. merge into the host grid with FFmpeg — the clips are raw camera/mic
-  //      captures, so the result is a clean, perfectly synced discussion
-  //      video with zero UI elements
+  //
+  // LOCAL pipeline — no external recording service. The processor's own clip
+  // is collected FIRST and the pipeline ALWAYS saves something as long as one
+  // usable clip exists — a single-host session never waits for anybody:
+  //   0. the processor submits its own clip (awaiting the room-side upload
+  //      job instead of racing it)
+  //   1. a short grace window for the other hosts' clips (never a blocker)
+  //   2. claim → download the clips that exist (with byte progress)
+  //   3. one clip → fast stream-copy trim; several clips → grid merge,
+  //      falling back to the main host's own clip if the merge fails
   //   4. thumbnail → Supabase upload → live_recording_complete
   //   5. optional full-episode merge → YouTube upload
-
-  /// Upload jobs in flight (one per session — the recorder stop is idempotent
-  /// and the job may be triggered from the room AND the processor).
-  final Set<String> _chunkJobs = {};
-
-  /// Stops the local recorder (if still running), uploads this device's clip
-  /// and registers it as a recording chunk. When YouTube uploads are enabled
-  /// the FULL clip is uploaded afterwards as well. Returns the storage paths
-  /// that were created (used for best-effort cleanup later).
-  Future<List<String>> submitMyChunk(
-    String sessionId, {
-    required int offsetMs,
-    required bool cameraOn,
-  }) async {
-    if (!_chunkJobs.add(sessionId)) return const [];
-    final storagePaths = <String>[];
-    try {
-      final file = await LiveChunkRecorder.instance.stopAndCollect();
-      if (file == null) {
-        debugPrint('submitMyChunk: no usable clip on this device');
-        return storagePaths;
-      }
-      final cfg = await loadConfig();
-      final fullSeconds =
-          await FFmpegService().probeDurationSeconds(file.path);
-      debugPrint('submitMyChunk: clip ${fullSeconds}s, offset ${offsetMs}ms');
-
-      final tmp = await getTemporaryDirectory();
-      // How much of this clip falls inside the admin-configured in-app window.
-      int keepSeconds = 0;
-      if (fullSeconds > 0) {
-        if (fullSeconds <= cfg.recordingInAppSeconds) {
-          keepSeconds = fullSeconds;
-        } else {
-          keepSeconds = cfg.recordingInAppSeconds - (offsetMs / 1000).floor();
-        }
-      }
-
-      String? keepUrl;
-      int keepSize = 0;
-      if (keepSeconds > 0) {
-        File keep = file;
-        if (keepSeconds < fullSeconds) {
-          final trimmed =
-              File('${tmp.path}/live_keep_${sessionId}_$offsetMs.mp4');
-          var ok = await FFmpegService()
-              .trimVideoCopy(file.path, trimmed.path, keepSeconds);
-          if (!ok) {
-            ok = await FFmpegService()
-                .trimVideoReencode(file.path, trimmed.path, keepSeconds);
-          }
-          if (ok && await trimmed.exists() && await trimmed.length() > 0) {
-            keep = trimmed;
-          }
-        }
-        try {
-          keepUrl = await SupabaseService.instance.uploadMedia(
-            file: keep,
-            path: 'live_recordings/chunks/$sessionId',
-            bucket: 'post_media',
-            onStatus: (_) {},
-          );
-          keepSize = keep.lengthSync();
-          storagePaths.add(_storagePathOf(keepUrl));
-          await recordingChunkSubmit(
-            sessionId,
-            offsetMs: offsetMs,
-            durationSeconds: keepSeconds,
-            fileUrl: keepUrl,
-            fileSize: keepSize,
-            audioOnly: !cameraOn,
-          );
-          debugPrint('submitMyChunk: in-app clip registered ($keepSeconds s)');
-        } catch (e) {
-          debugPrint('submitMyChunk: in-app clip upload failed: $e');
-        }
-      }
-
-      // Full clip — only needed for the YouTube episode.
-      if (cfg.youtubeEnabled && keepSeconds != fullSeconds) {
-        try {
-          final fullUrl = await SupabaseService.instance.uploadMedia(
-            file: file,
-            path: 'live_recordings/full/$sessionId',
-            bucket: 'post_media',
-            onStatus: (_) {},
-          );
-          storagePaths.add(_storagePathOf(fullUrl));
-          await recordingChunkSubmit(
-            sessionId,
-            offsetMs: offsetMs,
-            durationSeconds: keepSeconds > 0 ? keepSeconds : fullSeconds,
-            fileUrl: keepUrl ?? '',
-            fileSize: keepSize,
-            audioOnly: !cameraOn,
-            fullFileUrl: fullUrl,
-            fullDurationSeconds: fullSeconds,
-          );
-          debugPrint('submitMyChunk: full clip registered for YouTube');
-        } catch (e) {
-          debugPrint('submitMyChunk: full clip upload failed: $e');
-        }
-      }
-    } catch (e) {
-      debugPrint('submitMyChunk: $e');
-    } finally {
-      _chunkJobs.remove(sessionId);
-    }
-    return storagePaths;
-  }
-
-  /// `…/object/public/<bucket>/<path>` → `<path>` (for storage cleanup).
-  String _storagePathOf(String publicUrl) {
-    final m = RegExp(r'/object/public/[^/]+/(.+)').firstMatch(publicUrl);
-    return m?.group(1) ?? publicUrl;
-  }
 
   /// The full post-live processing. [ownChunk] makes the processor submit its
   /// own clip first (the main host usually is still recording when the
   /// pipeline starts). [onProgress] receives 0..100 plus a status line.
+
   Future<bool> processRecording(
     String sessionId, {
     void Function(int progress, String status)? onProgress,
@@ -770,47 +662,80 @@ class LiveService {
     try {
       final tmp = await getTemporaryDirectory();
 
-      // 0) Make sure our own clip is in (2).
+      // 0) Make sure OUR clip is in (2). The room-side upload job (if it is
+      //    already running) is awaited, not raced — the main host's clip is
+      //    guaranteed to be registered before anything else is decided.
       if (ownChunk != null) {
         onProgress?.call(2, 'Collecting your clip…');
-        await submitMyChunk(
-          sessionId,
-          offsetMs: ownChunk.offsetMs,
-          cameraOn: ownChunk.cameraOn,
-        );
+        final inflight = _chunkJobs[sessionId];
+        if (inflight != null) {
+          onProgress?.call(3, 'Uploading your clip…');
+          try {
+            await inflight.timeout(const Duration(minutes: 4),
+                onTimeout: () => const <String>[]);
+          } catch (_) {}
+        } else {
+          await submitMyChunk(sessionId,
+                  offsetMs: ownChunk.offsetMs, cameraOn: ownChunk.cameraOn)
+              .timeout(const Duration(minutes: 5), onTimeout: () => <String>[]);
+        }
       }
 
-      // 1) Wait for the other hosts' clips (2 → 10). The poll's `expected`
-      //    count only includes hosts that can still deliver their clip
-      //    (chunks already in + hosts still on stage without a chunk), so
-      //    hosts that left early or crashed never stall the pipeline. A 30 s
-      //    ceiling keeps the wait bounded in every case.
-      final deadline = DateTime.now().add(const Duration(seconds: 30));
-      onProgress?.call(4, 'Collecting host clips…');
-      while (DateTime.now().isBefore(deadline)) {
+      // 1) SHORT grace window for the other hosts' clips (4 → 9). The saved
+      //    video never depends on them: hosts that crashed, left early or
+      //    are on slow connections cannot block or stall the recording.
+      onProgress?.call(4, 'Checking host clips…');
+      final graceDeadline = DateTime.now().add(const Duration(seconds: 15));
+      while (DateTime.now().isBefore(graceDeadline)) {
         final st = await recordingStatus(sessionId);
         final expected = max(((st['expected'] as num?)?.toInt() ?? 1), 1);
         final have = (st['chunks'] as num?)?.toInt() ?? 0;
         final status = (st['status'] ?? '').toString();
-        if (have >= expected || status == 'processing' || status == 'failed') {
+        if (have >= expected ||
+            (have > 0 && status != 'recording') ||
+            status == 'processing' ||
+            status == 'failed') {
           break;
         }
-        onProgress?.call(4, have > 0
-            ? 'Waiting for host clips ($have of $expected received)…'
-            : 'Waiting for host clips…');
+        final left = graceDeadline.difference(DateTime.now()).inSeconds;
+        onProgress?.call(min(9, 4 + ((15 - left) ~/ 3)),
+            have > 0
+                ? 'Waiting for host clips ($have of $expected received)…'
+                : 'Waiting for host clips…');
         await Future.delayed(const Duration(seconds: 3));
       }
 
-      // 2) Claim + download every host clip (10 → 40).
-      final claim = await recordingClaim(sessionId);
+      // 2) Claim + download every clip that exists (10 → 40).
+      var claim = await recordingClaim(sessionId);
       if (claim == null) {
+        // A previous attempt may have marked the session 'failed' — the
+        // upgraded claim RPC accepts a retry while nothing is saved yet.
         final st = await recordingStatus(sessionId);
         final status = (st['status'] ?? '').toString();
-        return fail(status == 'saved'
-            ? 'This recording was already saved'
-            : 'Recording could not be claimed');
+        if (status == 'saved') {
+          onProgress?.call(100, 'This recording was already saved');
+          return true;
+        }
+        claim = await recordingClaim(sessionId);
+        if (claim == null) {
+          return fail(status == 'saved'
+              ? 'This recording was already saved'
+              : 'Recording could not be claimed');
+        }
       }
-      final usableAll = claim.chunks.where((c) => c.fileUrl.isNotEmpty).toList();
+      var usableAll = claim.chunks.where((c) => c.fileUrl.isNotEmpty).toList();
+
+      // Last resort: nothing registered yet but this device captured a clip —
+      // hand it in right now (one more upload attempt) and re-claim.
+      if (usableAll.isEmpty && ownChunk != null) {
+        onProgress?.call(10, 'Retrying your clip upload…');
+        await submitMyChunk(sessionId,
+                offsetMs: ownChunk.offsetMs, cameraOn: ownChunk.cameraOn)
+            .timeout(const Duration(minutes: 5), onTimeout: () => <String>[]);
+        await recordingClaim(sessionId);
+        claim = await recordingClaim(sessionId) ?? claim;
+        usableAll = claim.chunks.where((c) => c.fileUrl.isNotEmpty).toList();
+      }
       if (usableAll.isEmpty) {
         return fail('No host clips were received for this recording');
       }
@@ -832,18 +757,28 @@ class LiveService {
       }
 
       final localPaths = <String>[];
-      try {
-        for (var i = 0; i < usable.length; i++) {
-          final c = usable[i];
-          onProgress?.call(
-              10 + (i * 30 ~/ usable.length), 'Downloading ${c.name}…');
-          final dest = File(
-              '${tmp.path}/live_dl_${sessionId}_$i.${c.audioOnly ? "m4a" : "mp4"}');
-          await _downloadTo(c.fileUrl, dest);
+      for (var i = 0; i < usable.length;) {
+        final c = usable[i];
+        onProgress?.call(
+            10 + (i * 28 ~/ usable.length), 'Downloading ${c.name}…');
+        final dest = File(
+            '${tmp.path}/live_dl_${sessionId}_$i.${c.audioOnly ? "m4a" : "mp4"}');
+        try {
+          await _downloadTo(c.fileUrl, dest,
+              onProgress: (frac) => onProgress?.call(
+                  10 + ((i + frac) * 28 ~/ usable.length),
+                  'Downloading ${c.name}…'));
           localPaths.add(dest.path);
+          i++;
+        } catch (e) {
+          // A clip that fails to download is dropped, not fatal — as long as
+          // one clip survives, the recording is still saved.
+          usable.removeAt(i);
+          debugPrint('processRecording: dropped ${c.name}: $e');
+          if (usable.isEmpty) {
+            return fail('Could not download a host clip: $e');
+          }
         }
-      } catch (e) {
-        return fail('Could not download a host clip: $e');
       }
 
       // The in-app window — never longer than what the hosts actually cover.
@@ -855,50 +790,76 @@ class LiveService {
       }
       if (maxSpan > 0 && maxSpan < keepSeconds) keepSeconds = maxSpan;
 
-      // 3) Merge into the grid (40 → 65).
-      onProgress?.call(40, 'Building your recording…');
+      // 3) Produce the final video (40 → 65). One A/V clip → fast stream-copy
+      //    trim (no merge) — a single-host session always finishes. Several
+      //    clips → grid merge; if that fails, fall back to the main host's
+      //    own clip so the recording is ALWAYS saved.
       final merged = File('${tmp.path}/live_merged_$sessionId.mp4');
-      final inputs = <LiveChunkInput>[];
-      for (var i = 0; i < usable.length; i++) {
-        inputs.add(LiveChunkInput(
-          path: localPaths[i],
-          offsetSec: usable[i].offsetMs / 1000.0,
-          audioOnly: usable[i].audioOnly,
-        ));
-      }
-      final mergedOk = await FFmpegService().mergeLiveGrid(
-          chunks: inputs, outputPath: merged.path, maxSeconds: keepSeconds);
-      if (!mergedOk) return fail('The recording could not be merged');
+      final avIdx = usable.indexWhere((c) => !c.audioOnly);
+      LiveRecordingChunk fallbackClip =
+          avIdx >= 0 ? usable[avIdx] : usable.first;
 
-      // 4) Thumbnail + upload (65 → 85).
+      if (usable.length == 1 && !usable.first.audioOnly) {
+        onProgress?.call(40, 'Building your recording…');
+        final ok = await FFmpegService()
+                .trimVideoCopy(localPaths.first, merged.path, keepSeconds) ||
+            await FFmpegService()
+                .trimVideoReencode(localPaths.first, merged.path, keepSeconds);
+        if (!ok) return fail('The recording could not be prepared');
+      } else {
+        onProgress?.call(40, 'Building your recording…');
+        final inputs = <LiveChunkInput>[];
+        for (var i = 0; i < usable.length; i++) {
+          inputs.add(LiveChunkInput(
+            path: localPaths[i],
+            offsetSec: usable[i].offsetMs / 1000.0,
+            audioOnly: usable[i].audioOnly,
+          ));
+        }
+        final mergedOk = await FFmpegService().mergeLiveGrid(
+            chunks: inputs,
+            outputPath: merged.path,
+            maxSeconds: keepSeconds,
+            onProgress: (f) => onProgress
+                ?.call(40 + (f * 25).round(), 'Building your recording…'));
+        if (!mergedOk) {
+          // Grid merge failed — save the main host's own video instead of
+          // failing the recording outright.
+          onProgress?.call(45, 'Merging failed — saving your camera…');
+          final fbPath = localPaths[usable.indexOf(fallbackClip)];
+          final ok = await FFmpegService()
+                  .trimVideoCopy(fbPath, merged.path, keepSeconds) ||
+              await FFmpegService()
+                  .trimVideoReencode(fbPath, merged.path, keepSeconds);
+          if (!ok) return fail('The recording could not be merged');
+          debugPrint('processRecording: grid merge failed — saved the '
+              'fallback clip from ${fallbackClip.name}');
+        }
+      }
+
+      // 4) Thumbnail + upload (65 → 92).
       onProgress?.call(65, 'Saving recording…');
       String? thumbUrl;
       try {
         final thumb = await FFmpegService().videoSnapshot(
             merged.path, '${tmp.path}/live_thumb_$sessionId.jpg');
         if (thumb != null) {
-          thumbUrl = await SupabaseService.instance.uploadMedia(
-            file: File(thumb),
-            path: 'covers',
-            bucket: 'post_media',
-            onStatus: (_) {},
-          );
+          thumbUrl = await _uploadToStorage(File(thumb), 'covers');
         }
       } catch (e) {
         debugPrint('thumbnail: $e');
       }
 
+      final uploadMb = (merged.lengthSync() / (1024 * 1024)).round();
       String? videoUrl;
       try {
-        videoUrl = await SupabaseService.instance.uploadMedia(
-          file: merged,
-          path: 'live_recordings',
-          bucket: 'post_media',
-          onStatus: (_) {},
-        );
+        onProgress?.call(70,
+            'Uploading recording ($uploadMb MB) — this can take a few minutes');
+        videoUrl = await _uploadToStorage(merged, 'live_recordings');
       } catch (e) {
         return fail('Could not save the recording: $e');
       }
+      onProgress?.call(92, 'Finishing up…');
 
       // 5) Full episode → YouTube (85 → 98).
       String? ytVideoId;
@@ -962,7 +923,8 @@ class LiveService {
     }
   }
 
-  Future<void> _downloadTo(String url, File dest) async {
+  Future<void> _downloadTo(String url, File dest,
+      {void Function(double fraction)? onProgress}) async {
     if (await dest.exists()) await dest.delete();
     final client = http.Client();
     try {
@@ -971,10 +933,23 @@ class LiveService {
       if (res.statusCode >= 300) {
         throw Exception('download failed (${res.statusCode})');
       }
+      final total = res.contentLength;
+      int received = 0;
       final sink = dest.openWrite();
       try {
-        await for (final chunk in res.stream) {
+        // A stalled connection used to hang the pipeline forever — no event
+        // for 45 s aborts the download (the clip is dropped, not fatal).
+        await for (final chunk
+            in res.stream.timeout(const Duration(seconds: 45),
+                onTimeout: (EventSink<List<int>> esink) {
+          esink.addError(Exception('download stalled'));
+          esink.close();
+        })) {
+          received += chunk.length;
           sink.add(chunk);
+          if (onProgress != null && total != null && total > 0) {
+            onProgress(received / total);
+          }
         }
       } finally {
         await sink.flush();
