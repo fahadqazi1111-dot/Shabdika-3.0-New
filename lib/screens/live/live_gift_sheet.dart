@@ -288,7 +288,7 @@ class _LiveGiftSheetState extends State<LiveGiftSheet> {
                         : Text(
                             _selected == null
                                 ? 'Choose a gift'
-                                : 'Send ${_selected!.emoji} ${_selected!.name} ($_recipient)',
+                                : 'Send ${_selected!.emoji} ${_selected!.name} to ${_recipient!.name}',
                             style: GoogleFonts.dmSans(
                                 fontSize: 14, fontWeight: FontWeight.w800),
                           ),
