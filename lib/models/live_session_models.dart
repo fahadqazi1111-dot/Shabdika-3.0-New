@@ -1,0 +1,273 @@
+// ═══════════════════════════════════════════════════════════════════════════
+// Shabdika 3.0 — LIVE feature models (multi-host video live + recordings)
+//
+// Backed by the live_sessions / live_session_hosts / live_comments /
+// live_invites tables (migration 20261209000001_shabdika_30_live.sql).
+// ═══════════════════════════════════════════════════════════════════════════
+
+class LiveConfig {
+  final bool enabled;
+  final int maxHosts;
+  final int recordingInAppSeconds;
+  final bool youtubeEnabled;
+
+  const LiveConfig({
+    required this.enabled,
+    required this.maxHosts,
+    required this.recordingInAppSeconds,
+    required this.youtubeEnabled,
+  });
+
+  factory LiveConfig.fromMap(Map<String, dynamic> m) => LiveConfig(
+        enabled: m['enabled'] == true,
+        maxHosts: (m['max_hosts'] as num?)?.toInt() ?? 4,
+        recordingInAppSeconds: (m['recording_in_app_seconds'] as num?)?.toInt() ?? 300,
+        youtubeEnabled: m['youtube_enabled'] == true,
+      );
+
+  static const fallback = LiveConfig(
+      enabled: true, maxHosts: 4, recordingInAppSeconds: 300, youtubeEnabled: false);
+}
+
+class LiveSession {
+  final String id;
+  final String title;
+  final String hostUid;
+  final String hostName;
+  final String? hostImage;
+  final String status; // live | ended
+  final int viewerCount;
+  final int peakViewers;
+  final int likesCount;
+  final int commentsCount;
+  final int giftCoins;
+  final String recordingStatus;
+  final String? recordingError;
+  final int? recordingDurationSeconds;
+  final DateTime? recordingStartedAt;
+  final String youtubeStatus;
+  final String? youtubeUrl;
+  final String? videoUrl;
+  final String? thumbnailUrl;
+  final DateTime? startedAt;
+  final DateTime? endedAt;
+
+  const LiveSession({
+    required this.id,
+    required this.title,
+    required this.hostUid,
+    required this.hostName,
+    this.hostImage,
+    required this.status,
+    this.viewerCount = 0,
+    this.peakViewers = 0,
+    this.likesCount = 0,
+    this.commentsCount = 0,
+    this.giftCoins = 0,
+    this.recordingStatus = 'none',
+    this.recordingError,
+    this.recordingDurationSeconds,
+    this.recordingStartedAt,
+    this.youtubeStatus = 'none',
+    this.youtubeUrl,
+    this.videoUrl,
+    this.thumbnailUrl,
+    this.startedAt,
+    this.endedAt,
+  });
+
+  bool get isLive => status == 'live';
+  bool get hasSavedRecording => recordingStatus == 'saved' && videoUrl != null;
+  bool get hasFullEpisode =>
+      youtubeStatus == 'done' && (youtubeUrl?.isNotEmpty ?? false);
+
+  static DateTime? _ts(dynamic v) =>
+      v == null ? null : DateTime.tryParse(v.toString())?.toLocal();
+
+  factory LiveSession.fromMap(Map<String, dynamic> d) => LiveSession(
+        id: d['id'].toString(),
+        title: (d['title'] as String?) ?? 'Live',
+        hostUid: (d['host_uid'] as String?) ?? '',
+        hostName: (d['host_name'] as String?) ?? 'Writer',
+        hostImage: d['host_image'] as String?,
+        status: (d['status'] as String?) ?? 'live',
+        viewerCount: (d['viewer_count'] as num?)?.toInt() ?? 0,
+        peakViewers: (d['peak_viewers'] as num?)?.toInt() ?? 0,
+        likesCount: (d['likes_count'] as num?)?.toInt() ?? 0,
+        commentsCount: (d['comments_count'] as num?)?.toInt() ?? 0,
+        giftCoins: (d['gift_coins'] as num?)?.toInt() ?? 0,
+        recordingStatus: (d['recording_status'] as String?) ?? 'none',
+        recordingError: d['recording_error'] as String?,
+        recordingDurationSeconds:
+            (d['recording_duration_seconds'] as num?)?.toInt(),
+        recordingStartedAt: _ts(d['recording_started_at']),
+        youtubeStatus: (d['youtube_status'] as String?) ?? 'none',
+        youtubeUrl: d['youtube_url'] as String?,
+        videoUrl: d['video_url'] as String?,
+        thumbnailUrl: d['thumbnail_url'] as String?,
+        startedAt: _ts(d['started_at']),
+        endedAt: _ts(d['ended_at']),
+      );
+}
+
+class LiveHost {
+  final String sessionId;
+  final String uid;
+  final String name;
+  final String? image;
+  final bool isMain;
+  final bool cameraOn;
+  final bool micOn;
+  final String streamId;
+  final DateTime joinedAt;
+
+  const LiveHost({
+    required this.sessionId,
+    required this.uid,
+    required this.name,
+    this.image,
+    required this.isMain,
+    this.cameraOn = true,
+    this.micOn = true,
+    required this.streamId,
+    required this.joinedAt,
+  });
+
+  factory LiveHost.fromMap(Map<String, dynamic> d) => LiveHost(
+        sessionId: d['session_id'].toString(),
+        uid: (d['uid'] as String?) ?? '',
+        name: (d['name'] as String?) ?? 'Writer',
+        image: d['image'] as String?,
+        isMain: d['is_main'] == true,
+        cameraOn: d['camera_on'] != false,
+        micOn: d['mic_on'] != false,
+        streamId: (d['stream_id'] as String?) ?? '',
+        joinedAt: DateTime.tryParse(d['joined_at']?.toString() ?? '')?.toLocal() ??
+            DateTime.now(),
+      );
+}
+
+/// One row of the live chat rail. [kind] distinguishes plain chat from a gift
+/// event (which drives the animated gift banner/overlay in the room).
+class LiveComment {
+  final int id;
+  final String sessionId;
+  final String kind; // chat | gift
+  final String uid;
+  final String name;
+  final String? image;
+  final String content;
+  final String? recipientUid;
+  final String? recipientName;
+  final String? giftName;
+  final String? giftEmoji;
+  final String? giftAnimation;
+  final int coins;
+  final DateTime createdAt;
+
+  const LiveComment({
+    required this.id,
+    required this.sessionId,
+    required this.kind,
+    required this.uid,
+    required this.name,
+    this.image,
+    required this.content,
+    this.recipientUid,
+    this.recipientName,
+    this.giftName,
+    this.giftEmoji,
+    this.giftAnimation,
+    this.coins = 0,
+    required this.createdAt,
+  });
+
+  bool get isGift => kind == 'gift';
+
+  factory LiveComment.fromMap(Map<String, dynamic> d) => LiveComment(
+        id: (d['id'] as num?)?.toInt() ?? 0,
+        sessionId: d['session_id'].toString(),
+        kind: (d['kind'] as String?) ?? 'chat',
+        uid: (d['uid'] as String?) ?? '',
+        name: (d['name'] as String?) ?? 'Writer',
+        image: d['image'] as String?,
+        content: (d['content'] as String?) ?? '',
+        recipientUid: d['recipient_uid'] as String?,
+        recipientName: d['recipient_name'] as String?,
+        giftName: d['gift_name'] as String?,
+        giftEmoji: d['gift_emoji'] as String?,
+        giftAnimation: d['gift_animation'] as String?,
+        coins: (d['coins'] as num?)?.toInt() ?? 0,
+        createdAt: DateTime.tryParse(d['created_at']?.toString() ?? '')?.toLocal() ??
+            DateTime.now(),
+      );
+}
+
+class LiveInvite {
+  final String id;
+  final String sessionId;
+  final String inviteeUid;
+  final String inviteeName;
+  final String? inviteeImage;
+  final String inviterUid;
+  final String status; // pending | accepted | declined | expired
+  final DateTime createdAt;
+
+  const LiveInvite({
+    required this.id,
+    required this.sessionId,
+    required this.inviteeUid,
+    required this.inviteeName,
+    this.inviteeImage,
+    required this.inviterUid,
+    required this.status,
+    required this.createdAt,
+  });
+
+  bool get isPending => status == 'pending';
+
+  factory LiveInvite.fromMap(Map<String, dynamic> d) => LiveInvite(
+        id: d['id'].toString(),
+        sessionId: d['session_id'].toString(),
+        inviteeUid: (d['invitee_uid'] as String?) ?? '',
+        inviteeName: (d['invitee_name'] as String?) ?? 'Writer',
+        inviteeImage: d['invitee_image'] as String?,
+        inviterUid: (d['inviter_uid'] as String?) ?? '',
+        status: (d['status'] as String?) ?? 'pending',
+        createdAt: DateTime.tryParse(d['created_at']?.toString() ?? '')?.toLocal() ??
+            DateTime.now(),
+      );
+}
+
+/// Result of the server-side recording claim — everything the device needs to
+/// download, trim, upload and (optionally) push the full recording to YouTube.
+class LiveRecordingClaim {
+  final String fileUrl;
+  final int fullDurationSeconds;
+  final int inAppSeconds;
+  final bool youtubeUpload;
+  final String youtubePrivacy;
+  final String title;
+  final String hostName;
+
+  const LiveRecordingClaim({
+    required this.fileUrl,
+    required this.fullDurationSeconds,
+    required this.inAppSeconds,
+    required this.youtubeUpload,
+    required this.youtubePrivacy,
+    required this.title,
+    required this.hostName,
+  });
+
+  factory LiveRecordingClaim.fromMap(Map<String, dynamic> m) =>
+      LiveRecordingClaim(
+        fileUrl: (m['file_url'] as String?) ?? '',
+        fullDurationSeconds: (m['full_duration_seconds'] as num?)?.toInt() ?? 0,
+        inAppSeconds: (m['in_app_seconds'] as num?)?.toInt() ?? 300,
+        youtubeUpload: m['youtube_upload'] == true,
+        youtubePrivacy: (m['youtube_privacy'] as String?) ?? 'unlisted',
+        title: (m['title'] as String?) ?? 'Live',
+        hostName: (m['host_name'] as String?) ?? 'Writer',
+      );
+}

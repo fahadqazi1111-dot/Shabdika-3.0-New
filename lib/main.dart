@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'services/auth_service.dart';
 import 'services/supabase_service.dart';
+import 'services/live_service.dart'; // Shabdika 3.0 — YouTube OAuth deep link
 import 'package:google_fonts/google_fonts.dart';
 import 'screens/auth_screen.dart';
 import 'screens/home_screen.dart';
@@ -393,6 +394,29 @@ class _AppBootstrapState extends State<AppBootstrap> with WidgetsBindingObserver
   void _handleDeepLink(Uri uri) async {
     final nav = ShabkadaApp.navigatorKey.currentState;
     if (nav == null) return;
+
+    // Shabdika 3.0 — YouTube OAuth redirect (Admin → Live Management →
+    // Connect YouTube): shabdika://youtube-oauth?code=...&scope=...
+    if (uri.scheme == 'shabdika' && uri.host == 'youtube-oauth') {
+      final code = uri.queryParameters['code'];
+      if (code != null && code.isNotEmpty) {
+        final reqId = await LiveService.instance.exchangeYouTubeCode(code);
+        if (reqId != null) {
+          // Poll the server-side exchange a few times; the admin Live page is
+          // also polling status, this just shortens the feedback loop.
+          for (int i = 0; i < 10; i++) {
+            await Future.delayed(const Duration(milliseconds: 800));
+            final (ok, err) =
+                await LiveService.instance.pollYouTubeExchange(reqId);
+            if (ok || (err != null && err.isNotEmpty)) {
+              debugPrint('YouTube OAuth exchange: ok=$ok err=$err');
+              break;
+            }
+          }
+        }
+      }
+      return;
+    }
 
     // Custom scheme: shabdika://post/<id>  →  host='post', pathSegments=['<id>']
     // HTTPS App Link: https://shabkda-4a767.web.app/post/<id>  →  pathSegments=['post','<id>']

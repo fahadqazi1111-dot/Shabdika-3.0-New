@@ -23,7 +23,11 @@ import '../../widgets/comments_bottom_sheet.dart';
 import '../../utils/sound_util.dart';
 import '../profile/user_list_screen.dart';
 import '../post_detail_screen.dart';
-import '../audio/live_explore_screen.dart';
+import '../audio/live_explore_screen.dart' as audio_live;
+// Shabdika 3.0: Live — multi-host video live hub + header icon
+import '../live/live_explore_screen.dart';
+import '../../models/live_session_models.dart';
+import '../../services/live_service.dart';
 import '../reels/reels_viewer_screen.dart'; // Shabdika 2.0: Bytes (B-Y-T-E-S) viewer
 import 'user_search_screen.dart';
 import '../edit_post_screen.dart';
@@ -128,6 +132,9 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
   // pending requests when nothing is unread. 9+ cap in the pill.
   int _dmRequests = 0;
   int _dmUnread = 0;
+  // Shabdika 3.0 — Live header icon is hidden when the admin disables the
+  // feature; config is fetched once per screen load.
+  Future<LiveConfig>? _liveConfigFuture;
   final ChatService _chatService = ChatService.instance;
 
   // ── Shabdika 3.0 — Post of the Day + birthday celebration ──────────
@@ -381,6 +388,10 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
     _timeRefreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (mounted) setState(() {});
     });
+
+    // Shabdika 3.0 — fetch Live config once so the header Live icon can hide
+    // when the admin disables the feature.
+    _liveConfigFuture = LiveService.instance.loadConfig();
 
     // Listen for post edits, new posts, deletions, privacy changes, and blocks — applied instantly.
     SupabaseService.postUpdatedNotifier.addListener(_onPostUpdated);
@@ -755,7 +766,7 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
               subtitle: "Join rooms that are live right now",
               onTap: () {
                 Navigator.pop(context);
-                Navigator.push(context, MaterialPageRoute(builder: (_) => const LiveExploreScreen()));
+                Navigator.push(context, MaterialPageRoute(builder: (_) => const audio_live.LiveExploreScreen()));
               },
             ),
             const SizedBox(height: 14),
@@ -766,7 +777,7 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
               subtitle: "Browse all available live rooms",
               onTap: () {
                 Navigator.pop(context);
-                Navigator.push(context, MaterialPageRoute(builder: (_) => const LiveExploreScreen(allRooms: true)));
+                Navigator.push(context, MaterialPageRoute(builder: (_) => const audio_live.LiveExploreScreen(allRooms: true)));
               },
             ),
             const SizedBox(height: 14),
@@ -777,7 +788,7 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
               subtitle: "Rooms you host or participate in",
               onTap: () {
                 Navigator.pop(context);
-                Navigator.push(context, MaterialPageRoute(builder: (_) => const LiveExploreScreen(myRoomsOnly: true)));
+                Navigator.push(context, MaterialPageRoute(builder: (_) => const audio_live.LiveExploreScreen(myRoomsOnly: true)));
               },
             ),
           ],
@@ -907,6 +918,24 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
                     ),
                   ),
               ],
+            );
+          },
+        ),
+        // Shabdika 3.0: Live — multi-host video live hub (TikTok-style),
+        // placed between the notification bell and Bytes. Hidden when the
+        // admin disables the Live feature.
+        FutureBuilder<LiveConfig>(
+          future: _liveConfigFuture,
+          builder: (context, snap) {
+            final cfg = snap.data;
+            if (cfg != null && !cfg.enabled) return const SizedBox.shrink();
+            return IconButton(
+              tooltip: 'Live',
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const LiveExploreScreen()),
+              ),
+              icon: const Icon(Icons.sensors_rounded, color: AppConstants.inkColor),
             );
           },
         ),

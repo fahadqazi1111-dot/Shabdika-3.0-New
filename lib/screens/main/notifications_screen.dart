@@ -14,6 +14,7 @@ import '../home_screen.dart';
 import '../../models/user_model.dart';
 import '../../widgets/user_avatar.dart';
 import '../audio/live_room_screen.dart';
+import '../live/live_explore_screen.dart'; // Shabdika 3.0 — video live invites
 import '../../services/voice_call_service.dart';
 import '../call/voice_call_screen.dart';
 import '../../utils/app_theme.dart';
@@ -565,6 +566,12 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           // Task 66 — story replies & DM pings open the messages inbox.
           if (notification.type == 'story_reply' || notification.type == 'dm_request') {
             Navigator.push(context, MaterialPageRoute(builder: (_) => const DmListScreen()));
+            return;
+          }
+          // Shabdika 3.0 — video live co-host invitations open the Live hub,
+          // which shows the accept/decline banner (capacity is enforced by RPC).
+          if (notification.type == 'live_invite') {
+            Navigator.push(context, MaterialPageRoute(builder: (_) => const LiveExploreScreen()));
             return;
           }
           if (notification.type == 'live_room' || notification.type == 'room_invite') {

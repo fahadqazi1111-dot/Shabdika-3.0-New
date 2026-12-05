@@ -1,0 +1,1387 @@
+// ignore_for_file: deprecated_member_use, use_build_context_synchronously
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Shabdika 3.0 — LIVE room (TikTok-style multi-host video live)
+//
+//   • Up to 4 hosts on camera together (main host + invited co-hosts) —
+//     each publishes `zs_<zegoUid>` into Zego room `live_<sessionId>`;
+//     everyone plays every host stream into a 1/2/4-cell premium grid.
+//   • Viewers watch all hosts, comment in the realtime chat rail, send
+//     gifts from the existing coin economy and see TikTok-style animations.
+//   • The main host has a dedicated Record button: Zego CLOUD RECORDING
+//     mixes every host's video+audio on the server (RecordMode=2), so the
+//     saved MP4 contains the real discussion with NO app UI.
+//   • Signaling/presence: Supabase realtime (session row, host roster,
+//     comments) + viewer heartbeat RPC.
+// ═══════════════════════════════════════════════════════════════════════════
+
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show RealtimeChannel;
+import 'package:wakelock_plus/wakelock_plus.dart';
+import 'package:zego_express_engine/zego_express_engine.dart';
+
+import '../../models/live_session_models.dart';
+import '../../services/auth_service.dart';
+import '../../services/call_keep_alive.dart';
+import '../../services/coin_service.dart';
+import '../../services/live_service.dart';
+import '../../utils/camera_permission.dart';
+import '../../utils/constants.dart';
+import '../../utils/mic_permission.dart';
+import '../../widgets/live_gift_effects.dart';
+import '../../widgets/user_avatar.dart';
+import '../audio/live_room_screen.dart' show ZegoConfig;
+import 'live_gift_sheet.dart';
+import 'live_invite_sheet.dart';
+
+class LiveRoomScreen extends StatefulWidget {
+  final LiveSession session;
+  final String myUid;
+
+  const LiveRoomScreen({super.key, required this.session, required this.myUid});
+
+  @override
+  State<LiveRoomScreen> createState() => _LiveRoomScreenState();
+}
+
+class _LiveRoomScreenState extends State<LiveRoomScreen> {
+  late LiveSession _session;
+  List<LiveHost> _hosts = [];
+
+  bool get _isMainHost => _session.hostUid == widget.myUid;
+  bool get _iAmHost => _isMainHost || _hosts.any((h) => h.uid == widget.myUid);
+
+  // ── Zego state ───────────────────────────────────────────────────────────
+  bool _engineReady = false;
+  bool _publishing = false;
+  bool _cameraOn = true;
+  bool _micOn = true;
+  String? _cameraHint; // shown only after a real denial
+  Widget? _localCanvas;
+  int? _localViewId;
+  bool _previewStarted = false;
+  final Map<String, Widget> _remoteCanvases = {}; // streamId → canvas widget
+  final Map<String, int> _remoteViewIds = {}; // streamId → viewId
+
+  // ── Realtime / timers ────────────────────────────────────────────────────
+  RealtimeChannel? _sessionCh;
+  RealtimeChannel? _hostsCh;
+  RealtimeChannel? _commentsCh;
+  Timer? _heartbeat;
+  Timer? _recPoll;
+  Timer? _elapsed;
+
+  // ── Chat + gifts ─────────────────────────────────────────────────────────
+  final List<LiveComment> _comments = [];
+  final TextEditingController _chatCtrl = TextEditingController();
+  final GlobalKey<LiveGiftOverlayState> _giftOverlayKey =
+      GlobalKey<LiveGiftOverlayState>();
+  LiveGiftEvent? _lastGiftEvent;
+  DateTime _lastGiftAt = DateTime.fromMillisecondsSinceEpoch(0);
+  final ScrollController _chatScroll = ScrollController();
+  int _viewers = 0;
+
+  // ── Recording ────────────────────────────────────────────────────────────
+  bool _recordingBusy = false;
+  bool _processingRecording = false;
+
+  bool _ended = false;
+  bool _popped = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _session = widget.session;
+    _viewers = _session.viewerCount;
+    _bootstrap();
+  }
+
+  bool get _recordingActive =>
+      _session.recordingStatus == 'starting' ||
+      _session.recordingStatus == 'recording' ||
+      _session.recordingStatus == 'stopping';
+
+  Future<void> _bootstrap() async {
+    await _loadHosts();
+
+    // Everyone (hosts included) contributes to the presence count.
+    _heartbeat = Timer.periodic(
+        const Duration(seconds: 10), (_) => unawaited(_doHeartbeat()));
+    unawaited(_doHeartbeat());
+
+    // 1Hz refresh only while recording (keeps the REC timer ticking).
+    _elapsed = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && _isMainHost && _recordingActive) setState(() {});
+    });
+
+    if (!_iAmHost) {
+      await _startEngine(playOnly: true);
+    }
+    // Hosts start the engine through the permission gate in _loadHosts → _goLiveHost.
+
+    _subscribeRealtime();
+  }
+
+  Future<void> _loadHosts() async {
+    final hosts = await LiveService.instance.hosts(_session.id);
+    if (!mounted) return;
+    setState(() => _hosts = hosts);
+
+    // A user who accepted an invite while watching becomes a co-host live.
+    if (!_publishing && _iAmHost && !_engineReady && !_ended) {
+      await _goLiveHost();
+    }
+    // Make sure every other host's stream is playing.
+    for (final h in hosts) {
+      final sid = LiveService.streamForUid(h.uid);
+      if (sid != LiveService.streamForUid(widget.myUid)) {
+        _ensureRemoteCanvas(sid);
+      }
+    }
+  }
+
+  Future<void> _doHeartbeat() async {
+    if (_ended || !mounted) return;
+    final n = await LiveService.instance.heartbeat(_session.id);
+    if (mounted && n > 0 && n != _viewers) setState(() => _viewers = n);
+  }
+
+  void _subscribeRealtime() {
+    _sessionCh = LiveService.instance.subscribeSession(_session.id, (s) {
+      if (!mounted) return;
+      final wasLive = _session.isLive;
+      setState(() => _session = s);
+      if (wasLive && !s.isLive && !_ended) _onSessionEnded();
+    });
+    _hostsCh =
+        LiveService.instance.subscribeHosts(_session.id, () => _loadHosts());
+    _commentsCh = LiveService.instance.subscribeComments(_session.id, _onComment);
+  }
+
+  void _onComment(LiveComment c) {
+    if (!mounted) return;
+    setState(() {
+      _comments.add(c);
+      if (_comments.length > 80) _comments.removeRange(0, _comments.length - 80);
+    });
+    _scrollChatToBottom();
+
+    if (c.isGift) {
+      final now = DateTime.now();
+      int combo = 1;
+      if (_lastGiftEvent != null &&
+          _lastGiftEvent!.senderName == c.name &&
+          _lastGiftEvent!.emoji == (c.giftEmoji ?? '🎁') &&
+          now.difference(_lastGiftAt).inMilliseconds < 2500) {
+        combo = _lastGiftEvent!.combo + 1;
+      }
+      _lastGiftEvent = LiveGiftEvent(
+        senderName: c.name,
+        recipientName: c.recipientName ?? 'Host',
+        emoji: c.giftEmoji ?? '🎁',
+        giftName: c.giftName ?? 'Gift',
+        animation: c.giftAnimation,
+        coins: c.coins,
+        combo: combo,
+      );
+      _lastGiftAt = now;
+      _giftOverlayKey.currentState?.show(_lastGiftEvent!);
+    }
+  }
+
+  void _scrollChatToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_chatScroll.hasClients) {
+        _chatScroll.animateTo(
+          _chatScroll.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // ZEGO ENGINE
+  // ═════════════════════════════════════════════════════════════════════════
+
+  /// Permission gate + engine start for hosts (main + co-hosts).
+  Future<void> _goLiveHost() async {
+    if (_engineReady || _ended) return;
+
+    final micOk = await ensureMicPermission(context: context, feature: 'live');
+    if (!mounted || _ended) return;
+    if (!micOk) {
+      setState(() {
+        _cameraHint = 'Microphone permission is off — enable it to speak on the live.';
+      });
+      return;
+    }
+
+    final cam = await ensureCameraPermission(context: context, feature: 'live');
+    if (!mounted || _ended) return;
+    setState(() {
+      if (cam == CameraPermissionResult.granted) {
+        _cameraOn = true;
+        _cameraHint = null;
+      } else {
+        // Audio-only hosting: the live continues, video degrades gracefully.
+        _cameraOn = false;
+        _cameraHint =
+            'Camera permission is off — your video will be unavailable.';
+      }
+    });
+
+    await _startEngine(playOnly: false);
+  }
+
+  Future<void> _startEngine({required bool playOnly}) async {
+    if (_engineReady || _ended) return;
+    _engineReady = true;
+
+    if (!playOnly) unawaited(CallKeepAlive.start());
+    unawaited(WakelockPlus.enable());
+
+    final myZegoId = LiveService.zegoUid(widget.myUid);
+    final myStreamId = LiveService.streamForUid(widget.myUid);
+
+    try {
+      await ZegoExpressEngine.createEngineWithProfile(ZegoEngineProfile(
+        ZegoConfig.appId,
+        // Broadcast scenario: optimized for live viewing with many audience
+        // members while still allowing every room user to publish (the
+        // up-to-4 co-hosts do exactly that).
+        ZegoScenario.Broadcast,
+        appSign: ZegoConfig.appSign,
+      ));
+    } catch (e) {
+      // Engine is a singleton — if a call/room created it, reuse it.
+      debugPrint('createEngine (continuing on existing engine): $e');
+    }
+    if (!mounted || _ended) return;
+
+    _assignZegoHandlers();
+
+    final myName = AuthService.instance.currentProfile?.name ?? 'Writer';
+    final login = await ZegoExpressEngine.instance.loginRoom(
+      LiveService.roomForSession(_session.id),
+      ZegoUser(myZegoId, myName),
+      config: ZegoRoomConfig.defaultConfig(),
+    );
+    if (login.errorCode != 0) {
+      debugPrint('loginRoom failed: ${login.errorCode}');
+      if (mounted) {
+        setState(() => _cameraHint = 'Could not connect to the live stream.');
+      }
+      return;
+    }
+    if (!mounted || _ended) return;
+
+    await ZegoExpressEngine.instance.setAudioConfig(
+        ZegoAudioConfig.preset(ZegoAudioConfigPreset.HighQuality));
+    await ZegoExpressEngine.instance.enableAEC(true);
+    await ZegoExpressEngine.instance.enableAGC(true);
+    await ZegoExpressEngine.instance.enableANS(true);
+    // Live audio must come out of the loudspeaker (not the earpiece).
+    await ZegoExpressEngine.instance.setAudioRouteToSpeaker(true);
+
+    if (!playOnly) {
+      await ZegoExpressEngine.instance.setVideoConfig(
+          ZegoVideoConfig.preset(ZegoVideoConfigPreset.Preset720P));
+      await ZegoExpressEngine.instance.enableCamera(_cameraOn);
+      _ensureLocalCanvas();
+      await ZegoExpressEngine.instance.startPublishingStream(myStreamId,
+          channel: ZegoPublishChannel.Main);
+      if (mounted) setState(() => _publishing = true);
+    }
+
+    // Play the host streams that already exist.
+    for (final h in _hosts) {
+      final sid = LiveService.streamForUid(h.uid);
+      if (sid != myStreamId) _ensureRemoteCanvas(sid);
+    }
+  }
+
+  void _ensureLocalCanvas() {
+    if (_localCanvas != null) return;
+    ZegoExpressEngine.instance
+        .createCanvasView((viewId) {
+          _localViewId = viewId;
+          if (_cameraOn && !_previewStarted && _engineReady) {
+            ZegoExpressEngine.instance.startPreview(
+                canvas: ZegoCanvas(viewId, viewMode: ZegoViewMode.AspectFill));
+            _previewStarted = true;
+          }
+        })
+        .then((w) {
+          if (mounted) setState(() => _localCanvas = w);
+        })
+        .catchError((e) {
+          debugPrint('createCanvasView(local): $e');
+          return null;
+        });
+  }
+
+  void _ensureRemoteCanvas(String streamId) {
+    if (_remoteCanvases.containsKey(streamId)) return;
+    _remoteCanvases[streamId] = const SizedBox.expand(); // placeholder
+    ZegoExpressEngine.instance
+        .createCanvasView((viewId) async {
+          _remoteViewIds[streamId] = viewId;
+          try {
+            await ZegoExpressEngine.instance.startPlayingStream(streamId,
+                canvas: ZegoCanvas(viewId, viewMode: ZegoViewMode.AspectFill));
+          } catch (e) {
+            debugPrint('startPlayingStream($streamId): $e');
+          }
+        })
+        .then((w) {
+          if (w != null && mounted) setState(() => _remoteCanvases[streamId] = w);
+        })
+        .catchError((e) {
+          debugPrint('createCanvasView($streamId): $e');
+          if (mounted) setState(() => _remoteCanvases.remove(streamId));
+        });
+  }
+
+  void _assignZegoHandlers() {
+    ZegoExpressEngine.onRoomStreamUpdate =
+        (String roomID, ZegoUpdateType updateType, List<ZegoStream> streamList,
+            Map<String, dynamic> extendedData) {
+      if (roomID != LiveService.roomForSession(_session.id)) return;
+      if (updateType == ZegoUpdateType.Add) {
+        for (final s in streamList) {
+          if (s.streamID == LiveService.streamForUid(widget.myUid)) continue;
+          _ensureRemoteCanvas(s.streamID);
+        }
+      } else if (updateType == ZegoUpdateType.Delete) {
+        for (final s in streamList) {
+          if (!_remoteCanvases.containsKey(s.streamID)) continue;
+          ZegoExpressEngine.instance.stopPlayingStream(s.streamID);
+          if (mounted) {
+            setState(() {
+              _remoteCanvases.remove(s.streamID);
+              _remoteViewIds.remove(s.streamID);
+            });
+          }
+        }
+      }
+    };
+    ZegoExpressEngine.onPublisherStateUpdate =
+        (String streamID, ZegoPublisherState state, int errorCode,
+            Map<String, dynamic> extendedData) {
+      if (errorCode != 0) debugPrint('Zego publish $streamID err $errorCode');
+    };
+    ZegoExpressEngine.onPlayerStateUpdate =
+        (String streamID, ZegoPlayerState state, int errorCode,
+            Map<String, dynamic> extendedData) {
+      if (errorCode != 0) debugPrint('Zego play $streamID err $errorCode');
+    };
+  }
+
+  Future<void> _toggleCamera() async {
+    if (!_publishing) return;
+    if (_cameraOn) {
+      await ZegoExpressEngine.instance.mutePublishStreamVideo(true,
+          channel: ZegoPublishChannel.Main);
+      await ZegoExpressEngine.instance.stopPreview();
+      _previewStarted = false;
+    } else {
+      final cam =
+          await ensureCameraPermission(context: context, feature: 'live');
+      if (cam != CameraPermissionResult.granted) {
+        if (mounted && cam == CameraPermissionResult.permanentlyDenied) {
+          setState(() =>
+              _cameraHint = 'Camera permission is off — enable it in Settings.');
+        }
+        return;
+      }
+      await ZegoExpressEngine.instance.enableCamera(true);
+      if (_localViewId != null) {
+        await ZegoExpressEngine.instance.startPreview(
+            canvas: ZegoCanvas(_localViewId!, viewMode: ZegoViewMode.AspectFill));
+        _previewStarted = true;
+      }
+    }
+    if (mounted) setState(() => _cameraOn = !_cameraOn);
+  }
+
+  Future<void> _toggleMic() async {
+    if (!_publishing) return;
+    await ZegoExpressEngine.instance.mutePublishStreamAudio(_micOn,
+        channel: ZegoPublishChannel.Main);
+    if (mounted) setState(() => _micOn = !_micOn);
+  }
+
+  Future<void> _teardownEngine() async {
+    unawaited(CallKeepAlive.stop());
+    unawaited(WakelockPlus.disable());
+    _heartbeat?.cancel();
+    final engine = ZegoExpressEngine.instance;
+    try {
+      if (_previewStarted) await engine.stopPreview();
+      for (final viewId in [
+        if (_localViewId != null) _localViewId!,
+        ..._remoteViewIds.values
+      ]) {
+        try {
+          await engine.destroyCanvasView(viewId);
+        } catch (_) {}
+      }
+      if (_publishing) {
+        await engine.stopPublishingStream(channel: ZegoPublishChannel.Main);
+      }
+      for (final sid in List<String>.from(_remoteViewIds.keys)) {
+        try {
+          await engine.stopPlayingStream(sid);
+        } catch (_) {}
+      }
+      await engine.logoutRoom(LiveService.roomForSession(_session.id));
+      await ZegoExpressEngine.destroyEngine();
+    } catch (e) {
+      debugPrint('teardownEngine: $e');
+    }
+    _engineReady = false;
+    _publishing = false;
+    _previewStarted = false;
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // RECORDING (main host) — server-side mixed capture of all hosts
+  // ═════════════════════════════════════════════════════════════════════════
+
+  Future<void> _startRecording() async {
+    if (_recordingBusy || _recordingActive) return;
+    setState(() => _recordingBusy = true);
+    try {
+      await LiveService.instance.recordingStart(_session.id);
+      final s = await LiveService.instance.recordingPoll(_session.id);
+      if (mounted && s != null) setState(() => _session = s);
+      if (mounted) {
+        if (_session.recordingStatus == 'failed') {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content:
+                Text(_session.recordingError ?? 'Recording failed to start'),
+            backgroundColor: Colors.redAccent,
+          ));
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content:
+                Text('Recording started — every host is being captured'),
+            backgroundColor: AppConstants.inkColor,
+          ));
+        }
+      }
+      _startRecPoll();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(e.toString().replaceFirst('Exception: ', '')),
+          backgroundColor: Colors.redAccent,
+        ));
+      }
+    } finally {
+      if (mounted) setState(() => _recordingBusy = false);
+    }
+  }
+
+  Future<void> _stopRecording({required bool thenProcess}) async {
+    if (_recordingBusy || !_recordingActive) return;
+    setState(() => _recordingBusy = true);
+    try {
+      await LiveService.instance.recordingStop(_session.id);
+      final s = await LiveService.instance.recordingPoll(_session.id);
+      if (mounted && s != null) setState(() => _session = s);
+      if (thenProcess) _startRecPoll();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(e.toString().replaceFirst('Exception: ', '')),
+          backgroundColor: Colors.redAccent,
+        ));
+      }
+    } finally {
+      if (mounted) setState(() => _recordingBusy = false);
+    }
+  }
+
+  void _startRecPoll() {
+    _recPoll?.cancel();
+    _recPoll =
+        Timer.periodic(const Duration(seconds: 3), (_) => unawaited(_recPollTick()));
+  }
+
+  Future<void> _recPollTick() async {
+    if (_processingRecording) return;
+    final s = await LiveService.instance.recordingPoll(_session.id);
+    if (!mounted || s == null) return;
+    setState(() => _session = s);
+    if (s.recordingStatus == 'ready_on_cloud') {
+      _recPoll?.cancel();
+      await _processRecording();
+    } else if (s.recordingStatus == 'failed' || s.recordingStatus == 'saved') {
+      _recPoll?.cancel();
+      if (s.recordingStatus == 'failed' && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(s.recordingError ?? 'Recording failed'),
+          backgroundColor: Colors.redAccent,
+        ));
+      }
+    }
+  }
+
+  Future<void> _processRecording() async {
+    if (_processingRecording) return;
+    _processingRecording = true;
+    final progress = _RecProgress();
+    if (mounted) {
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => _RecordingProgressDialog(progress: progress),
+      );
+    }
+    final ok = await LiveService.instance.processRecording(_session.id,
+        onProgress: (p, status) => progress.update(p, status));
+    _recPoll?.cancel();
+    if (mounted) {
+      final nav = Navigator.of(context, rootNavigator: true);
+      if (nav.canPop()) nav.pop();
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(ok
+            ? 'Recording saved — find it in Live → Recordings'
+            : 'Recording could not be processed — retry from Live → Recordings'),
+        backgroundColor: ok ? AppConstants.inkColor : Colors.redAccent,
+      ));
+    }
+    _processingRecording = false;
+    if (mounted && _ended) _popNow();
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // END / LEAVE
+  // ═════════════════════════════════════════════════════════════════════════
+
+  Future<void> _endLive() async {
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF2C1338),
+        title: Text('End live?',
+            style: GoogleFonts.dmSans(
+                fontWeight: FontWeight.w800, color: Colors.white)),
+        content: Text(
+            _recordingActive
+                ? 'Your recording will stop and be saved automatically.'
+                : 'Everyone will leave the live session.',
+            style: GoogleFonts.dmSans(color: Colors.white70)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('End live'),
+          ),
+        ],
+      ),
+    );
+    if (sure != true || !mounted) return;
+
+    if (_recordingActive) await _stopRecording(thenProcess: true);
+    try {
+      await LiveService.instance.endSession(_session.id);
+    } catch (_) {}
+    await _teardownEngine();
+    if (mounted) setState(() => _ended = true);
+    _popNow();
+  }
+
+  Future<void> _leaveAsCoHost() async {
+    await LiveService.instance.leaveHost(_session.id);
+    await _teardownEngine();
+    if (mounted) _popNow();
+  }
+
+  void _onSessionEnded() {
+    _ended = true;
+    _recPoll?.cancel();
+    // If the cloud file is ready and nobody processed it, grab it on the way out.
+    if (_session.recordingStatus == 'ready_on_cloud' && _iAmHost) {
+      unawaited(_processRecording());
+      return; // pop happens when processing completes
+    }
+    unawaited(_teardownEngine());
+    _showEndedAndPop();
+  }
+
+  Future<void> _showEndedAndPop() async {
+    if (_popped || !mounted) return;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => Dialog(
+        backgroundColor: Colors.black87,
+        child: Padding(
+          padding: const EdgeInsets.all(28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.sensors_off_rounded,
+                  color: Colors.white70, size: 40),
+              const SizedBox(height: 12),
+              Text('The live has ended',
+                  style: GoogleFonts.dmSans(
+                      color: Colors.white, fontWeight: FontWeight.w700)),
+            ],
+          ),
+        ),
+      ),
+    );
+    await Future.delayed(const Duration(milliseconds: 1400));
+    _popNow();
+  }
+
+  void _popNow() {
+    if (_popped || !mounted) return;
+    _popped = true;
+    final nav = Navigator.of(context);
+    if (nav.canPop()) nav.pop();
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // CHAT + GIFT ACTIONS
+  // ═════════════════════════════════════════════════════════════════════════
+
+  Future<void> _sendChat() async {
+    final text = _chatCtrl.text.trim();
+    if (text.isEmpty) return;
+    _chatCtrl.clear();
+    try {
+      await LiveService.instance.sendChat(_session.id, text);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(e.toString().replaceFirst('Exception: ', '')),
+          backgroundColor: Colors.redAccent,
+        ));
+      }
+    }
+  }
+
+  Future<void> _openGiftSheet() async {
+    final hosts = _hosts.where((h) => h.uid != widget.myUid).toList();
+    if (hosts.isEmpty) return;
+    final wallet = await CoinService.instance.loadWallet();
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => LiveGiftSheet(
+        sessionId: _session.id,
+        recipients: hosts,
+        initialBalance: wallet?.coinBalance ?? 0,
+      ),
+    );
+  }
+
+  Future<void> _openInviteSheet() async {
+    final used = _hosts.map((h) => h.uid).toSet();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) =>
+          LiveInviteSheet(sessionId: _session.id, existingHostUids: used),
+    );
+    _loadHosts();
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // BUILD
+  // ═════════════════════════════════════════════════════════════════════════
+
+  @override
+  Widget build(BuildContext context) {
+    return WillPopScope(
+      onWillPop: () async {
+        if (_ended || _popped) return true;
+        if (_isMainHost) {
+          await _endLive();
+          return _popped;
+        }
+        if (_iAmHost) {
+          await _leaveAsCoHost();
+          return _popped;
+        }
+        unawaited(LiveService.instance.leaveViewer(_session.id));
+        unawaited(_teardownEngine());
+        return true;
+      },
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: Stack(
+          children: [
+            // 1) Host video grid.
+            Positioned.fill(child: _buildHostGrid(_hosts)),
+
+            // 2) Gift animations overlay (above video, below controls).
+            Positioned.fill(
+              child: LiveGiftOverlay(
+                key: _giftOverlayKey,
+                overlayPositionBuilder: () => 210,
+              ),
+            ),
+
+            // 3) Top bar.
+            Positioned(
+              top: MediaQuery.of(context).padding.top + 8,
+              left: 12,
+              right: 12,
+              child: _buildTopBar(),
+            ),
+
+            // 4) Chat rail + bottom controls.
+            Positioned(left: 0, right: 0, bottom: 0, child: _buildBottomArea()),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ── Host grid ─────────────────────────────────────────────────────────────
+
+  Widget _buildHostGrid(List<LiveHost> hosts) {
+    if (hosts.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const CircularProgressIndicator(color: AppConstants.goldColor),
+            const SizedBox(height: 12),
+            Text('Connecting to the live…',
+                style: GoogleFonts.dmSans(color: Colors.white70, fontSize: 12)),
+          ],
+        ),
+      );
+    }
+    if (hosts.length == 1) {
+      return _hostCell(hosts.first);
+    }
+    if (hosts.length == 2) {
+      return Column(
+        children: [
+          Expanded(child: _hostCell(hosts[0])),
+          Expanded(child: _hostCell(hosts[1])),
+        ],
+      );
+    }
+    // 3–4 hosts: 2-column grid.
+    return Column(
+      children: [
+        Expanded(
+          child: Row(
+            children: [
+              Expanded(child: _hostCell(hosts[0])),
+              if (hosts.length > 1) Expanded(child: _hostCell(hosts[1])),
+              if (hosts.length == 3) const Expanded(child: SizedBox()),
+            ],
+          ),
+        ),
+        Expanded(
+          child: Row(
+            children: [
+              if (hosts.length > 2) Expanded(child: _hostCell(hosts[2])),
+              if (hosts.length > 3) Expanded(child: _hostCell(hosts[3])),
+              if (hosts.length == 3) const Expanded(child: SizedBox()),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _hostCell(LiveHost host) {
+    final isMe = host.uid == widget.myUid;
+    final Widget? canvas =
+        isMe ? _localCanvas : _remoteCanvases[LiveService.streamForUid(host.uid)];
+    final bool hostMicOn = isMe ? _micOn : host.micOn;
+    final bool hostCamOn = isMe ? _cameraOn : host.cameraOn;
+    final showAvatar = (!isMe && canvas == null) ||
+        (isMe && !_publishing) ||
+        (isMe && !hostCamOn);
+
+    return Container(
+      color: const Color(0xFF14101C),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (!showAvatar && canvas != null) canvas,
+          if (showAvatar)
+            Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  UserAvatar(name: host.name, imageUrl: host.image, radius: 34),
+                  const SizedBox(height: 8),
+                  Text(host.name,
+                      style: GoogleFonts.dmSans(
+                          color: Colors.white70,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600)),
+                ],
+              ),
+            ),
+          // Name + role pill.
+          Positioned(
+            left: 10,
+            top: 10,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (host.isMain) ...[
+                    const Icon(Icons.star_rounded,
+                        color: AppConstants.goldColor, size: 13),
+                    const SizedBox(width: 3),
+                  ],
+                  Flexible(
+                    child: Text(
+                      isMe ? '${host.name} (you)' : host.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.dmSans(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          // Mic / camera state badges.
+          Positioned(
+            right: 10,
+            top: 10,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (!hostMicOn)
+                  _cellBadge(Icons.mic_off_rounded, Colors.redAccent),
+                if (!hostCamOn)
+                  _cellBadge(Icons.videocam_off_rounded, Colors.redAccent),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _cellBadge(IconData icon, Color color) {
+    return Container(
+      margin: const EdgeInsets.only(left: 6),
+      padding: const EdgeInsets.all(5),
+      decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.85), shape: BoxShape.circle),
+      child: Icon(icon, size: 13, color: Colors.white),
+    );
+  }
+
+  // ── Top bar ───────────────────────────────────────────────────────────────
+
+  Widget _buildTopBar() {
+    final startedAt = _session.startedAt;
+    final elapsed = startedAt == null
+        ? ''
+        : _formatElapsed(DateTime.now().difference(startedAt));
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        // Host avatar strip.
+        Container(
+          padding: const EdgeInsets.all(6),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.4),
+            borderRadius: BorderRadius.circular(24),
+          ),
+          child: Row(
+            children: [
+              for (final h in _hosts.take(4))
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: UserAvatar(name: h.name, imageUrl: h.image, radius: 14),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        // LIVE pill + viewers.
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+                colors: [Color(0xFFFF3B5C), Color(0xFFFF7A3D)]),
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 7,
+                height: 7,
+                decoration: const BoxDecoration(
+                    color: Colors.white, shape: BoxShape.circle),
+              ),
+              const SizedBox(width: 5),
+              Text('LIVE',
+                  style: GoogleFonts.dmSans(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w900,
+                      color: Colors.white,
+                      letterSpacing: 0.6)),
+              const SizedBox(width: 6),
+              Icon(Icons.visibility_rounded,
+                  size: 13, color: Colors.white.withValues(alpha: 0.9)),
+              const SizedBox(width: 3),
+              Text('$_viewers',
+                  style: GoogleFonts.dmSans(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: Colors.white)),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        // Recording pill (when active).
+        if (_recordingActive)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.45),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: Colors.redAccent, width: 1),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: const BoxDecoration(
+                      color: Colors.redAccent, shape: BoxShape.circle),
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  _session.recordingStatus == 'stopping'
+                      ? 'Saving…'
+                      : 'REC ${_formatElapsed(DateTime.now().difference(_session.recordingStartedAt ?? startedAt ?? DateTime.now()))}',
+                  style: GoogleFonts.dmSans(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: Colors.white),
+                ),
+              ],
+            ),
+          ),
+        const Spacer(),
+        if (elapsed.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Text(elapsed,
+                style: GoogleFonts.dmSans(
+                    fontSize: 12, color: Colors.white.withValues(alpha: 0.8))),
+          ),
+        _topButton(
+          icon: Icons.close_rounded,
+          onTap: () {
+            if (_isMainHost && !_ended) {
+              _endLive();
+            } else if (_iAmHost && !_ended) {
+              _leaveAsCoHost();
+            } else {
+              unawaited(LiveService.instance.leaveViewer(_session.id));
+              unawaited(_teardownEngine());
+              _popNow();
+            }
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _topButton({required IconData icon, required VoidCallback onTap}) {
+    return Material(
+      color: Colors.black.withValues(alpha: 0.4),
+      shape: const CircleBorder(),
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onTap,
+        child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Icon(icon, size: 20, color: Colors.white)),
+      ),
+    );
+  }
+
+  // ── Bottom area: chat rail + input bar ────────────────────────────────────
+
+  Widget _buildBottomArea() {
+    final bottomInset = MediaQuery.of(context).padding.bottom;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        // Chat rail (72% width — the right side stays clear for gifts/controls).
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: SizedBox(
+              width: MediaQuery.of(context).size.width * 0.72,
+              height: 150,
+              child: ListView.builder(
+                controller: _chatScroll,
+                padding: EdgeInsets.zero,
+                itemCount: _comments.length,
+                itemBuilder: (context, i) => Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: _chatBubble(_comments[i]),
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        // Input bar.
+        Container(
+          margin: EdgeInsets.fromLTRB(12, 0, 12, bottomInset + 12),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.5),
+            borderRadius: BorderRadius.circular(28),
+            border:
+                Border.all(color: Colors.white.withValues(alpha: 0.15), width: 1),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _chatCtrl,
+                  style: GoogleFonts.dmSans(color: Colors.white, fontSize: 13.5),
+                  maxLength: 300,
+                  textInputAction: TextInputAction.send,
+                  onSubmitted: (_) => _sendChat(),
+                  decoration: InputDecoration(
+                    counterText: '',
+                    isDense: true,
+                    filled: false,
+                    border: InputBorder.none,
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 10),
+                    hintStyle: GoogleFonts.dmSans(
+                        color: Colors.white.withValues(alpha: 0.55),
+                        fontSize: 13),
+                    hintText: 'Say something nice…',
+                  ),
+                ),
+              ),
+              // Gift button (viewers + co-hosts gift the other hosts).
+              if (_hosts.any((h) => h.uid != widget.myUid))
+                Padding(
+                  padding: const EdgeInsets.only(left: 4),
+                  child: Material(
+                    color: AppConstants.goldColor,
+                    shape: const CircleBorder(),
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: _openGiftSheet,
+                      child: const Padding(
+                        padding: EdgeInsets.all(8),
+                        child: Icon(Icons.card_giftcard_rounded,
+                            size: 20, color: Color(0xFF3A2500)),
+                      ),
+                    ),
+                  ),
+                ),
+              // Invite (main host, until the 4-host stage is full).
+              if (_isMainHost && _hosts.length < 4)
+                Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: Material(
+                    color: Colors.white.withValues(alpha: 0.16),
+                    shape: const CircleBorder(),
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: _openInviteSheet,
+                      child: const Padding(
+                        padding: EdgeInsets.all(8),
+                        child: Icon(Icons.person_add_alt_1_rounded,
+                            size: 20, color: Colors.white),
+                      ),
+                    ),
+                  ),
+                ),
+              // Camera/mic toggles (publishing hosts).
+              if (_publishing) ...[
+                Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: Material(
+                    color: Colors.white.withValues(alpha: 0.16),
+                    shape: const CircleBorder(),
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: _toggleCamera,
+                      child: Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: Icon(
+                            _cameraOn
+                                ? Icons.videocam_rounded
+                                : Icons.videocam_off_rounded,
+                            size: 20,
+                            color: Colors.white),
+                      ),
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: Material(
+                    color: Colors.white.withValues(alpha: 0.16),
+                    shape: const CircleBorder(),
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: _toggleMic,
+                      child: Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: Icon(_micOn ? Icons.mic_rounded : Icons.mic_off_rounded,
+                            size: 20, color: Colors.white),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+              // Record (main host only).
+              if (_isMainHost)
+                Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: Material(
+                    color: _recordingActive
+                        ? Colors.redAccent
+                        : Colors.white.withValues(alpha: 0.16),
+                    shape: const CircleBorder(),
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: _recordingBusy
+                          ? null
+                          : () => _recordingActive
+                              ? _stopRecording(thenProcess: true)
+                              : _startRecording(),
+                      child: Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: Icon(
+                          _recordingActive
+                              ? Icons.stop_rounded
+                              : Icons.fiber_manual_record_rounded,
+                          size: 20,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              // End (main host) / Leave (co-hosts & viewers).
+              Padding(
+                padding: const EdgeInsets.only(left: 6, right: 4),
+                child: Material(
+                  color: _isMainHost
+                      ? Colors.redAccent
+                      : Colors.white.withValues(alpha: 0.16),
+                  shape: const CircleBorder(),
+                  child: InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: () {
+                      if (_isMainHost) {
+                        _endLive();
+                      } else if (_iAmHost) {
+                        _leaveAsCoHost();
+                      } else {
+                        unawaited(LiveService.instance.leaveViewer(_session.id));
+                        unawaited(_teardownEngine());
+                        _popNow();
+                      }
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: Icon(
+                          _isMainHost
+                              ? Icons.power_settings_new_rounded
+                              : Icons.logout_rounded,
+                          size: 20,
+                          color: Colors.white),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        // Camera/mic hint (only after a real denial — never before a request).
+        if (_cameraHint != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: Text(_cameraHint!,
+                textAlign: TextAlign.center,
+                style: GoogleFonts.dmSans(
+                    fontSize: 11.5, color: Colors.white.withValues(alpha: 0.75))),
+          ),
+      ],
+    );
+  }
+
+  Widget _chatBubble(LiveComment c) {
+    if (c.isGift) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: AppConstants.goldColor.withValues(alpha: 0.18),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+              color: AppConstants.goldColor.withValues(alpha: 0.4), width: 0.8),
+        ),
+        child: Text(
+          '${c.name} gifted ${c.giftName} ${c.giftEmoji ?? ''} to ${c.recipientName ?? 'the host'}',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: GoogleFonts.dmSans(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: const Color(0xFFFFE9B8)),
+        ),
+      );
+    }
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        color: Colors.black.withValues(alpha: 0.42),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: RichText(
+          text: TextSpan(
+            children: [
+              TextSpan(
+                text: '${c.name}  ',
+                style: GoogleFonts.dmSans(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    color: const Color(0xFFFFD9A0)),
+              ),
+              TextSpan(
+                text: c.content,
+                style: GoogleFonts.dmSans(fontSize: 12.5, color: Colors.white),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _formatElapsed(Duration d) {
+    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    final h = d.inHours;
+    return h > 0 ? '$h:$m:$s' : '$m:$s';
+  }
+
+  @override
+  void dispose() {
+    _heartbeat?.cancel();
+    _recPoll?.cancel();
+    _elapsed?.cancel();
+    _sessionCh?.unsubscribe();
+    _hostsCh?.unsubscribe();
+    _commentsCh?.unsubscribe();
+    _chatCtrl.dispose();
+    _chatScroll.dispose();
+    _teardownEngine();
+    super.dispose();
+  }
+}
+
+// ── Recording progress plumbing ──────────────────────────────────────────────
+
+/// Shared between the room (pipeline callbacks) and the progress dialog.
+class _RecProgress {
+  final ValueNotifier<(int, String)?> state = ValueNotifier(null);
+  void update(int percent, String status) => state.value = (percent, status);
+}
+
+class _RecordingProgressDialog extends StatelessWidget {
+  final _RecProgress progress;
+  const _RecordingProgressDialog({required this.progress});
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: const Color(0xFF2C1338),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.movie_creation_rounded,
+                color: AppConstants.goldColor, size: 36),
+            const SizedBox(height: 12),
+            Text('Finishing your live recording',
+                style: GoogleFonts.dmSans(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white)),
+            const SizedBox(height: 4),
+            Text('All hosts and audio are being captured cleanly',
+                style: GoogleFonts.dmSans(
+                    fontSize: 11.5, color: Colors.white60)),
+            const SizedBox(height: 18),
+            ValueListenableBuilder<(int, String)?>(
+              valueListenable: progress.state,
+              builder: (context, v, _) {
+                final pct = (v?.$1 ?? 0).clamp(0, 100);
+                return Column(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: LinearProgressIndicator(
+                        value: pct / 100,
+                        minHeight: 8,
+                        backgroundColor: Colors.white12,
+                        valueColor: const AlwaysStoppedAnimation<Color>(
+                            AppConstants.goldColor),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      '$pct%  ·  ${v?.$2 ?? 'Working…'}',
+                      style: GoogleFonts.dmSans(
+                          fontSize: 12, color: Colors.white70),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

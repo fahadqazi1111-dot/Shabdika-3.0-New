@@ -13,6 +13,9 @@ import '../home_screen.dart';
 import '../../widgets/badge_icon.dart';
 import '../rewards/rewards_dashboard_screen.dart';
 import '../chat/chat_rooms_screen.dart';
+import '../live/live_explore_screen.dart';
+import '../../models/live_session_models.dart';
+import '../../services/live_service.dart';
 import 'challenge_detail_screen.dart';
 
 class CommunityScreen extends StatefulWidget {
@@ -24,6 +27,9 @@ class CommunityScreen extends StatefulWidget {
 
 class _CommunityScreenState extends State<CommunityScreen> {
   final SupabaseService _supabaseService = SupabaseService.instance;
+  // Shabdika 3.0 — Live box hides when the admin disables the feature.
+  late final Future<LiveConfig> _liveConfigFuture =
+      LiveService.instance.loadConfig();
 
   @override
   Widget build(BuildContext context) {
@@ -56,6 +62,8 @@ class _CommunityScreenState extends State<CommunityScreen> {
               _buildChatEntry(col),
               const SizedBox(height: 14),
               _buildRewardsEntry(col),
+              const SizedBox(height: 14),
+              _buildLiveEntry(col),
               const SizedBox(height: 24),
               _buildSectionTitle("Challenges & Contests",
                   Icons.emoji_events_rounded, col),
@@ -217,6 +225,112 @@ class _CommunityScreenState extends State<CommunityScreen> {
           ],
         ),
       ),
+    );
+  }
+
+  /// Shabdika 3.0 — LIVE entry (multi-host video live). Hidden when the
+  /// admin disables the Live feature (v3_settings.live_enabled).
+  Widget _buildLiveEntry(AppColors col) {
+    return FutureBuilder<LiveConfig>(
+      future: _liveConfigFuture,
+      builder: (context, snap) {
+        final cfg = snap.data;
+        if (cfg != null && !cfg.enabled) return const SizedBox.shrink();
+        return GestureDetector(
+          onTap: () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const LiveExploreScreen()),
+          ),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                colors: [Color(0xFF6A0DAD), Color(0xFFFF3B5C)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              borderRadius: BorderRadius.circular(18),
+              boxShadow: [
+                BoxShadow(
+                  color: const Color(0xFFFF3B5C).withValues(alpha: 0.22),
+                  blurRadius: 14,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 46,
+                  height: 46,
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: const Icon(Icons.sensors_rounded,
+                      color: Colors.white, size: 26),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            'Live',
+                            style: GoogleFonts.dmSans(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w800,
+                                color: Colors.white),
+                          ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.2),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 5,
+                                  height: 5,
+                                  decoration: const BoxDecoration(
+                                      color: Colors.white,
+                                      shape: BoxShape.circle),
+                                ),
+                                const SizedBox(width: 4),
+                                Text('LIVE',
+                                    style: GoogleFonts.dmSans(
+                                        fontSize: 9,
+                                        fontWeight: FontWeight.w900,
+                                        color: Colors.white,
+                                        letterSpacing: 0.5)),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        'Go live with up to 4 hosts · chat · gifts · recordings',
+                        style: GoogleFonts.dmSans(
+                            fontSize: 12, color: Colors.white70),
+                      ),
+                    ],
+                  ),
+                ),
+                const Icon(Icons.chevron_right_rounded,
+                    color: Colors.white70),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 

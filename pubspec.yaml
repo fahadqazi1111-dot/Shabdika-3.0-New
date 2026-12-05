@@ -2,7 +2,7 @@ name: shabdka_app
 description: "जहाँ शब्द बनते हैं एहसास - Audio Writing App"
 publish_to: 'none'
 
-version: 3.0.0+32
+version: 3.0.0+33
 
 environment:
   sdk: ">=3.0.0 <4.0.0"
@@ -55,6 +55,8 @@ dependencies:
   video_player: ^2.9.2
   video_thumbnail: ^0.5.3
   video_compress: ^3.1.2
+  # Shabdika 3.0 LIVE — keep the screen awake during a live session
+  wakelock_plus: ^1.2.8
 
   # UI Helpers
   shimmer: ^3.0.0

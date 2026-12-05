@@ -36,6 +36,7 @@ import '../../screens/admin/restriction_admin_page.dart';
 import '../../screens/admin/support_admin_page.dart';
 import '../../screens/admin/growth_admin_page.dart';
 import '../../screens/admin/blue_tick_admin_page.dart';
+import '../../screens/admin/live_admin_page.dart';
 
 class AdminDashboardScreen extends StatefulWidget {
   final bool isSuperAdmin;
@@ -59,7 +60,7 @@ class AdminDashboardScreen extends StatefulWidget {
   State<AdminDashboardScreen> createState() => _AdminDashboardScreenState();
 }
 
-enum AdminPage { overview, reports, users, challenges, adminManagement, evergreen, content, announcements, sendNotification, topUsers, competitions, monthlyAwards, certificates, ageReview, bgm, wallpapers, coinStore, boostPlans, withdrawals, shopProducts, goldAdmin, subscriptions, restrictions, support, blueTick, growth }
+enum AdminPage { overview, reports, users, challenges, adminManagement, evergreen, content, announcements, sendNotification, topUsers, competitions, monthlyAwards, certificates, ageReview, bgm, wallpapers, coinStore, boostPlans, withdrawals, shopProducts, goldAdmin, subscriptions, restrictions, support, blueTick, growth, liveAdmin }
 
 /// Task 64 — human-readable labels for the staff access grid. Whatever is
 /// ticked is exactly what that admin/moderator can open in the dashboard.
@@ -366,6 +367,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       case AdminPage.support: return "Customer Support";
       case AdminPage.blueTick: return "Blue Tick Verification";
       case AdminPage.growth: return "Growth & Earnings";
+      case AdminPage.liveAdmin: return "Live Management";
     }
   }
 
@@ -443,6 +445,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                     _buildDrawerItem(AdminPage.shopProducts, Icons.storefront_rounded, "Shop Products"),
                     _buildDrawerSectionHeader("Growth"),
                     _buildDrawerItem(AdminPage.growth, Icons.trending_up_rounded, "Growth & Earnings"),
+                    // Shabdika 3.0 — Live management
+                    _buildDrawerItem(AdminPage.liveAdmin, Icons.sensors_rounded, "Live Management"),
                     _buildDrawerSectionHeader("Verification & Safety"),
                     _buildDrawerItem(AdminPage.blueTick, Icons.verified_rounded, "Blue Tick Verification"),
                     // Task 54 — age-restricted post review queue (all admins)
@@ -596,6 +600,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         return const BlueTickAdminPage();
       case AdminPage.growth:
         return const GrowthAdminPage();
+      // Shabdika 3.0 — Live management (sessions, recordings, YouTube)
+      case AdminPage.liveAdmin:
+        return const LiveAdminPage();
     }
   }
 
@@ -2023,6 +2030,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           sections: [
             _AdminSection(AdminPage.growth, Icons.trending_up_rounded, 'Growth & Earnings',
                 'Manage followers, likes, views & comments · finance analytics', Colors.orange),
+            // Shabdika 3.0 — Live feature management
+            _AdminSection(AdminPage.liveAdmin, Icons.sensors_rounded, 'Live',
+                'Enable/disable live · sessions · recordings · YouTube uploads', const Color(0xFFFF3B5C)),
           ],
         ),
         _AdminSectionGroup(
