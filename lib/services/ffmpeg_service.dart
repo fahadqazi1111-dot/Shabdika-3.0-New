@@ -75,13 +75,20 @@ class FFmpegService {
   // ── Shabdika 3.0 LIVE — video helpers for the recording pipeline ──────────
 
   /// Duration of a media file in seconds (0 when it cannot be probed).
+  ///
+  /// FFprobeKit's MediaInformation.getDuration() already returns SECONDS
+  /// (the same reading reel_download_service uses for its burn progress —
+  /// verified against real device probes). Dividing it by 1000 used to turn
+  /// every 60-second clip into "0 seconds", which made the live-recording
+  /// chunk uploader silently drop EVERY clip and fail all podcast recordings
+  /// with "No host clips were received".
   Future<int> probeDurationSeconds(String path) async {
     try {
       final session = await FFprobeKit.getMediaInformation(path);
       final info = await session.getMediaInformation();
-      final ms = double.tryParse(info?.getDuration() ?? '');
-      if (ms == null) return 0;
-      return (ms / 1000).round();
+      final seconds = double.tryParse(info?.getDuration() ?? '');
+      if (seconds == null || seconds <= 0) return 0;
+      return seconds.round();
     } catch (e) {
       print('FFmpeg: probeDurationSeconds failed: $e');
       return 0;

@@ -80,6 +80,11 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   bool _engineReady = false;
   bool _roomLoggedIn = false;
   bool _publishing = false;
+
+  /// Set the moment this device DECIDES to publish (permission gates passed,
+  /// before any await) — a realtime roster refresh firing during the async
+  /// publish setup must never start a second publish. Reset on teardown.
+  bool _publishRequested = false;
   bool _cameraOn = true;
   bool _micOn = true;
   String? _cameraHint; // shown only after a real denial
@@ -165,15 +170,20 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       if (mounted) setState(() {});
     });
 
-    // Viewers start the engine BEFORE the host roster is rendered — remote
-    // canvases must be created on a live engine, and any stream discovered
-    // afterwards still arrives through onRoomStreamUpdate. Hosts start the
-    // engine through the permission gate in _loadHosts → _goLiveHost.
-    if (!_iAmHost) {
+    // The host ROSTER decides viewer vs co-host — it must be loaded BEFORE
+    // the engine mode is chosen. The roster used to be fetched after the
+    // engine decision, so a freshly-arrived co-host always evaluated as a
+    // viewer (`_iAmHost` false on an empty list), started a play-only
+    // engine, and the later upgrade check saw `_engineReady == true` and
+    // never published them — invited co-hosts were stuck as listeners.
+    await _loadHosts();
+
+    // Viewers start a play-only engine (hosts already went live through
+    // _loadHosts → _goLiveHost). Any stream discovered afterwards still
+    // arrives through onRoomStreamUpdate and the play watchdogs.
+    if (!_iAmHost && !_engineReady && !_ended) {
       await _startEngine(playOnly: true);
     }
-
-    await _loadHosts();
 
     // Everyone (hosts included) contributes to the presence count.
     _heartbeat = Timer.periodic(
@@ -200,15 +210,25 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     if (!mounted) return;
     setState(() => _hosts = hosts);
 
-    // A user who accepted an invite while watching becomes a co-host live.
-    if (!_publishing && _iAmHost && !_engineReady && !_ended) {
-      await _goLiveHost();
+    // A user who accepted an invite becomes a co-host live — from either
+    // starting point: no engine yet (full host path with permission gate) or
+    // a play-only engine already running (in-place publish upgrade). This is
+    // what makes an invited co-host a REAL host with mic/camera controls.
+    if (!_publishing && !_publishRequested && _iAmHost && !_ended) {
+      if (!_engineReady) {
+        await _goLiveHost();
+      } else {
+        await _upgradeToPublishing();
+      }
     }
-    // Make sure every other host's stream is playing.
-    for (final h in hosts) {
-      final sid = LiveService.streamForUid(h.uid);
-      if (sid != LiveService.streamForUid(widget.myUid)) {
-        _ensureRemoteCanvas(sid);
+    // Make sure every other host's stream is playing (canvases need a live
+    // engine; before one exists the streams are ensured in _startEngine).
+    if (_engineReady) {
+      for (final h in hosts) {
+        final sid = LiveService.streamForUid(h.uid);
+        if (sid != LiveService.streamForUid(widget.myUid)) {
+          _ensureRemoteCanvas(sid);
+        }
       }
     }
   }
@@ -378,7 +398,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
 
   /// Permission gate + engine start for hosts (main + co-hosts).
   Future<void> _goLiveHost() async {
-    if (_engineReady || _ended) return;
+    if (_engineReady || _publishRequested || _ended) return;
 
     final micOk = await ensureMicPermission(context: context, feature: 'live');
     if (!mounted || _ended) return;
@@ -403,7 +423,51 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       }
     });
 
+    _publishRequested = true;
     await _startEngine(playOnly: false);
+  }
+
+  /// Upgrades a play-only engine (this device joined as a viewer) into a
+  /// publishing co-host WITHOUT re-logging into the room: same permission
+  /// gates as the fresh host path, then video config + camera + preview +
+  /// publish on the existing room session. This is the invited co-host's
+  /// path to real host controls when their engine was already running.
+  Future<void> _upgradeToPublishing() async {
+    if (_publishing || _publishRequested || !_engineReady || _ended) return;
+    if (!_roomLoggedIn) {
+      // Engine exists but the room login never completed — the full path
+      // would hang the same way; nothing to upgrade safely.
+      return;
+    }
+
+    final micOk = await ensureMicPermission(context: context, feature: 'live');
+    if (!mounted || _ended) return;
+    if (!micOk) {
+      setState(() {
+        _cameraHint =
+            'Microphone permission is off — enable it to speak on the live.';
+      });
+      return;
+    }
+
+    final cam = await ensureCameraPermission(context: context, feature: 'live');
+    if (!mounted || _ended) return;
+    setState(() {
+      if (cam == CameraPermissionResult.granted) {
+        _cameraOn = true;
+        _cameraHint = null;
+      } else {
+        // Audio-only co-hosting: voice reaches everyone, video degrades to
+        // the avatar + camera-off badge (synced to the roster).
+        _cameraOn = false;
+        _cameraHint =
+            'Camera permission is off — you are on the stage with audio only.';
+      }
+    });
+
+    _publishRequested = true;
+    unawaited(CallKeepAlive.start());
+    await _beginPublishing();
   }
 
   Future<void> _startEngine({required bool playOnly}) async {
@@ -459,15 +523,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     await ZegoExpressEngine.instance.setAudioRouteToSpeaker(true);
 
     if (!playOnly) {
-      await ZegoExpressEngine.instance.setVideoConfig(
-          ZegoVideoConfig.preset(ZegoVideoConfigPreset.Preset720P));
-      await ZegoExpressEngine.instance.enableCamera(_cameraOn);
-      _ensureLocalCanvas();
-      _publishConfirmed = false;
-      await ZegoExpressEngine.instance.startPublishingStream(myStreamId,
-          channel: ZegoPublishChannel.Main);
-      if (mounted) setState(() => _publishing = true);
-      _armPublishWatchdog();
+      await _beginPublishing();
     }
 
     // Keep healing the play side for as long as the room is open: canvases
@@ -496,11 +552,31 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       if (sid != myStreamId) _ensureRemoteCanvas(sid);
     }
     _flushPendingPlays();
+  }
 
+  /// The publish side of going live: video config, camera, local preview,
+  /// startPublishingStream + the publish watchdog. Runs AFTER the room login
+  /// — both the fresh-host path (_startEngine) and the viewer→co-host
+  /// upgrade (_upgradeToPublishing) call it on the logged-in room session.
+  Future<void> _beginPublishing() async {
+    final myStreamId = LiveService.streamForUid(widget.myUid);
+    await ZegoExpressEngine.instance
+        .setVideoConfig(ZegoVideoConfig.preset(ZegoVideoConfigPreset.Preset720P));
+    await ZegoExpressEngine.instance.enableCamera(_cameraOn);
+    _ensureLocalCanvas();
+    _publishConfirmed = false;
+    await ZegoExpressEngine.instance.startPublishingStream(myStreamId,
+        channel: ZegoPublishChannel.Main);
+    if (mounted) setState(() => _publishing = true);
+    _armPublishWatchdog();
+    // Sync the real mic/camera state into the roster so EVERY participant's
+    // grid shows the correct badges (main host and co-hosts alike) — no-op
+    // when the 20261215000001 migration is not applied yet.
+    unawaited(LiveService.instance.updateMyMediaState(_session.id,
+        cameraOn: _cameraOn, micOn: _micOn));
     // A host that went live while a recording is already running must join
     // it (co-hosts joining mid-live, or the app restarted mid-session).
-    if (!playOnly &&
-        _recordingActive &&
+    if (_recordingActive &&
         _session.recordingStatus == 'recording' &&
         (_session.recordingLayout != 'main' || _isMainHost) &&
         !_myChunkStarted) {
@@ -738,6 +814,11 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       }
     }
     if (mounted) setState(() => _cameraOn = !_cameraOn);
+    // Broadcast the new camera state to the roster — every participant's
+    // grid switches between the live video and the avatar + camera-off
+    // badge (best-effort RPC; no-op when the migration is not applied yet).
+    unawaited(LiveService.instance.updateMyMediaState(_session.id,
+        cameraOn: _cameraOn, micOn: _micOn));
   }
 
   Future<void> _toggleMic() async {
@@ -750,6 +831,9 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
           channel: ZegoPublishChannel.Main);
     }
     if (mounted) setState(() => _micOn = !_micOn);
+    // Broadcast the new mic state to the roster (mic-off badge everywhere).
+    unawaited(LiveService.instance.updateMyMediaState(_session.id,
+        cameraOn: _cameraOn, micOn: _micOn));
   }
 
   Future<void> _teardownEngine() async {
@@ -790,6 +874,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     _engineReady = false;
     _roomLoggedIn = false;
     _publishing = false;
+    _publishRequested = false;
     _publishConfirmed = false;
     _previewStarted = false;
     _playingStreams.clear();
@@ -1264,7 +1349,11 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
         !isMe && identical(canvas, _kCanvasPlaceholder);
     final bool hostMicOn = isMe ? _micOn : host.micOn;
     final bool hostCamOn = isMe ? _cameraOn : host.cameraOn;
-    final showAvatar = (!isMe && canvas == null) ||
+    // Remote host with the camera off: show the avatar + camera-off badge
+    // (their stream still plays the audio). The roster state comes from the
+    // live_host_media_state sync — before it existed the badge could never
+    // be trusted and a camera-off co-host looked like a dead black cell.
+    final showAvatar = (!isMe && (canvas == null || !hostCamOn)) ||
         (isMe && !_publishing) ||
         (isMe && !hostCamOn);
 

@@ -25,6 +25,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../models/commerce_models.dart';
 import '../models/live_session_models.dart';
+import 'email_service.dart';
 import 'ffmpeg_service.dart';
 import 'live_local_recorder.dart';
 import 'supabase_service.dart';
@@ -280,22 +281,78 @@ class LiveService {
       final res = await _sb.rpc('live_invite_host',
           params: {'p_session_id': sessionId, 'p_invitee_uid': inviteeUid});
       if (res is Map) {
-        final invite = LiveInvite.fromMap(Map<String, dynamic>.from(res));
+        final map = Map<String, dynamic>.from(res);
+        final invite = LiveInvite.fromMap(map);
         // Notify + push (server RPC created only the invite row).
         final profile = await SupabaseService.instance.getUserProfile(inviteeUid);
         await SupabaseService.instance.triggerNotification(
           recipientUid: inviteeUid,
           type: 'live_invite',
           targetId: sessionId,
-          content: 'invited you to join their live: $sessionId',
+          content: 'invited you to co-host their podcast',
         );
         debugPrint('live invite pushed to ${profile?.name ?? inviteeUid}');
+        // One branded EMAIL per created invitation. The RPC raises on a
+        // duplicate pending invite, so this line is only reached for a
+        // brand-new invitation — the email can never double-send. Best
+        // effort: when the 20261215000001 migration is not applied yet the
+        // RPC returns no invitee_email and this is a no-op.
+        unawaited(_sendInviteEmail(
+          inviteeEmail: (map['invitee_email'] ?? '').toString(),
+          inviteeName: invite.inviteeName,
+          inviterName:
+              (map['inviter_name'] ?? profile?.name ?? 'A host').toString(),
+          sessionTitle:
+              (map['session_title'] ?? 'a live podcast').toString(),
+        ));
         return invite;
       }
     } catch (e) {
       throw Exception(await _friendly(e));
     }
     return null;
+  }
+
+  /// Sends the co-host invitation email (best effort — a failed email never
+  /// blocks the in-app invite, which has already been created).
+  Future<void> _sendInviteEmail({
+    required String inviteeEmail,
+    required String inviteeName,
+    required String inviterName,
+    required String sessionTitle,
+  }) async {
+    final email = inviteeEmail.trim();
+    if (email.isEmpty || !email.contains('@')) return;
+    try {
+      await EmailService.instance.sendCoHostInviteEmail(
+        recipientEmail: email,
+        inviteeName: inviteeName,
+        inviterName: inviterName,
+        sessionTitle: sessionTitle,
+      );
+    } catch (e) {
+      debugPrint('co-host invite email: $e');
+    }
+  }
+
+  /// Publishes this host's mic/camera state into the session roster
+  /// (live_session_hosts) so every participant sees the real mic-off /
+  /// camera-off badges in the grid. Best effort — no-op when the
+  /// 20261215000001 migration has not been applied yet.
+  Future<void> updateMyMediaState(
+    String sessionId, {
+    required bool cameraOn,
+    required bool micOn,
+  }) async {
+    try {
+      await _sb.rpc('live_host_media_state', params: {
+        'p_session_id': sessionId,
+        'p_camera_on': cameraOn,
+        'p_mic_on': micOn,
+      });
+    } catch (e) {
+      debugPrint('updateMyMediaState: $e');
+    }
   }
 
   /// Accepts/declines. Returns the session id when accepted (null otherwise).
@@ -694,6 +751,14 @@ class LiveService {
         } else {
           keepSeconds = cfg.recordingInAppSeconds - (offsetMs / 1000).floor();
         }
+      } else {
+        // The probe failed but the capture EXISTS — never drop the clip:
+        // assume it covers its slice of the in-app window (the merge trims
+        // and pads every clip to the window anyway). A silently dropped clip
+        // used to fail the whole recording with "No host clips were
+        // received" even though this device had captured everything.
+        keepSeconds = (cfg.recordingInAppSeconds - (offsetMs / 1000).floor())
+            .clamp(1, cfg.recordingInAppSeconds);
       }
 
       String? keepUrl;
@@ -1039,7 +1104,7 @@ class LiveService {
       // 6) Finalize.
       await recordingComplete(
         sessionId,
-        videoUrl: videoUrl!,
+        videoUrl: videoUrl,
         thumbUrl: thumbUrl,
         durationSeconds: keepSeconds,
         fileSize: merged.lengthSync(),

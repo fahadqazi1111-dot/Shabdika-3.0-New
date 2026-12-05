@@ -166,4 +166,91 @@ class EmailService {
       body: htmlContent,
     );
   }
+
+  /// Sends the branded co-host invitation email for a Shabdika Podcast.
+  /// Called once per freshly-created invitation (LiveService.inviteHost).
+  Future<bool> sendCoHostInviteEmail({
+    required String recipientEmail,
+    required String inviteeName,
+    required String inviterName,
+    required String sessionTitle,
+  }) async {
+    final safeInvitee = inviteeName.isEmpty ? 'Writer' : inviteeName;
+    final safeTitle = sessionTitle.isEmpty ? 'a live podcast' : sessionTitle;
+    final htmlContent = '''
+<!DOCTYPE html>
+<html lang="en">
+<body style="margin:0;padding:0;background:#FDF8F2;font-family:'DM Sans',Arial,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#FDF8F2;padding:40px 0;">
+    <tr>
+      <td align="center">
+        <table width="600" cellpadding="0" cellspacing="0" style="background:#FFFFFF;border-radius:20px;overflow:hidden;box-shadow:0 4px 24px rgba(106,13,173,0.08);">
+          <!-- Header -->
+          <tr>
+            <td style="background:linear-gradient(135deg,#4A145C 0%,#6A0DAD 100%);padding:36px 32px;text-align:center;">
+              <h1 style="margin:0;font-size:38px;color:#FFFFFF;letter-spacing:2px;">शब्दिका</h1>
+              <p style="margin:8px 0 0;color:#E8D5F5;font-size:13px;letter-spacing:1px;">Shabdika Podcast</p>
+            </td>
+          </tr>
+          <!-- Body -->
+          <tr>
+            <td style="padding:40px 40px 32px;">
+              <h2 style="margin:0 0 16px;color:#1A0533;font-size:23px;font-weight:700;">
+                $inviterName invited you to co-host a podcast! 🎙️
+              </h2>
+              <p style="margin:0 0 20px;color:#4B5563;font-size:16px;line-height:1.7;">
+                Hi $safeInvitee — <strong style="color:#6A0DAD;">$inviterName</strong> has invited you to join
+                <strong>"$safeTitle"</strong> on Shabdika Podcast as a <strong>co-host</strong>.
+                You will be on camera together, live, with your own microphone and controls.
+              </p>
+              <!-- Steps -->
+              <table width="100%" cellpadding="0" cellspacing="0">
+                <tr>
+                  <td style="padding:12px 0;border-bottom:1px solid #F3EEF9;">
+                    <span style="color:#6A0DAD;font-weight:700;">1.</span>
+                    <span style="margin-left:10px;color:#1A0533;font-size:15px;">Open the Shabdika app on your phone</span>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding:12px 0;border-bottom:1px solid #F3EEF9;">
+                    <span style="color:#6A0DAD;font-weight:700;">2.</span>
+                    <span style="margin-left:10px;color:#1A0533;font-size:15px;">Go to <strong>Join Live → Podcast</strong> (or tap the podcast icon at the top)</span>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding:12px 0;">
+                    <span style="color:#6A0DAD;font-weight:700;">3.</span>
+                    <span style="margin-left:10px;color:#1A0533;font-size:15px;">Accept the invitation waiting for you — the host is live now</span>
+                  </td>
+                </tr>
+              </table>
+              <p style="margin:24px 0 0;color:#9CA3AF;font-size:13px;line-height:1.6;">
+                The invitation expires if the podcast ends before you respond.
+                You can also find it in your in-app notifications.
+              </p>
+            </td>
+          </tr>
+          <!-- Footer -->
+          <tr>
+            <td style="background:#F9F5FF;padding:24px 40px;text-align:center;border-top:1px solid #EDE7F6;">
+              <p style="margin:0;color:#9CA3AF;font-size:12px;line-height:1.6;">
+                &copy; 2026 शब्दिका. All rights reserved.<br/>
+                You received this email because $inviterName invited you to co-host their Shabdika Podcast.
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+''';
+
+    return await sendEmail(
+      recipientEmail: recipientEmail,
+      subject: '$inviterName invited you to co-host a Shabdika Podcast 🎙️',
+      body: htmlContent,
+    );
+  }
 }
