@@ -12,6 +12,7 @@ import 'package:video_thumbnail/video_thumbnail.dart';
 import '../../models/post_model.dart';
 import '../../services/auth_service.dart';
 import '../../services/bgm_mixer_service.dart';
+import '../../services/ffmpeg_service.dart';
 import '../../services/supabase_service.dart';
 import '../../utils/constants.dart';
 import '../../data/bgm_catalog.dart';
@@ -291,24 +292,54 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
         compressed = info.file!;
         durationSec = ((info.duration ?? 0) / 1000).round();
       } else {
-        // Tier 3 — transcoding failed on this device. Fall back to the
-        // original file ONLY if it is storage-safe (≤ 30 MB) and already
-        // within the 60 s cap (no trim is possible without transcoding).
-        final File origin = File(widget.videoPath);
-        final bool originOk =
-            origin.existsSync() && origin.lengthSync() <= 30 * 1024 * 1024;
-        if (!originOk || srcMs > 61000) {
-          throw Exception(
-              'This video could not be processed on your device. Try a different one (shorter videos from the default camera app work best).');
-        }
+        // Tier 2 — the native transcoder failed on this device: run an
+        // FFmpegKit CRF pass (720p, x264 CRF 24) instead. Compressed Bytes
+        // are what keep the app's egress near the CDN budget, so a raw
+        // camera original (up to 30 MB) must never reach storage when the
+        // device can still encode it here.
         if (mounted) {
           setState(() {
-            _phase = 'Preparing upload…';
+            _phase = 'Optimizing video…';
             _progress = 0;
           });
         }
-        compressed = origin;
-        durationSec = (srcMs / 1000).round();
+        File? tier2;
+        if (srcMs <= 61000) {
+          final ffPath =
+              '${Directory.systemTemp.path}/reel_ff_${DateTime.now().millisecondsSinceEpoch}.mp4';
+          final ff = await FFmpegService().compressVideo720(
+              widget.videoPath, ffPath,
+              durationSec: srcMs > 0 ? (srcMs / 1000).round() : null,
+              onProgress: (f) {
+                if (mounted) setState(() => _progress = f);
+              });
+          if (ff != null && await File(ff).exists() && await File(ff).length() > 0) {
+            tier2 = File(ff);
+          }
+        }
+        if (tier2 != null) {
+          compressed = tier2;
+          durationSec = srcMs > 0 ? (srcMs / 1000).round() : 0;
+        } else {
+          // Tier 3 — transcoding failed on this device. Fall back to the
+          // original file ONLY if it is storage-safe (≤ 30 MB) and already
+          // within the 60 s cap (no trim is possible without transcoding).
+          final File origin = File(widget.videoPath);
+          final bool originOk =
+              origin.existsSync() && origin.lengthSync() <= 30 * 1024 * 1024;
+          if (!originOk || srcMs > 61000) {
+            throw Exception(
+                'This video could not be processed on your device. Try a different one (shorter videos from the default camera app work best).');
+          }
+          if (mounted) {
+            setState(() {
+              _phase = 'Preparing upload…';
+              _progress = 0;
+            });
+          }
+          compressed = origin;
+          durationSec = (srcMs / 1000).round();
+        }
       }
 
       // 1.5) Task 58 — TikTok-style music mix. Music volume 0 → keep the

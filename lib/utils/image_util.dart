@@ -7,12 +7,79 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import '../utils/constants.dart';
+
+/// App-wide image disk cache. The cached_network_image default keeps only
+/// ~200 objects for 30 days — a busy feed thrashes it and every avatar and
+/// cover gets re-downloaded over and over. Each one of those repeat
+/// responses counts as Supabase cached egress, so a large, long-lived disk
+/// cache is the cheapest egress fix in the app.
+class SoulfulCacheManager extends CacheManager {
+  static const _cacheKey = 'soulfulImgCache';
+  static SoulfulCacheManager? _instance;
+
+  SoulfulCacheManager._()
+      : super(Config(
+          _cacheKey,
+          stalePeriod: const Duration(days: 90),
+          maxNrOfCacheObjects: 5000,
+        ));
+
+  static SoulfulCacheManager get instance =>
+      _instance ??= SoulfulCacheManager._();
+}
 
 class ImageUtil {
   static final Uint8List _transparentPng = base64Decode(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
   );
+
+  /// Bandwidth: rewrite public Supabase storage URLs into image-
+  /// transformation URLs so small UI slots stop downloading full-size
+  /// originals. An avatar shown at 40 px no longer pulls its ~100 KB
+  /// source — the transformed file is a few KB and CDN-cached by Supabase.
+  ///
+  /// Rules (width): profile_images → 160 · covers → 480 · shop_products →
+  /// 480 · photos → 1080. Everything else (reels, audio, live recordings)
+  /// passes through untouched. Only raster formats Supabase can transform
+  /// are rewritten; anything unusual keeps its original URL.
+  static String optimizedUrl(String url) {
+    try {
+      final u = Uri.parse(url);
+      if (!u.host.endsWith('supabase.co')) return url;
+      const marker = '/object/public/';
+      final idx = u.path.indexOf(marker);
+      if (idx < 0) return url;
+      final lower = u.path.toLowerCase();
+      if (!(lower.endsWith('.jpg') ||
+          lower.endsWith('.jpeg') ||
+          lower.endsWith('.png') ||
+          lower.endsWith('.webp'))) {
+        return url;
+      }
+      final rest = u.path.substring(idx + marker.length); // bucket + '/' + path
+      final slash = rest.indexOf('/');
+      if (slash <= 0) return url;
+      final bucket = rest.substring(0, slash);
+      final path = rest.substring(slash + 1);
+      int? width;
+      if (bucket == 'profile_images') {
+        width = 160;
+      } else if (bucket == 'shop_products') {
+        width = 480;
+      } else if (path.startsWith('covers/')) {
+        width = 480;
+      } else if (path.startsWith('photos/')) {
+        width = 1080;
+      }
+      if (width == null) return url;
+      return '${u.scheme}://${u.host}'
+          '/render/image/public/$bucket/$path?width=$width&quality=78';
+    } catch (_) {
+      return url;
+    }
+  }
 
   static ImageProvider getImageProvider(String? imageUrl) {
     if (imageUrl == null || imageUrl.isEmpty) {
@@ -21,7 +88,10 @@ class ImageUtil {
 
     // Network URLs
     if (imageUrl.startsWith('http://') || imageUrl.startsWith('https://')) {
-      return CachedNetworkImageProvider(imageUrl);
+      return CachedNetworkImageProvider(
+        optimizedUrl(imageUrl),
+        cacheManager: SoulfulCacheManager.instance,
+      );
     }
     
     // Base64 Data URI
@@ -100,7 +170,8 @@ class SoulfulImage extends StatelessWidget {
     if (imageUrl!.startsWith('http://') || imageUrl!.startsWith('https://')) {
       return CachedNetworkImage(
         key: ValueKey(imageUrl),
-        imageUrl: imageUrl!,
+        imageUrl: ImageUtil.optimizedUrl(imageUrl!),
+        cacheManager: SoulfulCacheManager.instance,
         fit: fit,
         width: width,
         height: height,

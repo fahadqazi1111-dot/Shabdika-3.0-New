@@ -1071,18 +1071,27 @@ class LiveService {
       //    trim (no merge) — a single-host session always finishes. Several
       //    clips → grid merge; if that fails, fall back to the main host's
       //    own clip so the recording is ALWAYS saved.
-      final merged = File('${tmp.path}/live_merged_$sessionId.mp4');
+      // Non-final: the raw-copy fallback is swapped for its compressed
+      // re-encode below before upload.
+      File merged = File('${tmp.path}/live_merged_$sessionId.mp4');
+      // True when the merge fell back to a stream-copy trim — that keeps the
+      // camera's raw bitrate (often 10–20 Mbps), so the file is re-encoded
+      // below before upload (see the optimization step after the merge).
+      bool mergedIsRawCopy = false;
       final avIdx = usable.indexWhere((c) => !c.audioOnly);
       LiveRecordingChunk fallbackClip =
           avIdx >= 0 ? usable[avIdx] : usable.first;
 
       if (usable.length == 1 && !usable.first.audioOnly) {
         onProgress?.call(40, 'Building your recording…');
-        final ok = await FFmpegService()
-                .trimVideoCopy(localPaths.first, merged.path, keepSeconds) ||
+        final copied =
+            await FFmpegService()
+                .trimVideoCopy(localPaths.first, merged.path, keepSeconds);
+        final ok = copied ||
             await FFmpegService()
                 .trimVideoReencode(localPaths.first, merged.path, keepSeconds);
         if (!ok) return fail('The recording could not be prepared');
+        mergedIsRawCopy = copied;
       } else {
         onProgress?.call(40, 'Building your recording…');
         final inputs = <LiveChunkInput>[];
@@ -1104,13 +1113,41 @@ class LiveService {
           // failing the recording outright.
           onProgress?.call(45, 'Merging failed — saving your camera…');
           final fbPath = localPaths[usable.indexOf(fallbackClip)];
-          final ok = await FFmpegService()
-                  .trimVideoCopy(fbPath, merged.path, keepSeconds) ||
+          final copied =
+              await FFmpegService()
+                  .trimVideoCopy(fbPath, merged.path, keepSeconds);
+          final ok = copied ||
               await FFmpegService()
                   .trimVideoReencode(fbPath, merged.path, keepSeconds);
           if (!ok) return fail('The recording could not be merged');
+          mergedIsRawCopy = copied;
           debugPrint('processRecording: grid merge failed — saved the '
               'fallback clip from ${fallbackClip.name}');
+        }
+      }
+
+      // Bandwidth: a stream-copy trim keeps the camera's raw bitrate, and
+      // every viewer downloads the stored recording. Re-encode the raw-copy
+      // fallback at CRF 26/720p so it matches the grid-merged output size
+      // (typically 50–75% smaller). Failures keep the trimmed file — saving
+      // the recording always wins over saving bytes.
+      if (mergedIsRawCopy) {
+        onProgress?.call(58, 'Optimizing recording…');
+        final compPath = '${tmp.path}/live_merged_opt_$sessionId.mp4';
+        final comp = await FFmpegService().compressVideo720(
+            merged.path, compPath,
+            durationSec: keepSeconds > 0 ? keepSeconds : null,
+            onProgress: (f) => onProgress
+                ?.call(58 + (f * 6).round(), 'Optimizing recording…'));
+        if (comp != null &&
+            await File(comp).exists() &&
+            await File(comp).length() > 0) {
+          try {
+            await merged.delete();
+          } catch (_) {}
+          merged = File(comp);
+          debugPrint('processRecording: raw-copy fallback optimized '
+              '(${await merged.length() ~/ (1024 * 1024)} MB)');
         }
       }
 

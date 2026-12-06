@@ -202,10 +202,15 @@ class FFmpegService {
 
       // Encoder ladder — libx264 when present, then openh264, then the
       // always-available native mpeg4 encoder.
+      // Shabdika 3.0 bandwidth work: the old encode (ultrafast, fixed
+      // 1600k) produced ~12.7 MB per minute of podcast. CRF 27 with a
+      // 1200k cap keeps talking-heads content visually identical at 15 fps
+      // while roughly HALVING the merged file — and the recording is what
+      // every viewer downloads, so this is the biggest in-app egress lever.
       final encoders = [
-        '-c:v libx264 -preset ultrafast -b:v 1600k',
-        '-c:v libopenh264 -b:v 1600k',
-        '-c:v mpeg4 -b:v 1800k',
+        '-c:v libx264 -preset superfast -crf 27 -maxrate 1200k -bufsize 2400k',
+        '-c:v libopenh264 -b:v 1200k',
+        '-c:v mpeg4 -b:v 1400k',
       ];
       for (final enc in encoders) {
         final command = '-y ${chunks.map((c) => '-i "${c.path}"').join(' ')} '
@@ -237,12 +242,12 @@ class FFmpegService {
         }
         try {
           final code = await session.getReturnCode().timeout(
-                const Duration(minutes: 8),
+                const Duration(minutes: 12),
                 onTimeout: () {
                   try {
                     FFmpegKit.cancel(session.getSessionId());
                   } catch (_) {}
-                  throw TimeoutException('mergeLiveGrid exceeded 8 min');
+                  throw TimeoutException('mergeLiveGrid exceeded 12 min');
                 },
               );
           if (ReturnCode.isSuccess(code) &&
@@ -293,10 +298,17 @@ class FFmpegService {
     await _acquire();
     _isProcessing = true;
     try {
-      final encoders = ['libopenh264', 'libx264', 'mpeg4'];
-      for (final enc in encoders) {
+      // Same CRF ladder as mergeLiveGrid — the trimmed clip either becomes
+      // the saved recording directly (single-host fallback) or a merge
+      // input; both end up smaller than the old fixed 1200k ultrafast.
+      final attempts = [
+        '-c:v libx264 -preset superfast -crf 26 -maxrate 1200k -bufsize 2400k',
+        '-c:v libopenh264 -b:v 1200k',
+        '-c:v mpeg4 -b:v 1400k',
+      ];
+      for (final enc in attempts) {
         final command = '-y -ss 0 -i "$inputPath" -t $seconds '
-            '-c:v $enc -preset ultrafast -b:v 1200k -c:a aac -b:a 96k '
+            '$enc -c:a aac -b:a 96k '
             '-movflags +faststart "$outputPath"';
         if (await _runSession(command, const Duration(minutes: 6)) &&
             await File(outputPath).exists()) {
@@ -312,21 +324,104 @@ class FFmpegService {
     }
   }
 
+  /// Bandwidth tier for Bytes/Reels — single-input quality-preserving
+  /// compression at 720p (x264 CRF 24 with a 2500k cap, AAC 128k audio,
+  /// faststart). Used when the native transcoder fails so the RAW camera
+  /// file (up to 30 MB) never reaches storage; a 60 s Byte lands at
+  /// roughly a quarter of the raw size with no visible quality loss.
+  ///
+  /// Returns the compressed path, or null on failure — the caller then
+  /// applies its own last-resort fallback. [onProgress] reports 0..1 from
+  /// the encoder's processed-time statistics ([durationSec] is the cap).
+  Future<String?> compressVideo720(String inputPath, String outputPath,
+      {int? durationSec, void Function(double)? onProgress}) async {
+    await _acquire();
+    _isProcessing = true;
+    try {
+      final attempts = [
+        '-c:v libx264 -preset veryfast -crf 24 -maxrate 2500k -bufsize 5000k',
+        '-c:v libopenh264 -b:v 2200k',
+        '-c:v mpeg4 -b:v 2500k',
+      ];
+      for (final enc in attempts) {
+        final command = '-y -i "$inputPath" '
+            '-map 0:v:0 -map 0:a:0? '
+            '-vf "scale=720:720:force_original_aspect_ratio=decrease:'
+            'force_divisible_by=2" '
+            '$enc -pix_fmt yuv420p '
+            '-c:a aac -b:a 128k -ar 44100 '
+            '-movflags +faststart "$outputPath"';
+
+        final session = await FFmpegKit.execute(command);
+        final capMs = (durationSec != null && durationSec > 0)
+            ? durationSec * 1000
+            : 0;
+        Timer? progressTimer;
+        if (onProgress != null) {
+          progressTimer = Timer.periodic(const Duration(milliseconds: 700),
+              (_) async {
+            try {
+              final stats = await session.getStatistics();
+              final t = stats.isNotEmpty ? stats.first.getTime() : 0;
+              if (capMs > 0 && t > 0) {
+                onProgress((t / capMs).clamp(0.0, 0.95));
+              }
+            } catch (_) {}
+          });
+        }
+        try {
+          final code = await session.getReturnCode().timeout(
+                const Duration(minutes: 10),
+                onTimeout: () {
+                  try {
+                    FFmpegKit.cancel(session.getSessionId());
+                  } catch (_) {}
+                  throw TimeoutException('compressVideo720 exceeded 10 min');
+                },
+              );
+          if (ReturnCode.isSuccess(code) &&
+              await File(outputPath).exists() &&
+              await File(outputPath).length() > 0) {
+            return outputPath;
+          }
+        } catch (e) {
+          print('FFmpeg: compress attempt failed/timed out: $e');
+        } finally {
+          progressTimer?.cancel();
+        }
+        final logs = (await session.getAllLogsAsString()) ?? '';
+        print('FFmpeg: compressVideo720 attempt failed ($enc): '
+            '${logs.length > 400 ? logs.substring(logs.length - 400) : logs}');
+      }
+      return null;
+    } catch (e) {
+      print('FFmpeg: compressVideo720 failed: $e');
+      return null;
+    } finally {
+      _isProcessing = false;
+    }
+  }
+
   /// Grabs a poster frame from a video for the recordings grid.
+  /// Frames are capped to 720 px (portrait and landscape both keep their
+  /// aspect) — full-resolution camera frames are 3–4× larger and are
+  /// re-downloaded by every device that renders the grid.
   Future<String?> videoSnapshot(String videoPath, String outputPath,
       {int atSecond = 1}) async {
     await _acquire(stealAfter: const Duration(seconds: 4));
     _isProcessing = true;
     try {
+      const scale =
+          '-vf "scale=720:720:force_original_aspect_ratio=decrease:force_divisible_by=2"';
       final command =
-          '-y -ss $atSecond -i "$videoPath" -frames:v 1 -q:v 5 "$outputPath"';
+          '-y -ss $atSecond -i "$videoPath" -frames:v 1 $scale -q:v 5 "$outputPath"';
       if (await _runSession(command, const Duration(minutes: 1)) &&
           await File(outputPath).exists()) {
         return outputPath;
       }
       // Retry at 0s in case the video is shorter than 1s.
       if (await _runSession(
-              '-y -ss 0 -i "$videoPath" -frames:v 1 -q:v 5 "$outputPath"',
+              '-y -ss 0 -i "$videoPath" -frames:v 1 $scale -q:v 5 "$outputPath"',
               const Duration(minutes: 1)) &&
           await File(outputPath).exists()) {
         return outputPath;
