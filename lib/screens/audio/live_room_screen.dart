@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:intl/intl.dart';
 import '../../utils/mic_permission.dart'; // Shabdika 2.0: iOS-safe mic gate
 import 'package:zego_uikit_prebuilt_live_audio_room/zego_uikit_prebuilt_live_audio_room.dart';
 import 'package:zego_uikit/zego_uikit.dart';
@@ -385,7 +386,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   Future<void> _openGiftSheet(LiveRoomModel room) async {
     // Everyone on stage can receive a gift: host, co-host and speakers.
     final stageUids = <String>{
-      room.hostUid,
+      if (room.hostUid.isNotEmpty) room.hostUid,
       if (room.coHostUid != null && room.coHostUid!.isNotEmpty) room.coHostUid!,
       ...room.participants.where((p) {
         final r = room.roles[p];
@@ -393,8 +394,15 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       }),
     }..remove(widget.userId);
     if (stageUids.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('No one is on stage to receive a gift yet.'),
+      // The presser is the only person on stage — explain that a receiver
+      // is needed (the host themselves cannot receive their own gift).
+      final iAmOnStage = room.hostUid == widget.userId ||
+          room.coHostUid == widget.userId ||
+          room.roles[widget.userId] == 'speaker';
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(iAmOnStage
+              ? "You're the only one on stage right now — a gift needs someone else on stage to receive it."
+              : 'No one is on stage to receive a gift yet.'),
           behavior: SnackBarBehavior.floating));
       return;
     }
@@ -619,15 +627,43 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     final isHost = room.hostUid == widget.userId;
 
     // Room is not live:
-    //  - Host re-entering their own room → revive it so they can restart the session.
-    //  - Anyone else → return to the previous screen with a notice.
+    //  - SCHEDULED room (scheduled_at set): it NEVER auto-starts. The host
+    //    sees a lobby with an explicit "Start now" button; listeners see a
+    //    waiting screen ("postponed — waiting for host" once the time has
+    //    passed). The Zego room only mounts once the host goes live, so no
+    //    minutes are wasted while everyone waits.
+    //  - ENDED room (no scheduled_at): host may restart the session (revive),
+    //    everyone else is returned to the feed.
     if (!room.isLive) {
-      // If the host just pressed End Room, don't auto-revive — let them leave.
-      if (isHost && !_isEndingRoom) {
+      // If the host just pressed End Room, don't revive — let them leave.
+      if (_isEndingRoom) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) {
+            Navigator.pushNamedAndRemoveUntil(context, '/main', (route) => false);
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text("The session has been ended by the host."),
+                behavior: SnackBarBehavior.floating,
+              ),
+            );
+          }
+        });
+        return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      }
+      if (room.scheduledAt != null) {
+        return _ScheduledLobby(
+          room: room,
+          isHost: isHost,
+          onStart: () {
             // Also clears scheduled_at so a scheduled room that has gone
             // live never shows as "Upcoming" again.
+            _supabaseService.goLiveFromSchedule(widget.roomId);
+          },
+        );
+      }
+      if (isHost) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
             _supabaseService.goLiveFromSchedule(widget.roomId);
           }
         });
@@ -2689,6 +2725,310 @@ class _InviteSearchResultsState extends State<_InviteSearchResults> {
             isParticipant ? "Joined ✓" : (isInvited ? "Invited ✓" : "Invite"),
             style: GoogleFonts.dmSans(
                 fontSize: 12, fontWeight: FontWeight.bold),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Scheduled-room lobby. Shown INSTEAD of the Zego room while a scheduled
+/// room has not gone live yet — nobody joins Zego here, so no minutes are
+/// spent while waiting.
+///  - Host: room details + an explicit "START NOW — GO LIVE" button.
+///  - Listener: waiting screen; once the scheduled time has passed the copy
+///    becomes "It's been a little bit postponed — waiting for the host".
+class _ScheduledLobby extends StatefulWidget {
+  final LiveRoomModel room;
+  final bool isHost;
+  final VoidCallback onStart;
+
+  const _ScheduledLobby({
+    required this.room,
+    required this.isHost,
+    required this.onStart,
+  });
+
+  @override
+  State<_ScheduledLobby> createState() => _ScheduledLobbyState();
+}
+
+class _ScheduledLobbyState extends State<_ScheduledLobby> {
+  Timer? _tick;
+
+  @override
+  void initState() {
+    super.initState();
+    // Keeps the countdown fresh and flips the copy to "postponed" at the
+    // scheduled time even if the room stream is quiet.
+    _tick = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    super.dispose();
+  }
+
+  String get _countdown {
+    final diff = widget.room.scheduledAt!.difference(DateTime.now());
+    if (diff.isNegative) return 'Starting now';
+    if (diff.inDays > 0) return 'in ${diff.inDays}d ${diff.inHours % 24}h';
+    if (diff.inHours > 0) return 'in ${diff.inHours}h ${diff.inMinutes % 60}m';
+    if (diff.inMinutes > 0) return 'in ${diff.inMinutes}m';
+    return 'Starting now';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final room = widget.room;
+    final at = room.scheduledAt!;
+    final overdue = at.isBefore(DateTime.now());
+    final cover = (room.roomImageUrl ?? '').isNotEmpty
+        ? room.roomImageUrl!
+        : (room.hostImage ?? '');
+
+    return Scaffold(
+      backgroundColor: const Color(0xFF1A0A2E),
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Align(
+                alignment: Alignment.centerLeft,
+                child: IconButton(
+                  icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
+                  onPressed: () => Navigator.of(context).maybePop(),
+                ),
+              ),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(20),
+                child: Container(
+                  width: double.infinity,
+                  height: 190,
+                  color: AppConstants.goldColor.withOpacity(0.12),
+                  child: cover.isNotEmpty
+                      ? Image(
+                          image: ImageUtil.getImageProvider(cover),
+                          fit: BoxFit.cover,
+                        )
+                      : Icon(Icons.event_note_rounded,
+                          color: AppConstants.goldColor.withOpacity(0.5), size: 40),
+                ),
+              ),
+              const SizedBox(height: 20),
+              Row(
+                children: [
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: AppConstants.goldColor.withOpacity(0.14),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.event_available_rounded,
+                            size: 13, color: AppConstants.goldColor),
+                        const SizedBox(width: 5),
+                        Text("SCHEDULED",
+                            style: GoogleFonts.dmSans(
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                                letterSpacing: 0.6,
+                                color: AppConstants.goldColor)),
+                      ],
+                    ),
+                  ),
+                  if (room.entryFeeCoins > 0) ...[
+                    const SizedBox(width: 8),
+                    Icon(Icons.monetization_on_rounded,
+                        size: 14, color: AppConstants.goldColor),
+                    const SizedBox(width: 3),
+                    Text("${room.entryFeeCoins}",
+                        style: GoogleFonts.dmSans(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: AppConstants.goldColor)),
+                  ],
+                  const Spacer(),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: AppConstants.goldColor.withOpacity(0.12),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(_countdown,
+                        style: GoogleFonts.dmSans(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.bold,
+                            color: AppConstants.goldColor)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              Text(room.title,
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.playfairDisplay(
+                      fontSize: 24, fontWeight: FontWeight.bold, color: Colors.white)),
+              const SizedBox(height: 10),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.calendar_today_rounded,
+                      size: 13, color: Colors.white.withOpacity(0.65)),
+                  const SizedBox(width: 5),
+                  Text(DateFormat('EEE, d MMM').format(at),
+                      style: GoogleFonts.dmSans(
+                          fontSize: 13, color: Colors.white.withOpacity(0.75))),
+                  const SizedBox(width: 12),
+                  Icon(Icons.schedule_rounded,
+                      size: 14, color: Colors.white.withOpacity(0.65)),
+                  const SizedBox(width: 5),
+                  Text(DateFormat('h:mm a').format(at),
+                      style: GoogleFonts.dmSans(
+                          fontSize: 13,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white)),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  CircleAvatar(
+                    radius: 12,
+                    backgroundImage:
+                        ImageUtil.getImageProvider(room.hostImage ?? ''),
+                    backgroundColor: AppConstants.goldColor.withOpacity(0.15),
+                  ),
+                  const SizedBox(width: 7),
+                  Text("Hosted by ${room.hostName}",
+                      style: GoogleFonts.dmSans(
+                          fontSize: 12.5, color: Colors.white.withOpacity(0.7))),
+                ],
+              ),
+              const SizedBox(height: 26),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: Colors.white.withOpacity(0.06),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                      color: AppConstants.goldColor.withOpacity(0.25)),
+                ),
+                child: overdue
+                    ? Column(
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(Icons.hourglass_top_rounded,
+                                  size: 16, color: Colors.orangeAccent),
+                              const SizedBox(width: 7),
+                              Flexible(
+                                child: Text(
+                                  "It's been a little bit postponed — waiting for ${room.hostName}",
+                                  textAlign: TextAlign.center,
+                                  style: GoogleFonts.dmSans(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            widget.isHost
+                                ? "You're the host — tap Start below whenever you're ready."
+                                : "The room opens the moment the host arrives and goes live.",
+                            textAlign: TextAlign.center,
+                            style: GoogleFonts.dmSans(
+                                fontSize: 12, color: Colors.white.withOpacity(0.6)),
+                          ),
+                        ],
+                      )
+                    : Column(
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(Icons.event_available_rounded,
+                                  size: 16, color: AppConstants.goldColor),
+                              const SizedBox(width: 7),
+                              Flexible(
+                                child: Text(
+                                  "Scheduled for ${DateFormat('EEE, d MMM').format(at)} at ${DateFormat('h:mm a').format(at)}",
+                                  textAlign: TextAlign.center,
+                                  style: GoogleFonts.dmSans(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            widget.isHost
+                                ? "You can start early — or come back at the scheduled time."
+                                : "We'll take you straight into the room as soon as the host starts it.",
+                            textAlign: TextAlign.center,
+                            style: GoogleFonts.dmSans(
+                                fontSize: 12, color: Colors.white.withOpacity(0.6)),
+                          ),
+                        ],
+                      ),
+              ),
+              const SizedBox(height: 28),
+              if (widget.isHost)
+                SizedBox(
+                  width: double.infinity,
+                  height: 52,
+                  child: ElevatedButton(
+                    onPressed: widget.onStart,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppConstants.goldColor,
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14)),
+                    ),
+                    child: Text("START NOW — GO LIVE",
+                        style: GoogleFonts.dmSans(
+                            fontSize: 14.5, fontWeight: FontWeight.bold)),
+                  ),
+                )
+              else
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: AppConstants.goldColor),
+                    ),
+                    const SizedBox(width: 10),
+                    Text("Waiting for the host…",
+                        style: GoogleFonts.dmSans(
+                            fontSize: 13, color: Colors.white.withOpacity(0.7))),
+                  ],
+                ),
+              const SizedBox(height: 10),
+              Text(
+                "Nobody can speak or listen inside until the host starts.",
+                textAlign: TextAlign.center,
+                style: GoogleFonts.dmSans(
+                    fontSize: 11, color: Colors.white.withOpacity(0.45)),
+              ),
+            ],
           ),
         ),
       ),

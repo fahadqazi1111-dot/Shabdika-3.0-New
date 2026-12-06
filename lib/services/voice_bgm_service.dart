@@ -15,8 +15,11 @@
 // prebuilt UI kit only uses the audio-effect player, so there is no clash.
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:zego_express_engine/zego_express_engine.dart';
 
 import '../data/bgm_catalog.dart';
@@ -95,9 +98,17 @@ class VoiceBgmService {
       }
       // Docs: stop the previous resource before loading a new one.
       await player.stop();
-      final load = await player.loadResource(t.url);
+      var load = await player.loadResource(t.url);
+      if (load.errorCode != 0 && t.storagePath.isNotEmpty) {
+        // Some devices fail a straight network load — download the track
+        // through the Supabase SDK and play it from disk instead.
+        final local = await _downloadTrackToTemp(t);
+        if (local != null) {
+          load = await player.loadResource(local);
+        }
+      }
       if (load.errorCode != 0) {
-        error.value = 'Track could not be loaded';
+        error.value = 'Track could not be loaded (code ${load.errorCode})';
         playing.value = false;
         return false;
       }
@@ -117,6 +128,24 @@ class VoiceBgmService {
       error.value = 'Playback failed — try another track';
       playing.value = false;
       return false;
+    }
+  }
+
+  /// Downloads a catalog track to a temp file so the media player can load
+  /// it from disk when a straight network load fails on the device.
+  Future<String?> _downloadTrackToTemp(BgmTrack t) async {
+    try {
+      final data = await Supabase.instance.client.storage
+          .from('post_media')
+          .download(t.storagePath);
+      final dir = await getTemporaryDirectory();
+      final safeId = t.id.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '');
+      final file = File('${dir.path}/bgm_$safeId.mp3');
+      await file.writeAsBytes(data, flush: true);
+      return file.path;
+    } catch (e) {
+      debugPrint('VoiceBgm: download fallback failed: $e');
+      return null;
     }
   }
 

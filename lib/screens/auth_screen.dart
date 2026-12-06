@@ -9,6 +9,7 @@ import 'package:sign_in_with_apple/sign_in_with_apple.dart';
 import 'package:crypto/crypto.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../services/auth_service.dart';
+import 'auth/banned_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -107,8 +108,10 @@ class _AuthScreenState extends State<AuthScreen> {
         if (user == null) throw Exception("Login failed — no user session.");
 
         if (user.isBlockedByAdmin) {
-          // Admin-blocked: do NOT show reactivate screen — overlay shows in main_nav
-          _onSuccess();
+          // Admin-blocked: ban screen + sign-out — no app access at all.
+          Navigator.pushReplacement(context,
+              MaterialPageRoute(builder: (context) => const BannedScreen()));
+          return;
         } else if (user.status == 'suspended' || user.status == 'deleted') {
           Navigator.pushReplacementNamed(context, '/reactivate');
         } else if (!user.onboardingComplete) {
@@ -255,8 +258,11 @@ class _AuthScreenState extends State<AuthScreen> {
       final user = AuthService.instance.currentProfile;
 
       if (user?.isBlockedByAdmin == true) {
-        // Admin-blocked: do NOT show reactivate screen — overlay shows in main_nav
-        _onSuccess();
+        // Admin-blocked: ban screen + sign-out — no app access at all.
+        if (!mounted) return;
+        Navigator.pushReplacement(context,
+            MaterialPageRoute(builder: (context) => const BannedScreen()));
+        return;
       } else if (user?.status == 'suspended' || user?.status == 'deleted') {
         Navigator.pushReplacementNamed(context, '/reactivate');
       } else if (user?.onboardingComplete != true) {
@@ -309,7 +315,11 @@ class _AuthScreenState extends State<AuthScreen> {
       if (!mounted) return;
       final user = AuthService.instance.currentProfile;
       if (user?.isBlockedByAdmin == true) {
-        _onSuccess();
+        // Admin-blocked: ban screen + sign-out — no app access at all.
+        if (!mounted) return;
+        Navigator.pushReplacement(context,
+            MaterialPageRoute(builder: (context) => const BannedScreen()));
+        return;
       } else if (user?.status == 'suspended' || user?.status == 'deleted') {
         Navigator.pushReplacementNamed(context, '/reactivate');
       } else if (user?.onboardingComplete != true) {

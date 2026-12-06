@@ -44,7 +44,7 @@ class _LiveAdminPageState extends State<LiveAdminPage>
     with SingleTickerProviderStateMixin {
   final SupabaseClient _sb = Supabase.instance.client;
   late final TabController _tabs =
-      TabController(length: 5, vsync: this);
+      TabController(length: 6, vsync: this);
 
   Map<String, String> _settings = {};
   Map<String, dynamic>? _overview;
@@ -60,6 +60,11 @@ class _LiveAdminPageState extends State<LiveAdminPage>
   List<RoomEntryPayment> _entryPayments = [];
   bool _loadingRevenue = true;
 
+  // Voice-room moderation (Voice Rooms tab) — admin can END a live room or
+  // DELETE an ended/scheduled room. These actions NEVER restrict the host.
+  List<Map<String, dynamic>>? _voiceRooms;
+  bool _loadingVoiceRooms = true;
+
   // Credential form controllers.
   final _ytClientIdCtrl = TextEditingController();
   final _ytClientSecretCtrl = TextEditingController();
@@ -69,6 +74,7 @@ class _LiveAdminPageState extends State<LiveAdminPage>
     super.initState();
     _load();
     _loadRoomRevenue();
+    _loadVoiceRooms();
   }
 
   /// Loads the paid-room commission setting and the entry-payment ledger.
@@ -105,6 +111,288 @@ class _LiveAdminPageState extends State<LiveAdminPage>
           backgroundColor: Colors.redAccent));
     }
     if (mounted) setState(() => _busyKey = '');
+  }
+
+  // ── Voice Rooms moderation (Voice Rooms tab) ──────────────────────────────
+
+  Future<void> _loadVoiceRooms() async {
+    setState(() => _loadingVoiceRooms = true);
+    try {
+      final res = await _sb
+          .from('live_rooms')
+          .select()
+          .order('created_at', ascending: false)
+          .limit(100);
+      if (!mounted) return;
+      setState(() {
+        _voiceRooms = List<Map<String, dynamic>>.from(res as List);
+        _loadingVoiceRooms = false;
+      });
+    } catch (e) {
+      debugPrint('LiveAdminPage._loadVoiceRooms: $e');
+      if (mounted) setState(() => _loadingVoiceRooms = false);
+    }
+  }
+
+  /// Ends a live voice room. No strike / restriction / penalty is applied to
+  /// the host — this is a moderation action on the ROOM, not the account.
+  Future<void> _adminEndVoiceRoom(Map<String, dynamic> room) async {
+    final id = room['id'].toString();
+    setState(() => _busyKey = 'end$id');
+    try {
+      await _sb.rpc('admin_voice_room_end', params: {'p_room_id': id});
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(
+              '"${room['title'] ?? 'Room'}" was ended by admin — the host is NOT restricted'),
+          backgroundColor: AppConstants.inkColor));
+      await _loadVoiceRooms();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Could not end room: $e'),
+          backgroundColor: Colors.redAccent));
+    }
+    if (mounted) setState(() => _busyKey = '');
+  }
+
+  /// Deletes a voice room entirely. Ends it first (clients exit), then
+  /// removes the row. No strike / restriction is applied to the host.
+  Future<void> _adminDeleteVoiceRoom(Map<String, dynamic> room) async {
+    final id = room['id'].toString();
+    final title = (room['title'] ?? 'Room').toString();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete voice room?'),
+        content: Text(
+            '“$title” will be deleted for everyone. This does NOT restrict or penalize the host.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Delete',
+                  style: TextStyle(color: Colors.red))),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    setState(() => _busyKey = 'del$id');
+    try {
+      await _sb.rpc('admin_voice_room_delete', params: {'p_room_id': id});
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('“$title” deleted — the host is NOT restricted'),
+          backgroundColor: AppConstants.inkColor));
+      await _loadVoiceRooms();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Could not delete room: $e'),
+          backgroundColor: Colors.redAccent));
+    }
+    if (mounted) setState(() => _busyKey = '');
+  }
+
+  Widget _buildVoiceRooms(AppColors col) {
+    if (_loadingVoiceRooms) {
+      return const Center(
+          child: Padding(
+              padding: EdgeInsets.all(40),
+              child: CircularProgressIndicator(color: AppConstants.goldColor)));
+    }
+    final rooms = _voiceRooms ?? const [];
+    return RefreshIndicator(
+      onRefresh: _loadVoiceRooms,
+      color: AppConstants.goldColor,
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: AppConstants.goldColor.withOpacity(0.08),
+              borderRadius: BorderRadius.circular(12),
+              border:
+                  Border.all(color: AppConstants.goldColor.withOpacity(0.25)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.shield_outlined,
+                    size: 16, color: AppConstants.goldColor),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'End or delete any voice room. Admin actions never restrict or penalize the host.',
+                    style: GoogleFonts.dmSans(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: col.text),
+                  ),
+                ),
+                IconButton(
+                  onPressed: _loadVoiceRooms,
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (rooms.isEmpty)
+            Padding(
+              padding: const EdgeInsets.all(28),
+              child: Text('No voice rooms yet.',
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.dmSans(fontSize: 13, color: col.muted)),
+            ),
+          for (final room in rooms) _voiceRoomCard(room, col),
+        ],
+      ),
+    );
+  }
+
+  Widget _voiceRoomCard(Map<String, dynamic> room, AppColors col) {
+    final id = room['id'].toString();
+    final live = room['is_live'] == true;
+    final scheduledAt = room['scheduled_at'];
+    final title = (room['title'] ?? 'Room').toString();
+    final cover = (room['cover_image'] ?? '').toString();
+    final hostUid = (room['host_uid'] ?? '').toString();
+    final fee = (room['entry_fee_coins'] as num?)?.toInt() ?? 0;
+    final createdAt = DateTime.tryParse('${room['created_at'] ?? ''}');
+    final busy = _busyKey == 'end$id' || _busyKey == 'del$id';
+
+    final (statusLabel, statusColor) = live
+        ? ('LIVE', Colors.red)
+        : scheduledAt != null
+            ? ('SCHEDULED', AppConstants.goldColor)
+            : ('ENDED', Colors.grey);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: col.card,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: col.border),
+      ),
+      child: Row(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(10),
+            child: Container(
+              width: 56,
+              height: 56,
+              color: AppConstants.goldColor.withOpacity(0.12),
+              child: cover.isNotEmpty
+                  ? Image(image: NetworkImage(cover), fit: BoxFit.cover)
+                  : Icon(Icons.mic_rounded,
+                      color: AppConstants.goldColor.withOpacity(0.5)),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.dmSans(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w800,
+                        color: col.text)),
+                const SizedBox(height: 3),
+                Row(children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                        color: statusColor.withOpacity(0.14),
+                        borderRadius: BorderRadius.circular(6)),
+                    child: Text(statusLabel,
+                        style: GoogleFonts.dmSans(
+                            fontSize: 9,
+                            fontWeight: FontWeight.bold,
+                            letterSpacing: 0.5,
+                            color: statusColor)),
+                  ),
+                  if (fee > 0) ...[
+                    const SizedBox(width: 6),
+                    Icon(Icons.monetization_on_rounded,
+                        size: 12, color: AppConstants.goldColor),
+                    const SizedBox(width: 2),
+                    Text('$fee',
+                        style: GoogleFonts.dmSans(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.bold,
+                            color: AppConstants.goldColor)),
+                  ],
+                ]),
+                const SizedBox(height: 3),
+                Text(
+                  'Host ${hostUid.length > 8 ? hostUid.substring(0, 8) : hostUid} · ${createdAt != null ? DateFormat('d MMM, h:mm a').format(createdAt) : ''}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.dmSans(
+                      fontSize: 10.5, color: col.muted),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          if (busy)
+            const SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(strokeWidth: 2))
+          else
+            Column(
+              children: [
+                if (live)
+                  SizedBox(
+                    width: 74,
+                    height: 32,
+                    child: ElevatedButton(
+                      onPressed: () => _adminEndVoiceRoom(room),
+                      style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.red.shade700,
+                          foregroundColor: Colors.white,
+                          padding: EdgeInsets.zero,
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(9))),
+                      child: Text('END',
+                          style: GoogleFonts.dmSans(
+                              fontSize: 11, fontWeight: FontWeight.bold)),
+                    ),
+                  ),
+                const SizedBox(height: 6),
+                SizedBox(
+                  width: 74,
+                  height: 32,
+                  child: OutlinedButton(
+                    onPressed:
+                        live ? null : () => _adminDeleteVoiceRoom(room),
+                    style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.redAccent,
+                        side: BorderSide(
+                            color: Colors.redAccent
+                                .withOpacity(live ? 0.35 : 0.8)),
+                        padding: EdgeInsets.zero,
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(9))),
+                    child: Text('DELETE',
+                        style: GoogleFonts.dmSans(
+                            fontSize: 10.5, fontWeight: FontWeight.bold)),
+                  ),
+                ),
+              ],
+            ),
+        ],
+      ),
+    );
   }
 
   Future<void> _load() async {
@@ -183,6 +471,7 @@ class _LiveAdminPageState extends State<LiveAdminPage>
           indicatorColor: col.gold,
           tabs: const [
             Tab(text: 'Overview'),
+            Tab(text: 'Voice Rooms'),
             Tab(text: 'Recordings'),
             Tab(text: 'Revenue'),
             Tab(text: 'Settings'),
@@ -194,6 +483,7 @@ class _LiveAdminPageState extends State<LiveAdminPage>
             controller: _tabs,
             children: [
               _buildOverview(col),
+              _buildVoiceRooms(col),
               _buildRecordings(col),
               _buildRevenue(col),
               _buildSettings(col),

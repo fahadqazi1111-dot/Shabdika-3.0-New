@@ -12,6 +12,7 @@ import 'screens/auth_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/profile_setup/profile_info_screen.dart';
 import 'screens/auth/reactivation_screen.dart';
+import 'screens/auth/banned_screen.dart';
 import 'utils/constants.dart';
 import 'utils/app_theme.dart';
 
@@ -226,7 +227,12 @@ class _AppLoaderState extends State<_AppLoader> {
 
       String initRoute = '/';
       if (session != null || prefsLoggedIn) {
-        initRoute = '/main';
+        // A blocked account never enters the app — it lands on the ban
+        // screen (which also signs the stale session out).
+        initRoute = (session != null &&
+                AuthService.instance.currentProfile?.isBlockedByAdmin == true)
+            ? '/banned'
+            : '/main';
       } else if (prefs.getBool(AppConstants.onboardingKey) == true) {
         initRoute = '/auth';
       }
@@ -594,6 +600,7 @@ class _ShabkadaAppState extends State<ShabkadaApp> with WidgetsBindingObserver {
         '/auth': (context) => const AuthScreen(),
         '/main': (context) => const MainNavScreen(),
         '/reactivate': (context) => const ReactivationScreen(),
+        '/banned': (context) => const BannedScreen(),
       },
     );
   }
