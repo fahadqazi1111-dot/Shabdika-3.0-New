@@ -139,6 +139,10 @@ class LiveHost {
   final String streamId;
   final DateTime joinedAt;
 
+  /// Optional stage role for display — 'Host' | 'Co-host' | 'Speaker'. Used
+  /// by the gift sheet so the sender can pick exactly WHO receives the gift.
+  final String? roleLabel;
+
   const LiveHost({
     required this.sessionId,
     required this.uid,
@@ -149,6 +153,7 @@ class LiveHost {
     this.micOn = true,
     required this.streamId,
     required this.joinedAt,
+    this.roleLabel,
   });
 
   factory LiveHost.fromMap(Map<String, dynamic> d) => LiveHost(
@@ -162,6 +167,20 @@ class LiveHost {
         streamId: (d['stream_id'] as String?) ?? '',
         joinedAt: DateTime.tryParse(d['joined_at']?.toString() ?? '')?.toLocal() ??
             DateTime.now(),
+      );
+
+  /// A copy of this host with a display role ('Host' | 'Co-host' | …).
+  LiveHost copyWithRole(String role) => LiveHost(
+        sessionId: sessionId,
+        uid: uid,
+        name: name,
+        image: image,
+        isMain: isMain,
+        cameraOn: cameraOn,
+        micOn: micOn,
+        streamId: streamId,
+        joinedAt: joinedAt,
+        roleLabel: role,
       );
 }
 
@@ -352,6 +371,10 @@ class RoomGiftEvent {
   final String giftEmoji;
   final int coins;
 
+  /// Particle style of the gift burst — mirrors gifts.animation
+  /// (flower | heart | butterfly | music | balloon | twinkle | boom …).
+  final String? animation;
+
   const RoomGiftEvent({
     required this.id,
     required this.roomId,
@@ -363,6 +386,7 @@ class RoomGiftEvent {
     required this.giftName,
     required this.giftEmoji,
     required this.coins,
+    this.animation,
   });
 
   factory RoomGiftEvent.fromMap(Map<String, dynamic> d) => RoomGiftEvent(
@@ -376,6 +400,7 @@ class RoomGiftEvent {
         giftName: (d['gift_name'] ?? 'Gift') as String,
         giftEmoji: (d['gift_emoji'] ?? '🎁') as String,
         coins: (d['coins'] as num?)?.toInt() ?? 0,
+        animation: d['animation']?.toString(),
       );
 }
 

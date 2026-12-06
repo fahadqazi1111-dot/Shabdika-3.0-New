@@ -209,6 +209,23 @@ class CoinService {
   // GIFTING
   // ─────────────────────────────────────────────────────────────────────────
 
+  /// The wallet balance that server-side coin mutations ACTUALLY spend in
+  /// the current gateway mode — demo payments debit `demo_coins`, a real
+  /// gateway debits `coins`. Every client-side affordability gate must use
+  /// this (raw `coinBalance` shows 0 for demo wallets and would block gifts
+  /// the server would happily charge).
+  int spendableBalanceOf(WalletSnapshot w) =>
+      _paymentsDemo ? w.demoCoins : w.coinBalance;
+
+  /// Wallet + finance config in one call — gifting surfaces use this so the
+  /// affordability gate always matches the server's gateway mode.
+  Future<(WalletSnapshot?, int)> loadSpendableWallet() async {
+    await loadFinanceConfig();
+    final wallet = await loadWallet();
+    if (wallet == null) return (null, 0);
+    return (wallet, spendableBalanceOf(wallet));
+  }
+
   /// Active gifts sorted for the picker (public.gifts, coin_price).
   Future<List<GiftItem>> loadGifts() async {
     try {

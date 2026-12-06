@@ -2,22 +2,42 @@
 //
 // Shabdika 3.0 LIVE — host Background Music for Voice Rooms.
 //
-// Hosts pick a track from the admin-managed `bgm_tracks` catalog and play it
-// during a live session. The audio is mixed into the host's own published
-// stream via the Zego media player's aux channel (`enableAux(true)`), so
-// EVERY listener and co-host hears the music — not just the device that
-// plays it. Microphone audio flows through the normal publish path and is
-// untouched: the engine sums mic + aux on the publish side, and the volume
-// slider only changes the music level, never the voice level.
+// Hosts pick a track from the admin-managed `bgm_tracks` catalog or any file
+// on their device and play it during a live session. The audio is mixed into
+// the host's own published stream via the Zego media player's aux channel
+// (`enableAux(true)`), so EVERY listener and co-host hears the music — not
+// just the device that plays it. Microphone audio flows through the normal
+// publish path and is untouched: the engine sums mic + aux on the publish
+// side, and the volume slider only changes the music level, never the voice.
 //
+// ── Why tracks failed to load (Zego error 1008005) ──────────────────────────
+// Zego's media player returns 1008005 (MediaPlayerFileFormatError) when it
+// cannot fetch/parse the resource: its network stack is far less tolerant
+// than a browser (slow mobile networks, CDN quirks) and it only plays a
+// small set of audio formats (mp3 / m4a / aac / wav / flac / ogg-vorbis).
+// Device-picked files are often opus / amr / wma / webm — all unsupported.
+//
+// The fix loads EVERY track from a validated LOCAL file and never asks the
+// Zego player to touch the network:
+//   1. Catalog track → downloaded to a stable cache path (size-validated).
+//      Device file → copied to cache with a clean ASCII name (content://
+//      paths, spaces and unicode names break the native loader).
+//   2. If the extension is outside the supported set the file is transcoded
+//      to a clean AAC .m4a (44.1 kHz stereo) with FFmpeg.
+//   3. loadResource(local) — the supported path.
+//   4. Fallback A: transcode + reload (handles mislabeled extensions).
+//   5. Fallback B: loadResourceFromMediaData(bytes) — bypasses path probing
+//      entirely and always works for decodable audio.
 // One media player lives for the whole room session (lazy-created on first
-// play, destroyed when the room closes) and is shared across the app — the
-// prebuilt UI kit only uses the audio-effect player, so there is no clash.
+// play, destroyed when the room closes).
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
+import 'package:ffmpeg_kit_flutter_new_video/ffmpeg_kit.dart';
+import 'package:ffmpeg_kit_flutter_new_video/return_code.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:zego_express_engine/zego_express_engine.dart';
@@ -31,11 +51,20 @@ class VoiceBgmService {
   ZegoMediaPlayer? _player;
   bool _creating = false;
 
+  /// Extensions the Zego media player decodes natively. Anything else is
+  /// transcoded to AAC before loading.
+  static const _supportedExtensions = [
+    'mp3', 'm4a', 'aac', 'wav', 'flac', 'ogg',
+  ];
+
   /// Current track (null = nothing selected / stopped).
   final ValueNotifier<BgmTrack?> track = ValueNotifier<BgmTrack?>(null);
 
   /// True while the player is actively playing.
   final ValueNotifier<bool> playing = ValueNotifier<bool>(false);
+
+  /// True while the track is being fetched/converted before playback.
+  final ValueNotifier<bool> preparing = ValueNotifier<bool>(false);
 
   /// Music volume 0–200 (Zego scale; 60 ≈ a comfortable bed under speech).
   final ValueNotifier<int> volume = ValueNotifier<int>(60);
@@ -74,6 +103,122 @@ class VoiceBgmService {
     }
   }
 
+  // ── Local file resolution ─────────────────────────────────────────────────
+
+  /// Directory that holds the downloaded/converted copies.
+  Future<Directory> _cacheDir() async {
+    final tmp = await getTemporaryDirectory();
+    final dir = Directory('${tmp.path}/bgm_room_cache');
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    return dir;
+  }
+
+  /// Returns a clean local path for [t]:
+  ///  • device pick  → sanitized copy in cache (always)
+  ///  • catalog track → stable cache path, downloaded once (reused forever)
+  /// Returns null (with [error] set) when nothing usable could be produced.
+  Future<String?> _resolveLocalFile(BgmTrack t) async {
+    final isDevice = t.id.startsWith('device:');
+    final dir = await _cacheDir();
+
+    if (isDevice) {
+      final src = t.url;
+      if (src.isEmpty || !File(src).existsSync()) {
+        error.value = 'That file is no longer available on this device';
+        return null;
+      }
+      final f = File(src);
+      if (f.lengthSync() < 512) {
+        error.value = 'That file looks empty — pick another audio file';
+        return null;
+      }
+      final ext = _extOf(src) ?? 'audio';
+      // ASCII-only name — unicode/spaces in picked file names break the
+      // native path handling on some devices. A deterministic hash keeps
+      // the copy (and its converted sibling) cacheable across replays.
+      final hash = (src.hashCode.abs() % 1000000000).toString();
+      final destFile = File('${dir.path}/device_$hash.$ext');
+      if (destFile.existsSync() &&
+          destFile.lengthSync() == f.lengthSync()) {
+        return destFile.path;
+      }
+      try {
+        await f.copy(destFile.path);
+        return destFile.path;
+      } catch (e) {
+        debugPrint('VoiceBgm: device copy failed: $e');
+        error.value = 'Could not read that audio file';
+        return null;
+      }
+    }
+
+    // ── Catalog track: reuse a previously downloaded copy when present.
+    final safeId = t.id.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '');
+    final ext = _extOf(t.url) ?? 'mp3';
+    final cached = '${dir.path}/bgm_$safeId.$ext';
+    final cachedFile = File(cached);
+    if (cachedFile.existsSync() && cachedFile.lengthSync() > 10240) {
+      return cached;
+    }
+
+    final data = await _downloadTrackBytes(t);
+    if (data == null || data.length < 1024) {
+      error.value = 'Could not download this track — check your connection';
+      return null;
+    }
+    try {
+      await cachedFile.writeAsBytes(data, flush: true);
+      return cached;
+    } catch (e) {
+      debugPrint('VoiceBgm: cache write failed: $e');
+      error.value = 'Could not save this track locally';
+      return null;
+    }
+  }
+
+  String? _extOf(String path) {
+    final clean = path.split('?').first.split('#').first;
+    final dot = clean.lastIndexOf('.');
+    if (dot < 0 || dot == clean.length - 1) return null;
+    return clean.substring(dot + 1).toLowerCase();
+  }
+
+  /// Downloads a catalog track — first a plain HTTP GET of the public URL,
+  /// then (if that fails) the authenticated Supabase Storage download.
+  Future<Uint8List?> _downloadTrackBytes(BgmTrack t) async {
+    // 1) Direct HTTP (public bucket) — streams efficiently on mobile.
+    try {
+      final client = HttpClient();
+      client.connectionTimeout = const Duration(seconds: 15);
+      final req = await client.getUrl(Uri.parse(t.url));
+      final resp = await req.close();
+      if (resp.statusCode == 200) {
+        final builder = BytesBuilder(copy: false);
+        await for (final chunk in resp) {
+          builder.add(chunk);
+        }
+        final bytes = builder.takeBytes();
+        client.close(force: true);
+        if (bytes.length > 1024) return bytes;
+      } else {
+        client.close(force: true);
+      }
+    } catch (e) {
+      debugPrint('VoiceBgm: http download failed: $e');
+    }
+    // 2) Authenticated Supabase download (works even when the bucket is not
+    //    public or Cloudflare interferes with raw GETs).
+    try {
+      final data = await Supabase.instance.client.storage
+          .from('post_media')
+          .download(t.storagePath);
+      if (data.isNotEmpty) return Uint8List.fromList(data);
+    } catch (e) {
+      debugPrint('VoiceBgm: supabase download failed: $e');
+    }
+    return null;
+  }
+
   // ── Playback ──────────────────────────────────────────────────────────────
 
   /// Loads and plays [t] (or, if [t] is already current and paused, resumes).
@@ -98,31 +243,60 @@ class VoiceBgmService {
       }
       // Docs: stop the previous resource before loading a new one.
       await player.stop();
-      var load = await player.loadResource(t.url);
-      if (load.errorCode != 0 && t.storagePath.isNotEmpty) {
-        // Some devices fail a straight network load — download the track
-        // through the Supabase SDK and play it from disk instead.
-        final local = await _downloadTrackToTemp(t);
-        if (local != null) {
-          load = await player.loadResource(local);
+
+      preparing.value = true;
+      final String activePath;
+      try {
+        final resolved = await _resolveLocalFile(t);
+        if (resolved == null) {
+          preparing.value = false;
+          playing.value = false;
+          return false;
+        }
+        // Unsupported container (opus/amr/wma/webm/…)? Convert up-front so
+        // the Zego player only ever sees a format it understands.
+        activePath = await _prepareFormat(resolved);
+      } finally {
+        preparing.value = false;
+      }
+
+      var load = await player.loadResource(activePath);
+      if (load.errorCode != 0) {
+        debugPrint(
+            'VoiceBgm: loadResource(${_shortPath(activePath)}) failed '
+            'code=${load.errorCode}');
+        // Fallback A — rebuild the file as a clean AAC .m4a and retry
+        // (fixes mislabeled extensions and odd encodings). Skipped when the
+        // active file is already a conversion product.
+        final converted = activePath.endsWith('_cv.m4a')
+            ? null
+            : await _transcodeToM4a(activePath, force: true);
+        if (converted != null && converted != activePath) {
+          await player.stop();
+          load = await player.loadResource(converted);
+          if (load.errorCode == 0) {
+            return await _startAndVerify(player, t);
+          }
+          debugPrint('VoiceBgm: converted load failed code=${load.errorCode}');
+        }
+        // Fallback B — hand the raw bytes to the engine; this bypasses all
+        // file-path probing and works for every decodable source.
+        final bytesPath = converted ?? activePath;
+        try {
+          final bytes = await File(bytesPath).readAsBytes();
+          await player.stop();
+          load = await player.loadResourceFromMediaData(bytes, 0);
+          debugPrint('VoiceBgm: mediaData load code=${load.errorCode}');
+        } catch (e) {
+          debugPrint('VoiceBgm: mediaData fallback failed: $e');
         }
       }
       if (load.errorCode != 0) {
-        error.value = 'Track could not be loaded (code ${load.errorCode})';
         playing.value = false;
+        error.value = _friendlyLoadError(load.errorCode);
         return false;
       }
-      await player.start();
-      // start() is fire-and-forget — verify the engine really is playing.
-      final state = await player.getCurrentState();
-      final ok = state == ZegoMediaPlayerState.Playing;
-      playing.value = ok;
-      if (ok) {
-        track.value = t;
-      } else {
-        error.value = 'Playback did not start — try another track';
-      }
-      return ok;
+      return await _startAndVerify(player, t);
     } catch (e) {
       debugPrint('VoiceBgm: play failed: $e');
       error.value = 'Playback failed — try another track';
@@ -131,29 +305,88 @@ class VoiceBgmService {
     }
   }
 
-  /// Downloads a catalog track to a temp file so the media player can load
-  /// it from disk when a straight network load fails on the device.
-  Future<String?> _downloadTrackToTemp(BgmTrack t) async {
+  /// Calls start() and verifies the engine really is playing.
+  Future<bool> _startAndVerify(ZegoMediaPlayer player, BgmTrack t) async {
+    await player.start();
+    final state = await player.getCurrentState();
+    final ok = state == ZegoMediaPlayerState.Playing;
+    playing.value = ok;
+    if (ok) {
+      track.value = t;
+      error.value = null;
+    } else {
+      error.value = 'Playback did not start — try another track';
+    }
+    return ok;
+  }
+
+  /// Converts files whose extension is outside Zego's supported set to a
+  /// clean AAC .m4a. Supported formats pass through untouched (fast path).
+  Future<String> _prepareFormat(String path) async {
+    final ext = _extOf(path);
+    if (ext != null && _supportedExtensions.contains(ext)) return path;
+    final converted = await _transcodeToM4a(path, force: false);
+    return converted ?? path;
+  }
+
+  /// FFmpeg conversion to AAC 44.1 kHz stereo .m4a. The result is cached so
+  /// a track is converted only once. Returns null on failure.
+  Future<String?> _transcodeToM4a(String path, {required bool force}) async {
+    final src = File(path);
+    if (!src.existsSync() || src.lengthSync() < 512) return null;
+    final out = '${src.path._withoutExt()}_cv.m4a';
+    final outFile = File(out);
+    if (!force && outFile.existsSync() && outFile.lengthSync() > 10240) {
+      return out;
+    }
     try {
-      final data = await Supabase.instance.client.storage
-          .from('post_media')
-          .download(t.storagePath);
-      final dir = await getTemporaryDirectory();
-      final safeId = t.id.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '');
-      final file = File('${dir.path}/bgm_$safeId.mp3');
-      await file.writeAsBytes(data, flush: true);
-      return file.path;
+      final session = await FFmpegKit.execute(
+          '-y -i "${src.path}" -vn -c:a aac -b:a 160k -ar 44100 -ac 2 "$out"');
+      final code = await session.getReturnCode();
+      if (ReturnCode.isSuccess(code) &&
+          outFile.existsSync() &&
+          outFile.lengthSync() > 10240) {
+        debugPrint('VoiceBgm: transcoded ${_shortPath(path)} → ${_shortPath(out)}');
+        return out;
+      }
+      debugPrint('VoiceBgm: transcode failed code=$code');
+      try {
+        if (outFile.existsSync()) outFile.deleteSync();
+      } catch (_) {}
+      return null;
     } catch (e) {
-      debugPrint('VoiceBgm: download fallback failed: $e');
+      debugPrint('VoiceBgm: transcode error: $e');
       return null;
     }
   }
 
+  String _shortPath(String p) =>
+      p.length > 48 ? '…${p.substring(p.length - 40)}' : p;
+
+  /// Human-friendly message for a Zego load error code.
+  String _friendlyLoadError(int code) {
+    switch (code) {
+      case 1008005:
+        return 'This audio format is not supported (code 1008005) — try an MP3 or M4A file';
+      case 1008006:
+        return 'The track file could not be found (code 1008006)';
+      case 1008007:
+        return 'The track file appears to be corrupted (code 1008007)';
+      case 1008008:
+        return 'The track has no playable audio stream (code 1008008)';
+      case 1008010:
+        return 'The track could not be parsed (code 1008010)';
+      case 1008003:
+        return 'Music engine is missing its resource path (code 1008003)';
+      default:
+        return 'Track could not be loaded (code $code) — try another one';
+    }
+  }
+
   /// Plays a music file the host picked from their own device
-  /// (Gallery / Files). Zego's media player accepts local absolute paths
-  /// as well as network URLs, so the picked file plays straight from disk
-  /// and is mixed into the room exactly like a catalog track — nothing is
-  /// uploaded anywhere.
+  /// (Gallery / Files). The file is copied into the app cache under a clean
+  /// ASCII name and mixed into the room exactly like a catalog track —
+  /// nothing is uploaded anywhere.
   Future<bool> playLocal(String displayName, String filePath) async {
     return play(BgmTrack(
       id: 'device:$filePath',
@@ -193,6 +426,7 @@ class VoiceBgmService {
     } catch (_) {}
     playing.value = false;
     track.value = null;
+    error.value = null;
   }
 
   // ── Volume ────────────────────────────────────────────────────────────────
@@ -212,11 +446,13 @@ class VoiceBgmService {
   // ── Room teardown ─────────────────────────────────────────────────────────
 
   /// Called when the room screen is disposed — stops music and frees the
-  /// native player so the next session starts clean.
+  /// native player so the next session starts clean, and sweeps stale cache
+  /// copies (older than 24 h).
   Future<void> handleRoomClosed() async {
     final p = _player;
     _player = null;
     playing.value = false;
+    preparing.value = false;
     track.value = null;
     error.value = null;
     if (p != null) {
@@ -227,5 +463,31 @@ class VoiceBgmService {
         await ZegoExpressEngine.instance.destroyMediaPlayer(p);
       } catch (_) {}
     }
+    unawaited(_sweepCache());
+  }
+
+  /// Deletes cache copies older than 24 h so long podcast sessions never
+  /// accumulate hundreds of downloads.
+  Future<void> _sweepCache() async {
+    try {
+      final dir = await _cacheDir();
+      final cutoff = DateTime.now().subtract(const Duration(hours: 24));
+      for (final f in dir.listSync()) {
+        if (f is File) {
+          try {
+            if (f.statSync().modified.isBefore(cutoff)) f.deleteSync();
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+  }
+}
+
+extension on String {
+  /// `/a/b/file.mp3` → `/a/b/file`
+  String _withoutExt() {
+    final dot = lastIndexOf('.');
+    final slash = lastIndexOf('/');
+    return (dot > slash && dot > 0) ? substring(0, dot) : this;
   }
 }

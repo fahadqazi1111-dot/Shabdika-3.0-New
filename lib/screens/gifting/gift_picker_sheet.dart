@@ -72,12 +72,13 @@ class _GiftPickerSheetState extends State<GiftPickerSheet> {
 
   Future<void> _load() async {
     final gifts = await CoinService.instance.loadGifts();
-    final wallet = await CoinService.instance.loadWallet();
+    final (wallet, spendable) =
+        await CoinService.instance.loadSpendableWallet();
     if (!mounted) return;
     setState(() {
       _gifts = gifts;
       if (wallet != null) {
-        _balance = wallet.coinBalance;
+        _balance = spendable;
         _preSendLevel = wallet.gifterLevel;
       }
     });
@@ -88,9 +89,10 @@ class _GiftPickerSheetState extends State<GiftPickerSheet> {
     await Navigator.push(
         context, MaterialPageRoute(builder: (_) => const WalletScreen()));
     if (!mounted) return;
-    final wallet = await CoinService.instance.loadWallet();
+    final (wallet, spendable) =
+        await CoinService.instance.loadSpendableWallet();
     if (!mounted) return;
-    if (wallet != null) setState(() => _balance = wallet.coinBalance);
+    if (wallet != null) setState(() => _balance = spendable);
   }
 
   /// True when [error] is a server-side insufficient-balance rejection.

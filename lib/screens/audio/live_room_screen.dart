@@ -378,9 +378,11 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     }
     _lastVoiceGift = LiveGiftEvent(
       senderName: e.senderName,
+      senderImage: e.senderImage,
       recipientName: e.recipientName,
       emoji: e.giftEmoji,
       giftName: e.giftName,
+      animation: e.animation,
       coins: e.coins,
       combo: combo,
     );
@@ -390,6 +392,8 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
 
   Future<void> _openGiftSheet(LiveRoomModel room) async {
     // Everyone on stage can receive a gift: host, co-host and speakers.
+    // Each one is offered as a pickable card so the sender chooses exactly
+    // WHO the gift goes to.
     final stageUids = <String>{
       if (room.hostUid.isNotEmpty) room.hostUid,
       if (room.coHostUid != null && room.coHostUid!.isNotEmpty) room.coHostUid!,
@@ -414,6 +418,11 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     final recipients = <LiveHost>[];
     for (final uid in stageUids) {
       final u = await _userFor(uid);
+      final role = uid == room.hostUid
+          ? 'Host'
+          : uid == room.coHostUid
+              ? 'Co-host'
+              : (room.roles[uid] == 'speaker' ? 'Speaker' : 'Guest');
       recipients.add(LiveHost(
         sessionId: room.id,
         uid: uid,
@@ -423,9 +432,16 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
         micOn: true,
         streamId: '',
         joinedAt: DateTime.now(),
+        roleLabel: role,
       ));
     }
-    final wallet = await CoinService.instance.loadWallet();
+    // Main host first, then co-host, then speakers — the order the sender
+    // sees in the picker.
+    recipients.sort((a, b) {
+      int rank(LiveHost h) => h.isMain ? 0 : (h.roleLabel == 'Co-host' ? 1 : 2);
+      return rank(a).compareTo(rank(b));
+    });
+    final (_, spendable) = await CoinService.instance.loadSpendableWallet();
     if (!mounted) return;
     await showModalBottomSheet<void>(
       context: context,
@@ -434,7 +450,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       builder: (_) => LiveGiftSheet(
         voiceRoomId: room.id,
         recipients: recipients,
-        initialBalance: wallet?.coinBalance ?? 0,
+        initialBalance: spendable,
       ),
     );
   }

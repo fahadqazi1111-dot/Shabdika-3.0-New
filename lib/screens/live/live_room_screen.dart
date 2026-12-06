@@ -1206,9 +1206,14 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   }
 
   Future<void> _openGiftSheet() async {
-    final hosts = _hosts.where((h) => h.uid != widget.myUid).toList();
+    final hosts = _hosts.where((h) => h.uid != widget.myUid).map((h) {
+      // Show the real stage role on every gift-receiver card.
+      return h.isMain
+          ? h.copyWithRole('Host')
+          : h.copyWithRole(h.roleLabel ?? 'Co-host');
+    }).toList();
     if (hosts.isEmpty) return;
-    final wallet = await CoinService.instance.loadWallet();
+    final (_, spendable) = await CoinService.instance.loadSpendableWallet();
     if (!mounted) return;
     await showModalBottomSheet<void>(
       context: context,
@@ -1217,7 +1222,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       builder: (_) => LiveGiftSheet(
         sessionId: _session.id,
         recipients: hosts,
-        initialBalance: wallet?.coinBalance ?? 0,
+        initialBalance: spendable,
       ),
     );
   }

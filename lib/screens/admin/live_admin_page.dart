@@ -68,6 +68,7 @@ class _LiveAdminPageState extends State<LiveAdminPage>
   // Credential form controllers.
   final _ytClientIdCtrl = TextEditingController();
   final _ytClientSecretCtrl = TextEditingController();
+  bool _ytSecretHidden = true;
 
   @override
   void initState() {
@@ -1056,7 +1057,7 @@ class _LiveAdminPageState extends State<LiveAdminPage>
           title: 'Shabdika Podcast feature',
           subtitle:
               'Turn the whole Shabdika Podcast experience (Go Live, header icon, community box) on or off',
-          child: Switch(
+          trailing: Switch(
             value: enabled,
             activeColor: AppConstants.inkColor,
             onChanged: (v) => _saveSettings({'live_enabled': '$v'}),
@@ -1115,7 +1116,7 @@ class _LiveAdminPageState extends State<LiveAdminPage>
           title: 'Recording is a Shabdika Gold feature',
           subtitle:
               'When on, only the main host with an active Shabdika Gold sees a working Record button. Free users are shown an upgrade prompt instead.',
-          child: Switch(
+          trailing: Switch(
             value: recordingGoldOnly,
             activeColor: AppConstants.inkColor,
             onChanged: (v) =>
@@ -1152,7 +1153,7 @@ class _LiveAdminPageState extends State<LiveAdminPage>
           title: 'YouTube uploads',
           subtitle:
               'Upload the FULL podcast recording to the connected YouTube channel',
-          child: Switch(
+          trailing: Switch(
             value: ytEnabled,
             activeColor: AppConstants.inkColor,
             onChanged: (v) => _saveSettings({'live_youtube_enabled': '$v'}),
@@ -1210,6 +1211,7 @@ class _LiveAdminPageState extends State<LiveAdminPage>
 
   Widget _buildYouTube(AppColors col) {
     final connected = _youtube?['connected'] == true;
+    final wide = MediaQuery.of(context).size.width >= 480;
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -1221,141 +1223,277 @@ class _LiveAdminPageState extends State<LiveAdminPage>
           subtitle: connected
               ? 'Channel authorized for uploads. Full live recordings will be uploaded when YouTube uploads are enabled.'
               : 'Authorize once — Shabdika uploads the full episode of every recorded live to your channel.',
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (connected) ...[
-                Row(
-                  children: [
-                    const Icon(Icons.check_circle_rounded,
-                        color: Colors.green, size: 20),
-                    const SizedBox(width: 8),
-                    Text('Connected · ${_mask(_ytClientIdCtrl.text)}',
-                        style: GoogleFonts.dmSans(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.green)),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    if (_connectingYouTube)
-                      const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child:
-                              CircularProgressIndicator(strokeWidth: 2)),
-                    if (_connectingYouTube) const SizedBox(width: 8),
-                    Text(
-                        _connectingYouTube
-                            ? 'Waiting for the Google authorization…'
-                            : 'Status synced with the server',
-                        style: GoogleFonts.dmSans(
-                            fontSize: 12, color: col.muted)),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                OutlinedButton.icon(
-                  onPressed: _busyKey == 'yt-disc' ? null : _disconnectYouTube,
-                  icon: const Icon(Icons.link_off_rounded, size: 16),
-                  label: Text('Disconnect channel',
-                      style: GoogleFonts.dmSans(fontWeight: FontWeight.w800)),
-                ),
-              ] else ...[
-                TextField(
-                  controller: _ytClientIdCtrl,
-                  decoration: const InputDecoration(
-                      labelText: 'OAuth Client ID', border: OutlineInputBorder()),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _ytClientSecretCtrl,
-                  obscureText: true,
-                  decoration: const InputDecoration(
-                      labelText: 'OAuth Client Secret',
-                      border: OutlineInputBorder()),
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: FilledButton.icon(
-                        style: FilledButton.styleFrom(
-                            backgroundColor: AppConstants.inkColor),
-                        onPressed:
-                            _busyKey == 'yt-save' ? null : _saveYouTubeCreds,
-                        icon: const Icon(Icons.save_rounded, size: 16),
-                        label: Text('Save credentials',
-                            style: GoogleFonts.dmSans(
-                                fontWeight: FontWeight.w800)),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: _connectingYouTube ? null : _connectYouTube,
-                        icon: const Icon(Icons.open_in_new_rounded, size: 16),
-                        label: Text('Connect YouTube',
-                            style: GoogleFonts.dmSans(
-                                fontWeight: FontWeight.w800)),
-                      ),
-                    ),
-                  ],
-                ),
-                if (_connectingYouTube)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 10),
-                    child: Row(
-                      children: [
-                        const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2)),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                              'Complete the Google consent in the browser. Shabdika catches the shabdika://youtube-oauth redirect automatically.',
-                              style: GoogleFonts.dmSans(
-                                  fontSize: 11.5, color: col.muted)),
-                        ),
-                      ],
-                    ),
-                  ),
-              ],
-            ],
-          ),
+          child: connected ? _ytConnectedBody(col) : _ytConnectForm(col, wide),
         ),
         _settingCard(
           col,
           title: 'How to get the credentials (setup guide)',
           subtitle: '',
-          child: Column(
+          child: _ytSetupGuide(col),
+        ),
+      ],
+    );
+  }
+
+  /// Connected state — status banner + disconnect action.
+  Widget _ytConnectedBody(AppColors col) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: Colors.green.withValues(alpha: 0.08),
+            borderRadius: BorderRadius.circular(12),
+            border:
+                Border.all(color: Colors.green.withValues(alpha: 0.35)),
+          ),
+          child: Row(
+            children: [
+              const Icon(Icons.check_circle_rounded,
+                  color: Colors.green, size: 20),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                        'Connected · ${_mask(_ytClientIdCtrl.text)}',
+                        style: GoogleFonts.dmSans(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.green)),
+                    const SizedBox(height: 2),
+                    Text(
+                        _connectingYouTube
+                            ? 'Waiting for the Google authorization…'
+                            : 'Status synced with the server',
+                        style: GoogleFonts.dmSans(
+                            fontSize: 11, color: col.muted)),
+                  ],
+                ),
+              ),
+              if (_connectingYouTube)
+                const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2)),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              foregroundColor: Colors.redAccent,
+              side: BorderSide(
+                  color: Colors.redAccent.withValues(alpha: 0.5)),
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+            onPressed:
+                _busyKey == 'yt-disc' ? null : _disconnectYouTube,
+            icon: _busyKey == 'yt-disc'
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.link_off_rounded, size: 16),
+            label: Text('Disconnect channel',
+                style: GoogleFonts.dmSans(fontWeight: FontWeight.w800)),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Not-connected state — credential fields + actions. Buttons stack on
+  /// narrow screens and sit side by side on tablets / wide phones.
+  Widget _ytConnectForm(AppColors col, bool wide) {
+    final saveBtn = FilledButton.icon(
+      style: FilledButton.styleFrom(
+        backgroundColor: AppConstants.inkColor,
+        foregroundColor: Colors.white,
+        padding: const EdgeInsets.symmetric(vertical: 13),
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+      onPressed: _busyKey == 'yt-save' ? null : _saveYouTubeCreds,
+      icon: _busyKey == 'yt-save'
+          ? const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                  strokeWidth: 2, color: Colors.white))
+          : const Icon(Icons.save_rounded, size: 16),
+      label: Text('Save credentials',
+          style: GoogleFonts.dmSans(fontWeight: FontWeight.w800)),
+    );
+    final connectBtn = OutlinedButton.icon(
+      style: OutlinedButton.styleFrom(
+        foregroundColor: AppConstants.inkColor,
+        side: BorderSide(
+            color: AppConstants.inkColor.withValues(alpha: 0.5)),
+        padding: const EdgeInsets.symmetric(vertical: 13),
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+      onPressed: _connectingYouTube ? null : _connectYouTube,
+      icon: const Icon(Icons.open_in_new_rounded, size: 16),
+      label: Text('Connect YouTube',
+          style: GoogleFonts.dmSans(fontWeight: FontWeight.w800)),
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        TextField(
+          controller: _ytClientIdCtrl,
+          keyboardType: TextInputType.text,
+          decoration: InputDecoration(
+            labelText: 'OAuth Client ID',
+            hintText: 'xxxxxx.apps.googleusercontent.com',
+            border: const OutlineInputBorder(),
+            isDense: true,
+            filled: true,
+            fillColor: col.inputFill,
+          ),
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _ytClientSecretCtrl,
+          obscureText: _ytSecretHidden,
+          keyboardType: TextInputType.text,
+          decoration: InputDecoration(
+            labelText: 'OAuth Client Secret',
+            border: const OutlineInputBorder(),
+            isDense: true,
+            filled: true,
+            fillColor: col.inputFill,
+            suffixIcon: IconButton(
+              onPressed: () =>
+                  setState(() => _ytSecretHidden = !_ytSecretHidden),
+              icon: Icon(_ytSecretHidden
+                  ? Icons.visibility_off_rounded
+                  : Icons.visibility_rounded),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        if (wide)
+          Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              for (final step in const [
-                '1. Open console.cloud.google.com and create (or open) a project.',
-                '2. APIs & Services → Library → enable "YouTube Data API v3".',
-                '3. APIs & Services → OAuth consent screen → External → add the scope https://www.googleapis.com/auth/youtube.upload.',
-                '4. APIs & Services → Credentials → Create credentials → OAuth client ID → Application type "Web application".',
-                '5. Under "Authorized redirect URIs" add exactly:  shabdika://youtube-oauth',
-                '6. Copy the Client ID and Client Secret into the fields above and press "Save credentials".',
-                '7. Press "Connect YouTube" — a Google consent page opens in your browser; sign in with the channel owner account and approve.',
-                '8. Shabdika returns to the app automatically and the channel shows as connected.',
-              ])
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 7),
-                  child: Text(step,
+              Expanded(child: saveBtn),
+              const SizedBox(width: 10),
+              Expanded(child: connectBtn),
+            ],
+          )
+        else ...[
+          SizedBox(width: double.infinity, child: saveBtn),
+          const SizedBox(height: 10),
+          SizedBox(width: double.infinity, child: connectBtn),
+        ],
+        if (_connectingYouTube)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: AppConstants.goldColor.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                    color: AppConstants.goldColor.withValues(alpha: 0.35)),
+              ),
+              child: Row(
+                children: [
+                  const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2)),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                        'Complete the Google consent in the browser. Shabdika catches the shabdika://youtube-oauth redirect automatically.',
+                        style: GoogleFonts.dmSans(
+                            fontSize: 11.5, height: 1.4, color: col.muted)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// Numbered setup steps with gold index badges — wraps cleanly on phones.
+  Widget _ytSetupGuide(AppColors col) {
+    const steps = [
+      'Open console.cloud.google.com and create (or open) a project.',
+      'APIs & Services → Library → enable "YouTube Data API v3".',
+      'APIs & Services → OAuth consent screen → External → add the scope https://www.googleapis.com/auth/youtube.upload.',
+      'APIs & Services → Credentials → Create credentials → OAuth client ID → Application type "Web application".',
+      'Under "Authorized redirect URIs" add exactly:  shabdika://youtube-oauth',
+      'Copy the Client ID and Client Secret into the fields above and press "Save credentials".',
+      'Press "Connect YouTube" — a Google consent page opens in your browser; sign in with the channel owner account and approve.',
+      'Shabdika returns to the app automatically and the channel shows as connected.',
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (var i = 0; i < steps.length; i++)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 22,
+                  height: 22,
+                  margin: const EdgeInsets.only(top: 1),
+                  decoration: BoxDecoration(
+                    color: AppConstants.goldColor.withValues(alpha: 0.16),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                        color: AppConstants.goldColor.withValues(alpha: 0.5),
+                        width: 1),
+                  ),
+                  alignment: Alignment.center,
+                  child: Text('${i + 1}',
+                      style: GoogleFonts.dmSans(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w900,
+                          color: AppConstants.goldColor)),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(steps[i],
                       style: GoogleFonts.dmSans(
                           fontSize: 12, height: 1.45, color: col.text)),
                 ),
-              const SizedBox(height: 4),
-              Text(
-                  'Note: YouTube review — uploads of unverified apps are private until Google audits the project. Keep uploads "unlisted" while testing.',
-                  style: GoogleFonts.dmSans(
-                      fontSize: 11.5, color: col.muted, height: 1.4)),
-            ],
+              ],
+            ),
           ),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: AppConstants.goldColor.withValues(alpha: 0.08),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+                color: AppConstants.goldColor.withValues(alpha: 0.35)),
+          ),
+          child: Text(
+              'Note: YouTube review — uploads of unverified apps are private until Google audits the project. Keep uploads "unlisted" while testing.',
+              style: GoogleFonts.dmSans(
+                  fontSize: 11.5,
+                  height: 1.4,
+                  color: col.muted,
+                  fontWeight: FontWeight.w600)),
         ),
       ],
     );
@@ -1449,10 +1587,23 @@ class _LiveAdminPageState extends State<LiveAdminPage>
     if (mounted) setState(() => _busyKey = '');
   }
 
+  /// Card shell used across the Settings / YouTube tabs.
+  ///
+  /// Layout contract:
+  ///   ┌──────────────────────────────────────┐
+  ///   │ Title                    [trailing]  │  ← compact control (Switch)
+  ///   │ Subtitle                             │
+  ///   │ ── full-width body ────────────────  │  ← [child] fields, chips,
+  ///   │ (text fields, chips, buttons …)      │    buttons, guide steps
+  ///   └──────────────────────────────────────┘
+  /// The body ALWAYS sits below the header at full width — nesting a form
+  /// inside the title Row gives it unbounded width constraints and the tab
+  /// breaks (that was the YouTube-page overflow bug).
   Widget _settingCard(AppColors col,
       {required String title,
       required String subtitle,
-      required Widget child}) {
+      Widget? child,
+      Widget? trailing}) {
     return Container(
       margin: const EdgeInsets.only(bottom: 14),
       padding: const EdgeInsets.all(14),
@@ -1465,6 +1616,7 @@ class _LiveAdminPageState extends State<LiveAdminPage>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               Expanded(
                 child: Text(title,
@@ -1473,7 +1625,7 @@ class _LiveAdminPageState extends State<LiveAdminPage>
                         fontWeight: FontWeight.w800,
                         color: col.text)),
               ),
-              child,
+              if (trailing != null) trailing,
             ],
           ),
           if (subtitle.isNotEmpty) ...[
@@ -1482,7 +1634,10 @@ class _LiveAdminPageState extends State<LiveAdminPage>
                 style: GoogleFonts.dmSans(
                     fontSize: 11.5, height: 1.45, color: col.muted)),
           ],
-          if (subtitle.isEmpty) const SizedBox(height: 8),
+          if (child != null) ...[
+            const SizedBox(height: 12),
+            child,
+          ],
         ],
       ),
     );
