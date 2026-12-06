@@ -355,9 +355,11 @@ class _LiveExploreScreenState extends State<LiveExploreScreen> {
             BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 12, offset: const Offset(0, 4)),
           ],
         ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
+        child: Column(
           children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
             // Cover thumbnail with calendar badge.
             Stack(
               children: [
@@ -427,6 +429,10 @@ class _LiveExploreScreenState extends State<LiveExploreScreen> {
                                 fontWeight: FontWeight.bold,
                                 color: AppConstants.goldColor)),
                       ],
+                      const Spacer(),
+                      Flexible(
+                        child: _ScheduledCountdownChip(scheduledAt: at),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 5),
@@ -441,9 +447,13 @@ class _LiveExploreScreenState extends State<LiveExploreScreen> {
                       Icon(Icons.calendar_today_rounded,
                           size: 11, color: col.muted),
                       const SizedBox(width: 4),
-                      Text(DateFormat('EEE, d MMM').format(at),
-                          style: GoogleFonts.dmSans(
-                              fontSize: 11.5, color: col.muted)),
+                      Flexible(
+                        child: Text(DateFormat('EEE, d MMM').format(at),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.dmSans(
+                                fontSize: 11.5, color: col.muted)),
+                      ),
                       const SizedBox(width: 10),
                       Icon(Icons.schedule_rounded,
                           size: 12, color: col.muted),
@@ -477,17 +487,17 @@ class _LiveExploreScreenState extends State<LiveExploreScreen> {
                 ],
               ),
             ),
-            const SizedBox(width: 10),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                _ScheduledCountdownChip(scheduledAt: at),
-                const SizedBox(height: 8),
-                if (isHostCard)
-                  SizedBox(
-                    width: 88,
-                    height: 34,
-                    child: ElevatedButton(
+              ],
+            ),
+            const SizedBox(height: 10),
+            // Action button on its own full-width row — it can never sit on
+            // top of the schedule info. (The old right-hand column squeezed
+            // the date/time row behind START NOW on small screens.)
+            SizedBox(
+              width: double.infinity,
+              height: 36,
+              child: isHostCard
+                  ? ElevatedButton(
                       onPressed: () => _joinRoom(room),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: AppConstants.goldColor,
@@ -496,16 +506,11 @@ class _LiveExploreScreenState extends State<LiveExploreScreen> {
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(10)),
                       ),
-                      child: Text(due ? "START" : "START NOW",
+                      child: Text(due ? "START — GO LIVE NOW" : "START NOW",
                           style: GoogleFonts.dmSans(
-                              fontSize: 10, fontWeight: FontWeight.bold)),
-                    ),
-                  )
-                else
-                  SizedBox(
-                    width: 88,
-                    height: 34,
-                    child: OutlinedButton(
+                              fontSize: 11, fontWeight: FontWeight.bold)),
+                    )
+                  : OutlinedButton(
                       onPressed: null,
                       style: OutlinedButton.styleFrom(
                         disabledForegroundColor: col.muted,
@@ -514,12 +519,10 @@ class _LiveExploreScreenState extends State<LiveExploreScreen> {
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(10)),
                       ),
-                      child: Text("UPCOMING",
+                      child: Text("UPCOMING — TAP FOR DETAILS",
                           style: GoogleFonts.dmSans(
-                              fontSize: 10, fontWeight: FontWeight.bold)),
+                              fontSize: 10.5, fontWeight: FontWeight.bold)),
                     ),
-                  ),
-              ],
             ),
           ],
         ),

@@ -120,6 +120,22 @@ class VoiceBgmService {
     }
   }
 
+  /// Plays a music file the host picked from their own device
+  /// (Gallery / Files). Zego's media player accepts local absolute paths
+  /// as well as network URLs, so the picked file plays straight from disk
+  /// and is mixed into the room exactly like a catalog track — nothing is
+  /// uploaded anywhere.
+  Future<bool> playLocal(String displayName, String filePath) async {
+    return play(BgmTrack(
+      id: 'device:$filePath',
+      title: displayName,
+      category: 'Device',
+      url: filePath,
+      storagePath: '',
+      createdAt: DateTime.now().toUtc(),
+    ));
+  }
+
   Future<void> pause() async {
     final p = _player;
     if (p == null) return;

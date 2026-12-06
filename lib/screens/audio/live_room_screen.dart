@@ -834,7 +834,10 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
             ),
             _buildSidebarOverlay(),
             // Shabdika 3.0 — gift animations rail (above the message bar) +
-            // floating gift and background-music buttons (right edge).
+            // floating gift and background-music buttons (LEFT edge — the
+            // right column is reserved for Leave / End Room / mic / invite /
+            // hands / details, and the two stacks used to collide on short
+            // screens).
             Positioned.fill(
               child: LiveGiftOverlay(
                 key: _giftOverlayKey,
@@ -842,7 +845,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
               ),
             ),
             Positioned(
-              right: 10,
+              left: 10,
               bottom: 100,
               child: Column(
                 mainAxisSize: MainAxisSize.min,

@@ -8,6 +8,7 @@
 // hears the music; the slider here adjusts only the music level — micro
 // audio is untouched.
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
@@ -27,6 +28,36 @@ class _LiveBgmSheetState extends State<LiveBgmSheet> {
   static String _fmt(int sec) {
     if (sec <= 0) return '';
     return '${sec ~/ 60}:${(sec % 60).toString().padLeft(2, '0')}';
+  }
+
+  /// Lets the host play their OWN music: opens the system picker
+  /// (Gallery / Files — audio) and plays the chosen file room-wide via the
+  /// same aux mixer the catalog tracks use. Nothing is uploaded.
+  Future<void> _pickDeviceMusic() async {
+    final bgm = VoiceBgmService.instance;
+    try {
+      final res = await FilePicker.platform.pickFiles(
+        type: FileType.audio,
+        withData: false,
+      );
+      final file = res?.files.single;
+      final path = file?.path;
+      if (path == null || path.isEmpty) return; // user cancelled
+      final ok = await bgm.playLocal(file!.name, path);
+      if (!ok && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(bgm.error.value ?? 'Could not play this file'),
+          behavior: SnackBarBehavior.floating,
+        ));
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Could not open the file picker'),
+          behavior: SnackBarBehavior.floating,
+        ));
+      }
+    }
   }
 
   @override
@@ -147,6 +178,85 @@ class _LiveBgmSheetState extends State<LiveBgmSheet> {
                 height: 10,
                 thickness: 0.6,
                 color: Colors.white.withValues(alpha: 0.08)),
+            // Play your own music — picks a file from Gallery / Files.
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+              child: OutlinedButton.icon(
+                onPressed: _pickDeviceMusic,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppConstants.goldColor,
+                  side: BorderSide(
+                      color: AppConstants.goldColor.withOpacity(0.5)),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                ),
+                icon: const Icon(Icons.library_music_rounded, size: 18),
+                label: Text(
+                    'Pick music from your device (Gallery / Files)',
+                    style: GoogleFonts.dmSans(
+                        fontSize: 12.5, fontWeight: FontWeight.w800)),
+              ),
+            ),
+            // Banner for a device-picked file (not part of the catalog).
+            ValueListenableBuilder<BgmTrack?>(
+              valueListenable: bgm.track,
+              builder: (_, t, __) {
+                if (t == null || !t.id.startsWith('device:')) {
+                  return const SizedBox.shrink();
+                }
+                return ValueListenableBuilder<bool>(
+                  valueListenable: bgm.playing,
+                  builder: (_, playing, ___) => Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: AppConstants.goldColor.withOpacity(0.12),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                            color: AppConstants.goldColor.withOpacity(0.35)),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                              playing
+                                  ? Icons.graphic_eq_rounded
+                                  : Icons.music_note_rounded,
+                              size: 18,
+                              color: AppConstants.goldColor),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text('Your file — ${t.title}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: GoogleFonts.dmSans(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: Colors.white)),
+                          ),
+                          InkWell(
+                            onTap: () =>
+                                playing ? bgm.pause() : bgm.resume(),
+                            customBorder: const CircleBorder(),
+                            child: Padding(
+                              padding: const EdgeInsets.all(4),
+                              child: Icon(
+                                  playing
+                                      ? Icons.pause_rounded
+                                      : Icons.play_arrow_rounded,
+                                  size: 20,
+                                  color: Colors.white),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
             Flexible(
               child: StreamBuilder<List<BgmTrack>>(
                 stream: SupabaseService.instance.getBgmTracksStream(),
