@@ -21,13 +21,25 @@ class LiveRoomEntryScreen extends StatefulWidget {
 
 class _LiveRoomEntryScreenState extends State<LiveRoomEntryScreen> {
   final TextEditingController _titleController = TextEditingController();
+  final TextEditingController _feeController =
+      TextEditingController(text: '100');
   final SupabaseService _supabaseService = SupabaseService.instance;
   final ImagePicker _picker = ImagePicker();
 
-  
+
   bool _isLoading = false;
   String? _selectedImageUrl;
   bool _isUploading = false;
+
+  // Free vs Paid entry — a paid room charges listeners [entry_fee_coins]
+  // coins to enter; hosts, co-hosts and invited followers never pay.
+  bool _isPaidRoom = false;
+
+  int get _entryFee {
+    final v = int.tryParse(_feeController.text.trim());
+    if (v == null || v < 1) return 0;
+    return v > 10000 ? 10000 : v;
+  }
 
   // Featured: 10 reliable Unsplash images shown by default
   static const List<String> _featuredThemes = [
@@ -150,6 +162,7 @@ class _LiveRoomEntryScreenState extends State<LiveRoomEntryScreen> {
         participants: [user.uid],
         roles: {user.uid: 'host'},
         createdAt: DateTime.now(),
+        entryFeeCoins: _isPaidRoom ? _entryFee : 0,
       );
 
       await _supabaseService.startLiveRoom(room);
@@ -230,6 +243,8 @@ class _LiveRoomEntryScreenState extends State<LiveRoomEntryScreen> {
               ),
             ),
             const SizedBox(height: 32),
+            _buildEntryChoice(),
+            const SizedBox(height: 32),
             _buildThemeGrid(),
             const SizedBox(height: 40),
             SizedBox(
@@ -283,6 +298,86 @@ class _LiveRoomEntryScreenState extends State<LiveRoomEntryScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  /// Free / Paid room choice. Paid rooms charge listeners a coin fee to
+  /// enter; the platform commission is configured by admins and applied
+  /// automatically on every entry.
+  Widget _buildEntryChoice() {
+    final col = AppColors.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          "Entry",
+          style: GoogleFonts.dmSans(
+            fontSize: 14,
+            fontWeight: FontWeight.bold,
+            color: col.muted,
+          ),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: _EntryChoiceCard(
+                icon: Icons.lock_open_rounded,
+                title: "Free Room",
+                subtitle: "Anyone can join",
+                selected: !_isPaidRoom,
+                onTap: () => setState(() => _isPaidRoom = false),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _EntryChoiceCard(
+                icon: Icons.monetization_on_rounded,
+                title: "Paid Room",
+                subtitle: "Charge coins to enter",
+                selected: _isPaidRoom,
+                gold: true,
+                onTap: () => setState(() => _isPaidRoom = true),
+              ),
+            ),
+          ],
+        ),
+        if (_isPaidRoom) ...[
+          const SizedBox(height: 14),
+          TextField(
+            controller: _feeController,
+            keyboardType: TextInputType.number,
+            maxLength: 5,
+            style: GoogleFonts.dmSans(
+                fontSize: 16, fontWeight: FontWeight.bold),
+            decoration: InputDecoration(
+              counterText: '',
+              prefixIcon: Icon(Icons.monetization_on_rounded,
+                  color: AppConstants.goldColor, size: 20),
+              suffixText: 'coins',
+              suffixStyle: GoogleFonts.dmSans(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: AppConstants.goldColor),
+              hintText: "Entry fee (e.g. 100)",
+              border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(16)),
+              focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  borderSide: const BorderSide(
+                      color: AppConstants.goldColor, width: 2)),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            "Listeners pay ${_entryFee <= 0 ? 'the fee' : '$_entryFee coins'} to enter. "
+            "You earn the host share automatically; the platform keeps its "
+            "admin-configured commission.",
+            style: GoogleFonts.dmSans(
+                fontSize: 11.5, color: col.muted),
+          ),
+        ],
+      ],
     );
   }
 
@@ -410,6 +505,76 @@ class _LiveRoomEntryScreenState extends State<LiveRoomEntryScreen> {
                       ),
                     );
                   },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// One half of the Free/Paid entry choice row.
+class _EntryChoiceCard extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final bool selected;
+  final bool gold;
+  final VoidCallback onTap;
+
+  const _EntryChoiceCard({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.selected,
+    required this.onTap,
+    this.gold = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final col = AppColors.of(context);
+    final accent = gold ? AppConstants.goldColor : col.ink;
+    return Material(
+      color: selected ? accent.withOpacity(0.12) : col.ink.withOpacity(0.05),
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: selected ? accent : col.ink.withOpacity(0.15),
+              width: selected ? 2 : 1,
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(icon,
+                  size: 20,
+                  color: selected ? accent : col.ink.withOpacity(0.6)),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.dmSans(
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                            color: selected ? accent : col.text)),
+                    Text(subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.dmSans(
+                            fontSize: 10.5, color: col.muted)),
+                  ],
                 ),
               ),
             ],

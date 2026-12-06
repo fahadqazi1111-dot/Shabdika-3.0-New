@@ -336,3 +336,86 @@ class LiveRecordingClaim {
         layout: (m['layout'] as String?) ?? 'grid',
       );
 }
+
+/// One gift sent inside an AUDIO voice room (`room_gift_events` row, delivered
+/// to every client in the room via Supabase realtime). Drives the same
+/// animated gift banner/overlay used in the podcast rooms.
+class RoomGiftEvent {
+  final String id;
+  final String roomId;
+  final String senderUid;
+  final String senderName;
+  final String? senderImage;
+  final String recipientUid;
+  final String recipientName;
+  final String giftName;
+  final String giftEmoji;
+  final int coins;
+
+  const RoomGiftEvent({
+    required this.id,
+    required this.roomId,
+    required this.senderUid,
+    required this.senderName,
+    this.senderImage,
+    required this.recipientUid,
+    required this.recipientName,
+    required this.giftName,
+    required this.giftEmoji,
+    required this.coins,
+  });
+
+  factory RoomGiftEvent.fromMap(Map<String, dynamic> d) => RoomGiftEvent(
+        id: (d['id'] ?? '').toString(),
+        roomId: (d['room_id'] ?? '').toString(),
+        senderUid: (d['sender_uid'] ?? '') as String,
+        senderName: (d['sender_name'] ?? 'Writer') as String,
+        senderImage: d['sender_image'] as String?,
+        recipientUid: (d['recipient_uid'] ?? '') as String,
+        recipientName: (d['recipient_name'] ?? 'Host') as String,
+        giftName: (d['gift_name'] ?? 'Gift') as String,
+        giftEmoji: (d['gift_emoji'] ?? '🎁') as String,
+        coins: (d['coins'] as num?)?.toInt() ?? 0,
+      );
+}
+
+/// One paid entry into a voice room (`room_entry_payments` row) — the admin's
+/// and host's share are already split and recorded per payment.
+class RoomEntryPayment {
+  final String id;
+  final String roomId;
+  final String payerUid;
+  final String hostUid;
+  final int feeCoins;
+  final int adminPct;
+  final int adminCoins;
+  final int hostCoins;
+  final DateTime createdAt;
+
+  const RoomEntryPayment({
+    required this.id,
+    required this.roomId,
+    required this.payerUid,
+    required this.hostUid,
+    required this.feeCoins,
+    required this.adminPct,
+    required this.adminCoins,
+    required this.hostCoins,
+    required this.createdAt,
+  });
+
+  factory RoomEntryPayment.fromMap(Map<String, dynamic> d) =>
+      RoomEntryPayment(
+        id: (d['id'] ?? '').toString(),
+        roomId: (d['room_id'] ?? '').toString(),
+        payerUid: (d['payer_uid'] ?? '') as String,
+        hostUid: (d['host_uid'] ?? '') as String,
+        feeCoins: (d['fee_coins'] as num?)?.toInt() ?? 0,
+        adminPct: (d['admin_pct'] as num?)?.toInt() ?? 0,
+        adminCoins: (d['admin_coins'] as num?)?.toInt() ?? 0,
+        hostCoins: (d['host_coins'] as num?)?.toInt() ?? 0,
+        createdAt:
+            DateTime.tryParse(d['created_at']?.toString() ?? '')?.toLocal() ??
+                DateTime.now(),
+      );
+}

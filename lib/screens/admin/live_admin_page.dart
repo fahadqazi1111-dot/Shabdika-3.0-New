@@ -29,6 +29,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../services/live_service.dart';
+import '../../models/live_session_models.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/constants.dart';
 
@@ -43,7 +44,7 @@ class _LiveAdminPageState extends State<LiveAdminPage>
     with SingleTickerProviderStateMixin {
   final SupabaseClient _sb = Supabase.instance.client;
   late final TabController _tabs =
-      TabController(length: 4, vsync: this);
+      TabController(length: 5, vsync: this);
 
   Map<String, String> _settings = {};
   Map<String, dynamic>? _overview;
@@ -53,6 +54,12 @@ class _LiveAdminPageState extends State<LiveAdminPage>
   bool _connectingYouTube = false;
   Timer? _connectPoll;
 
+  // Paid voice-room revenue (Revenue tab).
+  int? _entryCommission;
+  int? _commissionDraft; // slider draft before Save
+  List<RoomEntryPayment> _entryPayments = [];
+  bool _loadingRevenue = true;
+
   // Credential form controllers.
   final _ytClientIdCtrl = TextEditingController();
   final _ytClientSecretCtrl = TextEditingController();
@@ -61,6 +68,43 @@ class _LiveAdminPageState extends State<LiveAdminPage>
   void initState() {
     super.initState();
     _load();
+    _loadRoomRevenue();
+  }
+
+  /// Loads the paid-room commission setting and the entry-payment ledger.
+  Future<void> _loadRoomRevenue() async {
+    try {
+      final commission = await LiveService.instance.getRoomEntryCommission();
+      final payments = await LiveService.instance.loadRoomEntryPayments();
+      if (!mounted) return;
+      setState(() {
+        _entryCommission = commission;
+        _entryPayments = payments;
+        _loadingRevenue = false;
+      });
+    } catch (e) {
+      debugPrint('LiveAdminPage._loadRoomRevenue: $e');
+      if (mounted) setState(() => _loadingRevenue = false);
+    }
+  }
+
+  /// Admin saves the platform commission percentage for paid voice rooms.
+  Future<void> _saveCommission(int pct) async {
+    setState(() => _busyKey = 'commission');
+    final (ok, error) =
+        await LiveService.instance.setRoomEntryCommission(pct);
+    if (!mounted) return;
+    if (ok) {
+      setState(() => _entryCommission = pct);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Commission set to $pct%'),
+          backgroundColor: AppConstants.inkColor));
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(error ?? 'Could not save commission'),
+          backgroundColor: Colors.redAccent));
+    }
+    if (mounted) setState(() => _busyKey = '');
   }
 
   Future<void> _load() async {
@@ -140,6 +184,7 @@ class _LiveAdminPageState extends State<LiveAdminPage>
           tabs: const [
             Tab(text: 'Overview'),
             Tab(text: 'Recordings'),
+            Tab(text: 'Revenue'),
             Tab(text: 'Settings'),
             Tab(text: 'YouTube'),
           ],
@@ -150,11 +195,196 @@ class _LiveAdminPageState extends State<LiveAdminPage>
             children: [
               _buildOverview(col),
               _buildRecordings(col),
+              _buildRevenue(col),
               _buildSettings(col),
               _buildYouTube(col),
             ],
           ),
         ),
+      ],
+    );
+  }
+
+  // ── Revenue (paid voice rooms) ────────────────────────────────────────────
+
+  Widget _buildRevenue(AppColors col) {
+    final commission = _commissionDraft ?? _entryCommission ?? 20;
+    final totalFee =
+        _entryPayments.fold<int>(0, (s, p) => s + p.feeCoins);
+    final totalAdmin =
+        _entryPayments.fold<int>(0, (s, p) => s + p.adminCoins);
+    final totalHost =
+        _entryPayments.fold<int>(0, (s, p) => s + p.hostCoins);
+    final df = DateFormat('MMM d, HH:mm');
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Text('Paid Voice Rooms',
+            style: GoogleFonts.dmSans(
+                fontSize: 16, fontWeight: FontWeight.w800, color: col.ink)),
+        const SizedBox(height: 4),
+        Text(
+          'Hosts can charge coins to enter a voice room. Every entry payment '
+          'is split automatically: the platform keeps the commission below, '
+          'the room host earns the rest.',
+          style: GoogleFonts.dmSans(fontSize: 12, color: col.muted)),
+        const SizedBox(height: 14),
+        // Commission editor.
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: col.surface,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: col.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(children: [
+                Icon(Icons.percent_rounded,
+                    size: 18, color: AppConstants.goldColor),
+                const SizedBox(width: 8),
+                Text('Platform commission',
+                    style: GoogleFonts.dmSans(
+                        fontSize: 13.5, fontWeight: FontWeight.w800)),
+                const Spacer(),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: AppConstants.goldColor.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text('$commission%',
+                      style: GoogleFonts.dmSans(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w900,
+                          color: AppConstants.goldColor)),
+                ),
+              ]),
+              Slider(
+                value: commission.toDouble(),
+                min: 0,
+                max: 90,
+                divisions: 18,
+                activeColor: AppConstants.goldColor,
+                onChanged: (v) =>
+                    setState(() => _commissionDraft = v.round()),
+              ),
+              Text(
+                'Example: with a 100-coin entry and ${commission}% commission, '
+                'the host earns ${100 - commission} coins and the platform '
+                'keeps ${commission} coins per listener.',
+                style: GoogleFonts.dmSans(fontSize: 11.5, color: col.muted)),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                height: 44,
+                child: ElevatedButton.icon(
+                  onPressed: _busyKey == 'commission'
+                      ? null
+                      : () => _saveCommission(commission),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppConstants.goldColor,
+                    foregroundColor: const Color(0xFF3A2500),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                  ),
+                  icon: _busyKey == 'commission'
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.save_rounded, size: 18),
+                  label: Text('Save commission',
+                      style: GoogleFonts.dmSans(
+                          fontSize: 13, fontWeight: FontWeight.w800)),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        // Totals.
+        Row(
+          children: [
+            Expanded(child: _statCard('Total entries', '$totalFee coins',
+                Icons.confirmation_number_rounded, const Color(0xFF6C63FF))),
+            const SizedBox(width: 10),
+            Expanded(child: _statCard('Platform earned', '$totalAdmin coins',
+                Icons.account_balance_rounded, AppConstants.goldColor)),
+            const SizedBox(width: 10),
+            Expanded(child: _statCard('Hosts earned', '$totalHost coins',
+                Icons.mic_rounded, const Color(0xFF30D158))),
+          ],
+        ),
+        const SizedBox(height: 14),
+        Text('Entry payments (latest ${_entryPayments.length})',
+            style: GoogleFonts.dmSans(
+                fontSize: 13.5, fontWeight: FontWeight.w800, color: col.ink)),
+        const SizedBox(height: 8),
+        if (_loadingRevenue)
+          const Padding(
+              padding: EdgeInsets.all(24),
+              child: Center(
+                  child: CircularProgressIndicator(
+                      color: AppConstants.goldColor, strokeWidth: 2)))
+        else if (_entryPayments.isEmpty)
+          Container(
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              color: col.surface,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: col.border),
+            ),
+            child: Text(
+              'No paid entries yet. Revenue records appear here as listeners '
+              'join paid voice rooms.',
+              style: GoogleFonts.dmSans(fontSize: 12.5, color: col.muted)),
+          )
+        else
+          ..._entryPayments.map((p) => Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  color: col.surface,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: col.border),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.confirmation_number_rounded,
+                        size: 18, color: col.muted),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Room …${p.roomId.length > 8 ? p.roomId.substring(p.roomId.length - 8) : p.roomId}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.dmSans(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700)),
+                          Text(
+                            '${df.format(p.createdAt)} · split ${p.adminPct}/${100 - p.adminPct}',
+                            style: GoogleFonts.dmSans(
+                                fontSize: 11, color: col.muted)),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text('+${p.adminCoins} platform',
+                        style: GoogleFonts.dmSans(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                            color: AppConstants.goldColor)),
+                  ],
+                ),
+              )),
+        const SizedBox(height: 20),
       ],
     );
   }

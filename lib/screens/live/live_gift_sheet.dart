@@ -22,14 +22,20 @@ import '../gifting/not_enough_coins_dialog.dart';
 import '../gifting/wallet_screen.dart';
 
 class LiveGiftSheet extends StatefulWidget {
-  final String sessionId;
   final List<LiveHost> recipients;
   final int initialBalance;
 
+  /// Podcast rooms pass [sessionId] (a live_sessions id). AUDIO voice rooms
+  /// pass [voiceRoomId] (a live_rooms id) instead — the send goes through the
+  /// voice-room RPC and the gift event broadcasts to the whole room.
+  final String? sessionId;
+  final String? voiceRoomId;
+
   const LiveGiftSheet({
     super.key,
-    required this.sessionId,
     required this.recipients,
+    this.sessionId,
+    this.voiceRoomId,
     this.initialBalance = 0,
   });
 
@@ -96,8 +102,11 @@ class _LiveGiftSheetState extends State<LiveGiftSheet> {
       _sending = true;
       _error = null;
     });
-    final (_, error) = await LiveService.instance
-        .sendGift(widget.sessionId, gift, recipient.uid);
+    final (_, error) = widget.voiceRoomId != null
+        ? await LiveService.instance
+            .sendRoomGift(widget.voiceRoomId!, gift, recipient.uid)
+        : await LiveService.instance
+            .sendGift(widget.sessionId ?? '', gift, recipient.uid);
     if (!mounted) return;
     if (error != null) {
       setState(() {

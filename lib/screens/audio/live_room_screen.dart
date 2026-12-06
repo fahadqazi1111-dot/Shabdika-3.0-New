@@ -7,6 +7,8 @@ import '../../utils/mic_permission.dart'; // Shabdika 2.0: iOS-safe mic gate
 import 'package:zego_uikit_prebuilt_live_audio_room/zego_uikit_prebuilt_live_audio_room.dart';
 import 'package:zego_uikit/zego_uikit.dart';
 import 'package:zego_uikit_signaling_plugin/zego_uikit_signaling_plugin.dart';
+import 'package:supabase_flutter/supabase_flutter.dart'
+    show RealtimeChannel;
 import '../../services/auth_service.dart';
 import '../../services/supabase_service.dart';
 import '../profile_screen.dart';
@@ -16,10 +18,18 @@ import '../../widgets/badge_icon.dart';
 import '../../main.dart';
 import '../../models/live_room_model.dart';
 import '../../models/user_model.dart';
+import '../../models/live_session_models.dart';
+import '../../services/coin_service.dart';
+import '../../services/live_service.dart';
+import '../../services/voice_bgm_service.dart';
 import '../../utils/constants.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/image_util.dart';
 import '../../widgets/comments_bottom_sheet.dart';
+import '../../widgets/live_gift_effects.dart';
+import '../gifting/gold_screen.dart';
+import '../live/live_bgm_sheet.dart';
+import '../live/live_gift_sheet.dart';
 
 
 // IMPORTANT: Replace these with your real ZEGOCLOUD credentials from admin console
@@ -74,6 +84,24 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
 
   // Guarantees the admin entry prompt shows at most once per room entry.
   bool _adminPromptShown = false;
+
+  // ── Shabdika 3.0 — gifts + background music + paid entry ──────────────────
+  // Realtime gift events (room_gift_events inserts) drive the room-wide
+  // animation overlay; the paid-entry gate charges the listener's wallet once.
+  RealtimeChannel? _roomGiftsCh;
+  final GlobalKey<LiveGiftOverlayState> _giftOverlayKey =
+      GlobalKey<LiveGiftOverlayState>();
+  LiveGiftEvent? _lastVoiceGift;
+  DateTime _lastVoiceGiftAt = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _giftsSubscribed = false;
+  bool _entryGateDone = false;
+
+  /// Hosts / co-hosts can play background music for the whole room via the
+  /// Zego media player aux channel (mixes into the published stream).
+  bool _amStageHost(LiveRoomModel room) =>
+      widget.isHost ||
+      room.hostUid == widget.userId ||
+      room.coHostUid == widget.userId;
 
   // Set true the moment the user confirms End Room so the !isLive
   // emission that follows doesn't trigger the host's auto-revive logic.
@@ -315,6 +343,159 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     _seatTakeScheduled = false;
   }
 
+  @override
+  void dispose() {
+    _roomGiftsCh?.unsubscribe();
+    VoiceBgmService.instance.handleRoomClosed();
+    super.dispose();
+  }
+
+  // ── Gifts (audio voice rooms) ─────────────────────────────────────────────
+
+  /// Subscribes once to the room's realtime gift stream. Every client in the
+  /// room receives these inserts, so everyone sees the same animation.
+  void _subscribeGifts(LiveRoomModel room) {
+    if (_giftsSubscribed) return;
+    _giftsSubscribed = true;
+    _roomGiftsCh =
+        LiveService.instance.subscribeRoomGifts(room.id, _onGiftEvent);
+  }
+
+  void _onGiftEvent(RoomGiftEvent e) {
+    final now = DateTime.now();
+    var combo = 1;
+    if (_lastVoiceGift != null &&
+        _lastVoiceGift!.senderName == e.senderName &&
+        _lastVoiceGift!.emoji == e.giftEmoji &&
+        now.difference(_lastVoiceGiftAt).inMilliseconds < 2500) {
+      combo = _lastVoiceGift!.combo + 1;
+    }
+    _lastVoiceGift = LiveGiftEvent(
+      senderName: e.senderName,
+      recipientName: e.recipientName,
+      emoji: e.giftEmoji,
+      giftName: e.giftName,
+      coins: e.coins,
+      combo: combo,
+    );
+    _lastVoiceGiftAt = now;
+    _giftOverlayKey.currentState?.show(_lastVoiceGift!);
+  }
+
+  Future<void> _openGiftSheet(LiveRoomModel room) async {
+    // Everyone on stage can receive a gift: host, co-host and speakers.
+    final stageUids = <String>{
+      room.hostUid,
+      if (room.coHostUid != null && room.coHostUid!.isNotEmpty) room.coHostUid!,
+      ...room.participants.where((p) {
+        final r = room.roles[p];
+        return r == 'speaker' || r == 'host' || r == 'co-host';
+      }),
+    }..remove(widget.userId);
+    if (stageUids.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('No one is on stage to receive a gift yet.'),
+          behavior: SnackBarBehavior.floating));
+      return;
+    }
+    final recipients = <LiveHost>[];
+    for (final uid in stageUids) {
+      final u = await _userFor(uid);
+      recipients.add(LiveHost(
+        sessionId: room.id,
+        uid: uid,
+        name: u?.name ?? room.hostName,
+        image: u?.profileImageUrl,
+        isMain: uid == room.hostUid,
+        micOn: true,
+        streamId: '',
+        joinedAt: DateTime.now(),
+      ));
+    }
+    final wallet = await CoinService.instance.loadWallet();
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => LiveGiftSheet(
+        voiceRoomId: room.id,
+        recipients: recipients,
+        initialBalance: wallet?.coinBalance ?? 0,
+      ),
+    );
+  }
+
+  // ── Background music (hosts + co-hosts) ───────────────────────────────────
+
+  Future<void> _openBgmSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => const LiveBgmSheet(),
+    );
+  }
+
+  // ── Paid entry gate ───────────────────────────────────────────────────────
+
+  /// Runs once per entry. Free rooms pass through; paid rooms charge the
+  /// listener's coin wallet via the server RPC (never double-charges — the
+  /// server records one payment per room per user, so rejoining is free).
+  Future<void> _ensureEntryPaid(LiveRoomModel room) async {
+    if (_entryGateDone) return;
+    _entryGateDone = true;
+    if (room.entryFeeCoins <= 0) return;
+    if (_amStageHost(room) ||
+        room.invitedFollowers.contains(widget.userId)) {
+      return;
+    }
+    final (charged, err) = await LiveService.instance.joinVoiceRoom(room.id);
+    if (!mounted) return;
+    if (charged == null) {
+      // Payment rejected — typically "Not enough coins" from the wallet.
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          title: Text('Paid room',
+              style: GoogleFonts.dmSans(fontWeight: FontWeight.w800)),
+          content: Text(
+            '${room.title} charges ${room.entryFeeCoins} coins to enter.\n\n'
+            '${err ?? 'Entry payment failed.'}',
+            style: GoogleFonts.dmSans(fontSize: 13.5),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text('Leave',
+                  style: GoogleFonts.dmSans(color: Colors.redAccent)),
+            ),
+            TextButton(
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                GoldScreen.show(context);
+              },
+              child: Text('Top up',
+                  style: GoogleFonts.dmSans(
+                      color: AppConstants.goldColor,
+                      fontWeight: FontWeight.w800)),
+            ),
+          ],
+        ),
+      );
+      if (mounted) Navigator.of(context).pop(); // leave the room
+      return;
+    }
+    if (charged > 0) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Welcome! Entry fee of $charged coins paid.'),
+        backgroundColor: AppConstants.inkColor,
+        behavior: SnackBarBehavior.floating,
+      ));
+    }
+  }
+
   Future<void> _checkPermissions() async {
     // Shabdika 2.0: iOS-safe mic gate (see utils/mic_permission.dart).
     final ok = await ensureMicPermission(context: context, feature: 'live rooms');
@@ -515,7 +696,15 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
         } catch (_) {}
       });
     }
-    
+
+    // Shabdika 3.0 — gifts stream + paid-entry gate (both once per entry).
+    _subscribeGifts(room);
+    if (!_entryGateDone) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _ensureEntryPaid(room);
+      });
+    }
+
     return Scaffold(
       backgroundColor: AppColors.of(context).bg,
       body: SafeArea(
@@ -640,6 +829,28 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
               ),
             ),
             _buildSidebarOverlay(),
+            // Shabdika 3.0 — gift animations rail (above the message bar) +
+            // floating gift and background-music buttons (right edge).
+            Positioned.fill(
+              child: LiveGiftOverlay(
+                key: _giftOverlayKey,
+                overlayPositionBuilder: () => 230,
+              ),
+            ),
+            Positioned(
+              right: 10,
+              bottom: 100,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _buildGiftFab(room),
+                  if (_amStageHost(room)) ...[
+                    const SizedBox(height: 10),
+                    _buildBgmFab(),
+                  ],
+                ],
+              ),
+            ),
           ],
         ),
       ),
@@ -886,6 +1097,55 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
         if (mounted) setState(() => _hasTakenSeat = false);
       }
     }
+  }
+
+  // ── Floating gift & music buttons ─────────────────────────────────────────
+
+  /// Gold gift button — visible to everyone in the room; gifts any user on
+  /// stage. Animations render for the whole room via the realtime overlay.
+  Widget _buildGiftFab(LiveRoomModel room) {
+    return Material(
+      color: AppConstants.goldColor,
+      shape: const CircleBorder(),
+      elevation: 3,
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: () => _openGiftSheet(room),
+        child: const Padding(
+          padding: EdgeInsets.all(10),
+          child: Icon(Icons.card_giftcard_rounded,
+              size: 24, color: Color(0xFF3A2500)),
+        ),
+      ),
+    );
+  }
+
+  /// Host-only background-music button — gold with an equalizer icon while a
+  /// track is playing, so the room can see who is playing music.
+  Widget _buildBgmFab() {
+    return ValueListenableBuilder<bool>(
+      valueListenable: VoiceBgmService.instance.playing,
+      builder: (_, playing, __) => Material(
+        color: playing
+            ? AppConstants.goldColor
+            : Colors.white.withValues(alpha: 0.9),
+        shape: const CircleBorder(),
+        elevation: 3,
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: _openBgmSheet,
+          child: Padding(
+            padding: const EdgeInsets.all(10),
+            child: Icon(
+              playing ? Icons.graphic_eq_rounded : Icons.music_note_rounded,
+              size: 24,
+              color:
+                  playing ? const Color(0xFF3A2500) : AppConstants.inkColor,
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   // ── Sidebar overlay ───────────────────────────────────────────────────────

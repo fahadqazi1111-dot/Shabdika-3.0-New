@@ -19,6 +19,10 @@ class LiveRoomModel {
   final bool isTalking; // NEW: and UI indicator
   final List<String> invitedFollowers;
 
+  /// Free/Paid entry — coins a listener must pay to enter (0 = free room).
+  /// Hosts, co-hosts and invited followers never pay.
+  final int entryFeeCoins;
+
   LiveRoomModel({
     required this.id,
     required this.title,
@@ -35,6 +39,7 @@ class LiveRoomModel {
     this.isLive = true,
     this.isTalking = false,
     this.invitedFollowers = const [],
+    this.entryFeeCoins = 0,
   });
 
   factory LiveRoomModel.fromSupabase(Map<String, dynamic> data) {
@@ -54,6 +59,7 @@ class LiveRoomModel {
       isLive: data['is_live'] ?? true,
       isTalking: data['is_talking'] ?? false,
       invitedFollowers: List<String>.from(data['invited_followers'] ?? []),
+      entryFeeCoins: (data['entry_fee_coins'] as num?)?.toInt() ?? 0,
     );
   }
 
@@ -70,6 +76,7 @@ class LiveRoomModel {
     };
     if (roomImageUrl != null) map['cover_image'] = roomImageUrl;
     if (coHostUid != null) map['co_host_uid'] = coHostUid;
+    map['entry_fee_coins'] = entryFeeCoins;
     return map;
   }
 

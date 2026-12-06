@@ -397,22 +397,48 @@ class _ReelPageState extends State<_ReelPage> {
       if (mounted) setState(() => _failed = true);
       return;
     }
+    // Self-healing: a stale CDN edge or transient hiccup can fail the first
+    // init of a video the server serves fine. Retry once with a cache-buster
+    // (bypasses every cache layer) before surfacing the failure UI.
+    VideoPlayerController? c = await _tryLoad(url);
+    if (c == null) {
+      final busted = Uri.tryParse(url);
+      if (busted != null) {
+        c = await _tryLoad(busted
+            .replace(queryParameters: {
+              ...busted.queryParameters,
+              'shabdika_retry': '1',
+            })
+            .toString());
+      }
+    }
+    if (c == null) {
+      if (mounted) setState(() => _failed = true);
+      return;
+    }
+    await c.setLooping(true);
+    if (!mounted) {
+      c.dispose();
+      return;
+    }
+    setState(() {
+      _controller = c!;
+      _ready = true;
+    });
+    _applyActiveState();
+  }
+
+  Future<VideoPlayerController?> _tryLoad(String url) async {
     final c = VideoPlayerController.networkUrl(Uri.parse(url));
     try {
       await c.initialize();
-      await c.setLooping(true);
-      if (!mounted) {
-        c.dispose();
-        return;
-      }
-      setState(() {
-        _controller = c;
-        _ready = true;
-      });
-      _applyActiveState();
+      return c;
     } catch (e) {
       debugPrint('ReelPage init: $e');
-      if (mounted) setState(() => _failed = true);
+      try {
+        await c.dispose();
+      } catch (_) {}
+      return null;
     }
   }
 

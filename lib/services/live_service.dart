@@ -497,6 +497,112 @@ class LiveService {
     }
   }
 
+  // ── Audio voice room: gifting + paid entry ────────────────────────────────
+
+  /// Sends [gift] to [recipientUid] inside an AUDIO voice room. Runs the same
+  /// deployed send_gift wallet path as post/podcast gifting, then inserts a
+  /// room_gift_events row that realtime-broadcasts the animation to everyone.
+  Future<(String?, String?)> sendRoomGift(
+      String roomId, GiftItem gift, String recipientUid) async {
+    try {
+      final res = await _sb.rpc('voice_room_send_gift', params: {
+        'p_room_id': roomId,
+        'p_gift_id': gift.id,
+        'p_recipient_uid': recipientUid,
+      });
+      if (res is Map) return (res['points_awarded']?.toString(), null);
+      return (null, 'Unexpected server response');
+    } catch (e) {
+      return (null, await _friendly(e));
+    }
+  }
+
+  /// Realtime stream of gift events for an audio voice room — every client
+  /// in the room receives these and shows the gift animation.
+  RealtimeChannel subscribeRoomGifts(
+      String roomId, void Function(RoomGiftEvent) onGift) {
+    return _sb
+        .channel('rgift_$roomId')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'room_gift_events',
+          filter: PostgresChangeFilter(
+              type: PostgresChangeFilterType.eq,
+              column: 'room_id',
+              value: roomId),
+          callback: (payload) {
+            final rec = payload.newRecord;
+            if (rec.isNotEmpty) {
+              onGift(RoomGiftEvent.fromMap(Map<String, dynamic>.from(rec)));
+            }
+          },
+        )
+        .subscribe();
+  }
+
+  /// Paid-entry gate: returns (chargedCoins|null, reason|error). Call once on
+  /// entering the room — the server never double-charges (unique per room+user).
+  Future<(int?, String?)> joinVoiceRoom(String roomId) async {
+    try {
+      final res =
+          await _sb.rpc('voice_room_join', params: {'p_room_id': roomId});
+      if (res is Map) {
+        return (
+          (res['charged'] as num?)?.toInt() ?? 0,
+          (res['reason'] ?? '')?.toString()
+        );
+      }
+      return (null, 'Unexpected server response');
+    } catch (e) {
+      return (null, await _friendly(e));
+    }
+  }
+
+  /// Admin: reads the configured paid-room commission percentage.
+  Future<int?> getRoomEntryCommission() async {
+    try {
+      final rows = await _sb
+          .from('v3_settings')
+          .select('value')
+          .eq('key', 'room_entry_admin_pct')
+          .maybeSingle();
+      final v = rows?['value'];
+      if (v == null) return null;
+      return int.tryParse(v.toString());
+    } catch (e) {
+      debugPrint('LiveService.getRoomEntryCommission: $e');
+      return null;
+    }
+  }
+
+  /// Admin: sets the paid-room commission percentage (0–90).
+  Future<(bool, String?)> setRoomEntryCommission(int pct) async {
+    try {
+      await _sb.rpc('admin_set_room_entry_commission', params: {'p_pct': pct});
+      return (true, null);
+    } catch (e) {
+      return (false, await _friendly(e));
+    }
+  }
+
+  /// Admin: recent paid-room entry payments (revenue records).
+  Future<List<RoomEntryPayment>> loadRoomEntryPayments({int limit = 100}) async {
+    try {
+      final rows = await _sb
+          .from('room_entry_payments')
+          .select()
+          .order('created_at', ascending: false)
+          .limit(limit);
+      return rows
+          .map((r) => RoomEntryPayment.fromMap(Map<String, dynamic>.from(r)))
+          .toList();
+    } catch (e) {
+      debugPrint('LiveService.loadRoomEntryPayments: $e');
+      return [];
+    }
+  }
+
   Future<List<LiveComment>> recentComments(String sessionId, {int limit = 60}) async {
     try {
       final rows = await _sb
