@@ -187,23 +187,27 @@ class _GiftBannerState extends State<_GiftBanner>
                   ),
                 ),
               ),
-              if (isCombo) ...[
-                const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: AppConstants.goldColor.withValues(alpha: 0.9),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    'x${e.combo}',
-                    style: GoogleFonts.dmSans(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w900,
-                        color: const Color(0xFF3A2500)),
-                  ),
+              // Count chip — always visible ("1x" for a single gift, "x4"
+              // and up when the same gifter stacks a combo).
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: isCombo
+                      ? AppConstants.goldColor.withValues(alpha: 0.9)
+                      : AppConstants.goldColor.withValues(alpha: 0.22),
+                  borderRadius: BorderRadius.circular(10),
                 ),
-              ],
+                child: Text(
+                  'x${e.combo}',
+                  style: GoogleFonts.dmSans(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w900,
+                      color: isCombo
+                          ? const Color(0xFF3A2500)
+                          : AppConstants.goldColor),
+                ),
+              ),
               const SizedBox(width: 10),
               Text(e.emoji, style: const TextStyle(fontSize: 18)),
             ],

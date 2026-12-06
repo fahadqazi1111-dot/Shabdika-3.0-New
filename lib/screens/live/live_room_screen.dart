@@ -37,6 +37,7 @@ import '../../services/coin_service.dart';
 import '../../services/gold_service.dart';
 import '../../services/live_local_recorder.dart';
 import '../../services/live_service.dart';
+import '../../services/voice_bgm_service.dart';
 import '../../utils/camera_permission.dart';
 import '../../utils/constants.dart';
 import '../../utils/mic_permission.dart';
@@ -44,6 +45,7 @@ import '../../widgets/live_gift_effects.dart';
 import '../../widgets/user_avatar.dart';
 import '../audio/live_room_screen.dart' show ZegoConfig;
 import '../gifting/gold_screen.dart';
+import 'live_bgm_sheet.dart';
 import 'live_gift_sheet.dart';
 import 'live_invite_sheet.dart';
 
@@ -1220,6 +1222,17 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     );
   }
 
+  /// Opens the host Background Music picker (Zego aux mixing — everyone in
+  /// the room hears it, volume applies to the music only, mic is untouched).
+  Future<void> _openBgmSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => const LiveBgmSheet(),
+    );
+  }
+
   Future<void> _openInviteSheet() async {
     final used = _hosts.map((h) => h.uid).toSet();
     await showModalBottomSheet<void>(
@@ -1676,6 +1689,36 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                     ),
                   ),
                 ),
+              // Background music (hosts + co-hosts only). Gold while a
+              // track is playing so the room can see who is playing music.
+              if (_iAmHost)
+                Padding(
+                  padding: const EdgeInsets.only(left: 4),
+                  child: ValueListenableBuilder<bool>(
+                    valueListenable: VoiceBgmService.instance.playing,
+                    builder: (_, playing, __) => Material(
+                      color: playing
+                          ? AppConstants.goldColor
+                          : Colors.white.withValues(alpha: 0.16),
+                      shape: const CircleBorder(),
+                      child: InkWell(
+                        customBorder: const CircleBorder(),
+                        onTap: _openBgmSheet,
+                        child: Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Icon(
+                              playing
+                                  ? Icons.graphic_eq_rounded
+                                  : Icons.music_note_rounded,
+                              size: 20,
+                              color: playing
+                                  ? const Color(0xFF3A2500)
+                                  : Colors.white),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               // Invite (main host, until the stage cap is reached — free
               // sessions: 2 hosts, Gold sessions: the admin-configured max).
               if (_isMainHost && _hosts.length < _hostCap)
@@ -1893,6 +1936,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     _commentsCh?.unsubscribe();
     _chatCtrl.dispose();
     _chatScroll.dispose();
+    VoiceBgmService.instance.handleRoomClosed();
     _teardownEngine();
     super.dispose();
   }
