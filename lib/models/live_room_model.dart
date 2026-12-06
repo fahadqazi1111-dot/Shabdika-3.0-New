@@ -23,6 +23,12 @@ class LiveRoomModel {
   /// Hosts, co-hosts and invited followers never pay.
   final int entryFeeCoins;
 
+  /// Scheduled go-live time. Non-null + [isLive] false ⇒ the room is a
+  /// scheduled room shown with its date/time in All Rooms. Cleared
+  /// server-side when the host goes live, so a started room never shows
+  /// as scheduled again.
+  final DateTime? scheduledAt;
+
   LiveRoomModel({
     required this.id,
     required this.title,
@@ -40,6 +46,7 @@ class LiveRoomModel {
     this.isTalking = false,
     this.invitedFollowers = const [],
     this.entryFeeCoins = 0,
+    this.scheduledAt,
   });
 
   factory LiveRoomModel.fromSupabase(Map<String, dynamic> data) {
@@ -60,6 +67,9 @@ class LiveRoomModel {
       isTalking: data['is_talking'] ?? false,
       invitedFollowers: List<String>.from(data['invited_followers'] ?? []),
       entryFeeCoins: (data['entry_fee_coins'] as num?)?.toInt() ?? 0,
+      scheduledAt: data['scheduled_at'] != null
+          ? TimeUtil.parseSupabaseTs(data['scheduled_at'])
+          : null,
     );
   }
 
@@ -77,6 +87,9 @@ class LiveRoomModel {
     if (roomImageUrl != null) map['cover_image'] = roomImageUrl;
     if (coHostUid != null) map['co_host_uid'] = coHostUid;
     map['entry_fee_coins'] = entryFeeCoins;
+    if (scheduledAt != null) {
+      map['scheduled_at'] = scheduledAt!.toUtc().toIso8601String();
+    }
     return map;
   }
 
@@ -91,6 +104,8 @@ class LiveRoomModel {
     bool? isLive,
     bool? isTalking,
     List<String>? invitedFollowers,
+    DateTime? scheduledAt,
+    bool clearScheduledAt = false,
   }) {
     return LiveRoomModel(
       id: id,
@@ -108,6 +123,8 @@ class LiveRoomModel {
       isLive: isLive ?? this.isLive,
       isTalking: isTalking ?? this.isTalking,
       invitedFollowers: invitedFollowers ?? this.invitedFollowers,
+      entryFeeCoins: entryFeeCoins,
+      scheduledAt: clearScheduledAt ? null : (scheduledAt ?? this.scheduledAt),
     );
   }
 }

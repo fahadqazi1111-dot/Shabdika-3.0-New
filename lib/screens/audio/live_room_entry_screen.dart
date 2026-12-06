@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:intl/intl.dart';
 import 'package:uuid/uuid.dart';
 import '../../models/live_room_model.dart';
 import '../../services/supabase_service.dart';
@@ -35,10 +36,23 @@ class _LiveRoomEntryScreenState extends State<LiveRoomEntryScreen> {
   // coins to enter; hosts, co-hosts and invited followers never pay.
   bool _isPaidRoom = false;
 
+  // Scheduling — a scheduled room is saved with is_live = false and a
+  // [scheduled_at] timestamp; it shows as "Upcoming" in All Rooms until the
+  // host goes live (from My Rooms or the room card at the scheduled time).
+  bool _isScheduledRoom = false;
+  DateTime? _scheduledAt;
+
   int get _entryFee {
     final v = int.tryParse(_feeController.text.trim());
     if (v == null || v < 1) return 0;
     return v > 10000 ? 10000 : v;
+  }
+
+  String get _scheduleLabel {
+    final at = _scheduledAt;
+    if (at == null) return '';
+    return '${DateFormat('EEE, d MMM yyyy').format(at)} · '
+        '${DateFormat('h:mm a').format(at)}';
   }
 
   // Featured: 10 reliable Unsplash images shown by default
@@ -108,6 +122,101 @@ class _LiveRoomEntryScreenState extends State<LiveRoomEntryScreen> {
     'https://images.unsplash.com/photo-1487956382158-bb926046304a?w=400&q=75',
     'https://images.unsplash.com/photo-1519683109079-d5f539e1542f?w=400&q=75',
   ];
+
+  /// Saves the room as scheduled: is_live = false + scheduled_at persisted
+  /// server-side, so the schedule survives refreshes and app sessions and
+  /// the room shows as Upcoming in All Rooms until the host goes live.
+  Future<void> _handleScheduleRoom() async {
+    final title = _titleController.text.trim();
+    if (title.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Please name your room")),
+      );
+      return;
+    }
+    final at = _scheduledAt;
+    if (at == null || !at.isAfter(DateTime.now().add(const Duration(minutes: 4)))) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content: Text("Pick a date and time at least 5 minutes from now")),
+      );
+      return;
+    }
+
+    setState(() => _isLoading = true);
+    try {
+      final uid = AuthService.instance.currentUid;
+      if (uid == null) return;
+      final user = await _supabaseService.getUserProfile(uid);
+      if (user == null) return;
+
+      final room = LiveRoomModel(
+        id: const Uuid().v4(),
+        title: title,
+        hostUid: user.uid,
+        hostName: user.name,
+        hostImage: user.profileImageUrl,
+        roomImageUrl: _selectedImageUrl,
+        participants: [user.uid],
+        roles: {user.uid: 'host'},
+        createdAt: DateTime.now(),
+        isLive: false,
+        entryFeeCoins: _isPaidRoom ? _entryFee : 0,
+        scheduledAt: at,
+      );
+      await _supabaseService.createScheduledRoom(room);
+
+      if (mounted) {
+        Navigator.pop(context);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text("Room scheduled for ${_scheduleLabel}"),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString().replaceAll("Exception:", ""))),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _pickScheduleDate() async {
+    final now = DateTime.now();
+    final date = await showDatePicker(
+      context: context,
+      initialDate: _scheduledAt ?? now.add(const Duration(days: 1)),
+      firstDate: DateTime(now.year, now.month, now.day),
+      lastDate: now.add(const Duration(days: 90)),
+    );
+    if (date == null || !mounted) return;
+    setState(() {
+      final t = _scheduledAt;
+      _scheduledAt = DateTime(date.year, date.month, date.day,
+          t?.hour ?? 20, t?.minute ?? 0);
+    });
+    if (mounted) _pickScheduleTime();
+  }
+
+  Future<void> _pickScheduleTime() async {
+    final t = _scheduledAt;
+    final time = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay(hour: t?.hour ?? 20, minute: t?.minute ?? 0),
+    );
+    if (time == null) return;
+    final d = _scheduledAt;
+    if (d == null) return;
+    setState(() {
+      _scheduledAt =
+          DateTime(d.year, d.month, d.day, time.hour, time.minute);
+    });
+  }
 
   @override
   void initState() {
@@ -245,23 +354,27 @@ class _LiveRoomEntryScreenState extends State<LiveRoomEntryScreen> {
             const SizedBox(height: 32),
             _buildEntryChoice(),
             const SizedBox(height: 32),
+            _buildScheduleChoice(),
+            const SizedBox(height: 32),
             _buildThemeGrid(),
             const SizedBox(height: 40),
             SizedBox(
               width: double.infinity,
               height: 56,
               child: ElevatedButton(
-                onPressed: (_isLoading || _isUploading) ? null : _handleGoLive,
+                onPressed: (_isLoading || _isUploading)
+                    ? null
+                    : (_isScheduledRoom ? _handleScheduleRoom : _handleGoLive),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppConstants.inkColor,
                   foregroundColor: Colors.white,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                   elevation: 4,
                 ),
-                child: _isLoading 
+                child: _isLoading
                     ? const CircularProgressIndicator(color: Colors.white)
                     : Text(
-                        "START LIVE SESSION",
+                        _isScheduledRoom ? "SCHEDULE ROOM" : "START LIVE SESSION",
                         style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, letterSpacing: 1.2),
                       ),
               ),
@@ -379,6 +492,108 @@ class _LiveRoomEntryScreenState extends State<LiveRoomEntryScreen> {
         ],
       ],
     );
+  }
+
+  /// Live-now vs scheduled choice. Scheduled rooms are saved with an exact
+  /// date and time and go through the normal go-live flow when the host
+  /// starts them at that time.
+  Widget _buildScheduleChoice() {
+    final col = AppColors.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          "When",
+          style: GoogleFonts.dmSans(
+            fontSize: 14,
+            fontWeight: FontWeight.bold,
+            color: col.muted,
+          ),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: _EntryChoiceCard(
+                icon: Icons.podcasts_rounded,
+                title: "Go Live Now",
+                subtitle: "Start immediately",
+                selected: !_isScheduledRoom,
+                onTap: () => setState(() => _isScheduledRoom = false),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _EntryChoiceCard(
+                icon: Icons.event_available_rounded,
+                title: "Schedule",
+                subtitle: "Pick a date & time",
+                selected: _isScheduledRoom,
+                gold: true,
+                onTap: () {
+                  setState(() => _isScheduledRoom = true);
+                  if (_scheduledAt == null) _pickScheduleDate();
+                },
+              ),
+            ),
+          ],
+        ),
+        if (_isScheduledRoom) ...[
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: _ScheduleField(
+                  icon: Icons.calendar_today_rounded,
+                  label: _scheduledAt == null
+                      ? "Pick date"
+                      : DateFormat('EEE, d MMM y').format(_scheduledAt!),
+                  onTap: _pickScheduleDateOnly,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _ScheduleField(
+                  icon: Icons.schedule_rounded,
+                  label: _scheduledAt == null
+                      ? "Pick time"
+                      : DateFormat('h:mm a').format(_scheduledAt!),
+                  onTap: _scheduledAt == null
+                      ? _pickScheduleDate
+                      : _pickScheduleTime,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            _scheduledAt == null
+                ? "Listeners will see the room as Upcoming in All Rooms until you go live."
+                : "“${_titleController.text.trim().isEmpty ? 'Your room' : _titleController.text.trim()}” opens "
+                    "${_scheduleLabel}. It stays visible in All Rooms in the "
+                    "meantime — go live from the room card at that time.",
+            style: GoogleFonts.dmSans(fontSize: 11.5, color: col.muted),
+          ),
+        ],
+      ],
+    );
+  }
+
+  /// Date field alone — keeps the previously picked time.
+  Future<void> _pickScheduleDateOnly() async {
+    final now = DateTime.now();
+    final date = await showDatePicker(
+      context: context,
+      initialDate: _scheduledAt ?? now.add(const Duration(days: 1)),
+      firstDate: DateTime(now.year, now.month, now.day),
+      lastDate: now.add(const Duration(days: 90)),
+    );
+    if (date == null) return;
+    final t = _scheduledAt;
+    setState(() {
+      _scheduledAt = DateTime(date.year, date.month, date.day,
+          t?.hour ?? 20, t?.minute ?? 0);
+    });
   }
 
   Widget _buildThemeGrid() {
@@ -506,6 +721,54 @@ class _LiveRoomEntryScreenState extends State<LiveRoomEntryScreen> {
                     );
                   },
                 ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Date / time picker field for the scheduling row.
+class _ScheduleField extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  const _ScheduleField({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final col = AppColors.of(context);
+    return Material(
+      color: AppConstants.goldColor.withOpacity(0.08),
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AppConstants.goldColor.withOpacity(0.6)),
+          ),
+          child: Row(
+            children: [
+              Icon(icon, size: 18, color: AppConstants.goldColor),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GoogleFonts.dmSans(
+                        fontSize: 13,
+                        fontWeight: FontWeight.bold,
+                        color: col.text)),
               ),
             ],
           ),

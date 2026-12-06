@@ -625,7 +625,11 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       // If the host just pressed End Room, don't auto-revive — let them leave.
       if (isHost && !_isEndingRoom) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _supabaseService.updateRoomLiveStatus(widget.roomId, true);
+          if (mounted) {
+            // Also clears scheduled_at so a scheduled room that has gone
+            // live never shows as "Upcoming" again.
+            _supabaseService.goLiveFromSchedule(widget.roomId);
+          }
         });
         return const Scaffold(body: Center(child: CircularProgressIndicator()));
       }
@@ -1883,6 +1887,10 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
 
   void _showInviteSheet(LiveRoomModel room) {
     final currentUid = AuthService.instance.currentUid;
+    // Shabdika 3.0 — live user search state for the sheet (lives for the
+    // sheet's lifetime; the results list is a dedicated StatefulWidget).
+    final searchCtrl = TextEditingController();
+    String inviteQuery = '';
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
@@ -1975,9 +1983,43 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
               const Divider(height: 24),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: TextField(
+                  controller: searchCtrl,
+                  onChanged: (v) => setSheetState(() => inviteQuery = v),
+                  style: GoogleFonts.dmSans(fontSize: 14),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    contentPadding:
+                        const EdgeInsets.symmetric(vertical: 12),
+                    prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                    suffixIcon: inviteQuery.isEmpty
+                        ? null
+                        : IconButton(
+                            icon: const Icon(Icons.close_rounded, size: 16),
+                            onPressed: () {
+                              searchCtrl.clear();
+                              setSheetState(() => inviteQuery = '');
+                            },
+                          ),
+                    hintText: 'Search users by name or @username',
+                    hintStyle: GoogleFonts.dmSans(fontSize: 13),
+                    border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14)),
+                    focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: const BorderSide(
+                            color: AppConstants.goldColor, width: 2)),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
                 child: Align(
                   alignment: Alignment.centerLeft,
-                  child: Text("Invite Followers",
+                  child: Text(inviteQuery.trim().isEmpty
+                      ? "Invite Followers"
+                      : "Search Results",
                       style: GoogleFonts.dmSans(
                           fontWeight: FontWeight.bold,
                           fontSize: 14,
@@ -1994,6 +2036,17 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                           child: CircularProgressIndicator());
                     }
                     final currentRoom = roomSnap.data!;
+
+                    // Shabdika 3.0 — while the host types a search, live
+                    // user suggestions (name / username) replace the
+                    // follower list; selecting one invites directly.
+                    if (inviteQuery.trim().isNotEmpty) {
+                      return _InviteSearchResults(
+                        query: inviteQuery,
+                        room: currentRoom,
+                        invitingIds: _invitingIds,
+                      );
+                    }
 
                     return StreamBuilder<List<UserModel>>(
                       stream: _supabaseService
@@ -2062,6 +2115,15 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                                   ],
                                 ],
                               ),
+                              subtitle: follower.username.isNotEmpty
+                                  ? Text('@${follower.username}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: GoogleFonts.dmSans(
+                                          fontSize: 11,
+                                          color: AppColors.of(context)
+                                              .muted))
+                                  : null,
                               trailing: SizedBox(
                                 width: 90,
                                 height: 36,
@@ -2123,6 +2185,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
         ),
       ),
     );
+    searchCtrl.dispose();
   }
 
   // ── Room background ───────────────────────────────────────────────────────
@@ -2437,6 +2500,193 @@ class _AdminEntryChoiceCard extends StatelessWidget {
             const SizedBox(width: 8),
             Icon(Icons.chevron_right_rounded, color: col.muted, size: 20),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Shabdika 3.0 — live user-search suggestions for the invite sheet. As the
+/// host types, users matching by name or username appear below the search
+/// field (debounced, ordered by reach). Selecting a suggestion sends the
+/// invitation through the same [SupabaseService.inviteUserToRoom] flow the
+/// follower list uses — same pending/invited/joined button states.
+class _InviteSearchResults extends StatefulWidget {
+  final String query;
+  final LiveRoomModel room;
+  final Set<String> invitingIds;
+  const _InviteSearchResults({
+    required this.query,
+    required this.room,
+    required this.invitingIds,
+  });
+
+  @override
+  State<_InviteSearchResults> createState() => _InviteSearchResultsState();
+}
+
+class _InviteSearchResultsState extends State<_InviteSearchResults> {
+  static const _debounceDuration = Duration(milliseconds: 350);
+  Timer? _debounce;
+  String _ranQuery = '';
+  List<UserModel>? _results;
+  bool _searching = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _ranQuery = widget.query;
+    _runSearch(widget.query);
+  }
+
+  @override
+  void didUpdateWidget(covariant _InviteSearchResults oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.query != _ranQuery) {
+      _ranQuery = widget.query;
+      _runSearch(widget.query);
+    }
+  }
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    super.dispose();
+  }
+
+  void _runSearch(String query) {
+    _debounce?.cancel();
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) {
+      setState(() {
+        _results = null;
+        _searching = false;
+      });
+      return;
+    }
+    _debounce = Timer(_debounceDuration, () async {
+      setState(() => _searching = true);
+      try {
+        final res = await SupabaseService.instance.searchUsers(trimmed);
+        if (!mounted) return;
+        // Never suggest the host themselves.
+        final me = AuthService.instance.currentUid;
+        setState(() {
+          _results =
+              res.where((u) => u.uid != me).toList();
+          _searching = false;
+        });
+      } catch (_) {
+        if (!mounted) return;
+        setState(() {
+          _results = [];
+          _searching = false;
+        });
+      }
+    });
+  }
+
+  Future<void> _invite(UserModel user) async {
+    setState(() => widget.invitingIds.add(user.uid));
+    try {
+      await SupabaseService.instance.inviteUserToRoom(widget.room.id, user.uid);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => widget.invitingIds.remove(user.uid));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text("Failed: $e")),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_searching) {
+      return const Center(
+          child: CircularProgressIndicator(
+              color: AppConstants.goldColor, strokeWidth: 2));
+    }
+    final results = _results;
+    if (results == null) return const SizedBox.shrink();
+    if (results.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.person_search_rounded,
+                size: 44, color: AppColors.of(context).muted),
+            const SizedBox(height: 10),
+            Text(
+              'No users found for "${widget.query.trim()}"',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.dmSans(
+                  color: AppColors.of(context).muted),
+            ),
+          ],
+        ),
+      );
+    }
+    return ListView.builder(
+      itemCount: results.length,
+      itemBuilder: (context, index) =>
+          _buildResultTile(results[index]),
+    );
+  }
+
+  Widget _buildResultTile(UserModel user) {
+    final bool isParticipant = widget.room.participants.contains(user.uid);
+    final bool isInvited = widget.room.invitedFollowers
+            .contains(user.uid) ||
+        widget.invitingIds.contains(user.uid);
+    return ListTile(
+      leading: CircleAvatar(
+        backgroundImage: ImageUtil.getImageProvider(user.profileImageUrl),
+      ),
+      title: Row(
+        children: [
+          Flexible(
+            child: Text(user.name,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.dmSans(fontWeight: FontWeight.w600)),
+          ),
+          if (user.role == 'moderator' ||
+              user.badges.contains('moderator')) ...[
+            const SizedBox(width: 4),
+            const BadgeIcon(badgeId: 'moderator', size: 14),
+          ] else if (user.isVerified) ...[
+            const SizedBox(width: 4),
+            const BadgeIcon(badgeId: 'verified', size: 14),
+          ],
+        ],
+      ),
+      subtitle: user.username.isNotEmpty
+          ? Text('@${user.username}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.dmSans(
+                  fontSize: 11, color: AppColors.of(context).muted))
+          : null,
+      trailing: SizedBox(
+        width: 90,
+        height: 36,
+        child: ElevatedButton(
+          onPressed: (isInvited || isParticipant) ? null : () => _invite(user),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: (isInvited || isParticipant)
+                ? AppColors.of(context).border
+                : AppConstants.goldColor,
+            foregroundColor: (isInvited || isParticipant)
+                ? AppColors.of(context).muted
+                : Colors.white,
+            padding: EdgeInsets.zero,
+            shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18)),
+          ),
+          child: Text(
+            isParticipant ? "Joined ✓" : (isInvited ? "Invited ✓" : "Invite"),
+            style: GoogleFonts.dmSans(
+                fontSize: 12, fontWeight: FontWeight.bold),
+          ),
         ),
       ),
     );

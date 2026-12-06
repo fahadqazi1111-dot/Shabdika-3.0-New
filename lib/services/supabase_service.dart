@@ -5237,6 +5237,30 @@ class SupabaseService {
     unawaited(_fanOutLiveRoomToFollowers(room.hostUid, room.id, room.title));
   }
 
+  /// Persists a scheduled room. Unlike [startLiveRoom] no "I'm live"
+  /// notifications fan out — the room only appears as Upcoming in All
+  /// Rooms until the host actually goes live at the scheduled time.
+  Future<void> createScheduledRoom(LiveRoomModel room) async {
+    await _sb.from('live_rooms').insert(room.toSupabase());
+  }
+
+  /// A scheduled room (or a room the host ended) is revived: flip it live
+  /// and clear its schedule marker so it never falls back to "Upcoming"
+  /// after the session has actually started.
+  Future<void> goLiveFromSchedule(String roomId) async {
+    await _sb
+        .from('live_rooms')
+        .update({'is_live': true, 'scheduled_at': null})
+        .eq('id', roomId);
+    final cached = _cache['lr|$roomId'];
+    if (cached is LiveRoomModel) {
+      _patchLiveRoomCache(cached.copyWith(
+        isLive: true,
+        clearScheduledAt: true,
+      ));
+    }
+  }
+
   Future<void> _fanOutLiveRoomToFollowers(
       String hostUid, String roomId, String roomTitle) async {
     try {
