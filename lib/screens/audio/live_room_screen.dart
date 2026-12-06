@@ -6,7 +6,10 @@ import 'package:share_plus/share_plus.dart';
 import 'package:intl/intl.dart';
 import '../../utils/mic_permission.dart'; // Shabdika 2.0: iOS-safe mic gate
 import 'package:permission_handler/permission_handler.dart'
-    show Permission, openAppSettings; // mic toggle diagnosis (MicDiag)
+    as ph; // FULL import (MicDiag): .status/.request live on extensions — a
+           // `show Permission` clause drops them and the build breaks with
+           // "getter 'status' isn't defined for the type 'Permission'".
+           // Prefix avoids any name clash with the zego imports above.
 import 'package:zego_uikit_prebuilt_live_audio_room/zego_uikit_prebuilt_live_audio_room.dart';
 import 'package:zego_uikit/zego_uikit.dart';
 import 'package:zego_uikit_signaling_plugin/zego_uikit_signaling_plugin.dart';
@@ -510,7 +513,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     // MicDiag: log the exact OS permission state at room entry so devices
     // where the mic "never turns on" are diagnosable afterwards.
     try {
-      final status = await Permission.microphone.status;
+      final status = await ph.Permission.microphone.status;
       debugPrint('MicDiag: room entry — OS permission=$status');
     } catch (_) {}
     // Shabdika 2.0: iOS-safe mic gate (see utils/mic_permission.dart).
@@ -542,12 +545,12 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     debugPrint('MicDiag: toggle → on=$turnOn, state-before=${micNotifier.value}');
 
     if (turnOn) {
-      final status = await Permission.microphone.status;
+      final status = await ph.Permission.microphone.status;
       debugPrint('MicDiag: unmute — OS permission=$status');
       if (!status.isGranted && !status.isLimited) {
         // Permission lost since room entry (revoked, OS cleanup…). One
         // polite re-request, then a Settings dialog if still denied.
-        final granted = await Permission.microphone.request();
+        final granted = await ph.Permission.microphone.request();
         debugPrint('MicDiag: re-request → $granted');
         if (!granted.isGranted && !granted.isLimited) {
           if (!mounted) return;
@@ -591,7 +594,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
           TextButton(
               onPressed: () {
                 Navigator.pop(ctx);
-                openAppSettings();
+                ph.openAppSettings();
               },
               child: const Text('Open Settings')),
         ],
