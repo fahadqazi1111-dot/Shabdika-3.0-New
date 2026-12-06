@@ -5,6 +5,8 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:intl/intl.dart';
 import '../../utils/mic_permission.dart'; // Shabdika 2.0: iOS-safe mic gate
+import 'package:permission_handler/permission_handler.dart'
+    show Permission, openAppSettings; // mic toggle diagnosis (MicDiag)
 import 'package:zego_uikit_prebuilt_live_audio_room/zego_uikit_prebuilt_live_audio_room.dart';
 import 'package:zego_uikit/zego_uikit.dart';
 import 'package:zego_uikit_signaling_plugin/zego_uikit_signaling_plugin.dart';
@@ -505,6 +507,12 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   }
 
   Future<void> _checkPermissions() async {
+    // MicDiag: log the exact OS permission state at room entry so devices
+    // where the mic "never turns on" are diagnosable afterwards.
+    try {
+      final status = await Permission.microphone.status;
+      debugPrint('MicDiag: room entry — OS permission=$status');
+    } catch (_) {}
     // Shabdika 2.0: iOS-safe mic gate (see utils/mic_permission.dart).
     final ok = await ensureMicPermission(context: context, feature: 'live rooms');
     if (!ok && mounted) {
@@ -514,6 +522,81 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                 "Microphone permission is required for live rooms.")),
       );
     }
+  }
+
+  /// Toggles the mic with a permission gate + diagnostic logging.
+  ///
+  /// WHY: on some devices the mic "never turns on". The two real causes are
+  /// (a) the OS microphone permission is denied/revoked, (b) the audio
+  /// publish silently failing (usually a weak network). This helper logs
+  /// both signals — exact permission status and the mic state 1.5s after
+  /// the request — and, when the permission is off, blocks the SDK call and
+  /// opens a dialog pointing to Settings instead of leaving a dead toggle.
+  ///
+  /// NOTE: in the happy path (permission already granted at room entry) we
+  /// only read `.status` — we never call request() again, per the iOS caveat
+  /// documented above (a redundant request can report restricted/limited).
+  Future<void> _toggleMicWithDiag(bool turnOn) async {
+    final micNotifier =
+        ZegoUIKit().getMicrophoneStateNotifier(_zegoUid(widget.userId));
+    debugPrint('MicDiag: toggle → on=$turnOn, state-before=${micNotifier.value}');
+
+    if (turnOn) {
+      final status = await Permission.microphone.status;
+      debugPrint('MicDiag: unmute — OS permission=$status');
+      if (!status.isGranted && !status.isLimited) {
+        // Permission lost since room entry (revoked, OS cleanup…). One
+        // polite re-request, then a Settings dialog if still denied.
+        final granted = await Permission.microphone.request();
+        debugPrint('MicDiag: re-request → $granted');
+        if (!granted.isGranted && !granted.isLimited) {
+          if (!mounted) return;
+          _showMicPermissionDialog();
+          return; // never call the SDK with a denied mic — that is the
+                  // classic "toggle does nothing" case.
+        }
+      }
+    }
+
+    ZegoUIKit().turnMicrophoneOn(turnOn);
+
+    // Verify the device actually switched. A mismatch means the SDK refused
+    // the change — almost always a publish failure (weak network) or the OS
+    // blocking the mic mid-session.
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    if (!mounted) return;
+    final after = micNotifier.value;
+    debugPrint('MicDiag: requested-on=$turnOn, state-after-1.5s=$after');
+    if (turnOn && !after) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text(
+              "Mic won't turn on. If your internet is stable, allow Microphone for Shabdika in Settings and rejoin."),
+          behavior: SnackBarBehavior.floating));
+    }
+  }
+
+  void _showMicPermissionDialog() {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Microphone is off'),
+        content: const Text(
+            'Shabdika cannot use your mic because the permission is turned '
+            'off on this device.\n\nTo fix it: Settings → Apps → Shabdika → '
+            'Permissions → Microphone → Allow, then rejoin the room.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel')),
+          TextButton(
+              onPressed: () {
+                Navigator.pop(ctx);
+                openAppSettings();
+              },
+              child: const Text('Open Settings')),
+        ],
+      ),
+    );
   }
 
   // ── Build ─────────────────────────────────────────────────────────────────
@@ -1336,9 +1419,9 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                         // the toggle appearing dead. Call turnMicrophoneOn directly.
                         return _buildSidebarButton(
                           icon: isMicOn ? Icons.mic_rounded : Icons.mic_off_rounded,
-                          onTap: () {
-                            ZegoUIKit().turnMicrophoneOn(!isMicOn);
-                          },
+                          // Gated + logged (MicDiag) so a dead toggle tells us
+                          // whether it was permission or a publish failure.
+                          onTap: () => _toggleMicWithDiag(!isMicOn),
                           color: isMicOn ? AppConstants.goldColor : Colors.white24,
                           label: isMicOn ? "On" : "Muted",
                         );
