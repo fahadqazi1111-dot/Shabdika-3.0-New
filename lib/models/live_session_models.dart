@@ -96,6 +96,14 @@ class LiveSession {
   bool get hasFullEpisode =>
       youtubeStatus == 'done' && (youtubeUrl?.isNotEmpty ?? false);
 
+  /// Revision 5 — true when this session carries a watchable podcast video
+  /// (an in-app recording OR a YouTube episode). Podcast sections list any
+  /// session where this is true, so a stuck recording_status can never hide
+  /// an actually-uploaded video again.
+  bool get hasWatchableVideo =>
+      (videoUrl?.trim().isNotEmpty ?? false) ||
+      (youtubeUrl?.trim().isNotEmpty ?? false);
+
   static DateTime? _ts(dynamic v) =>
       v == null ? null : DateTime.tryParse(v.toString())?.toLocal();
 

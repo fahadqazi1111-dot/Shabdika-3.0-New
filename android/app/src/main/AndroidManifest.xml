@@ -12,6 +12,15 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- Task 54 hotfix: microphone-type FGS keeps voice calls alive when the screen locks -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- Shabdika 3.0 revision 5 — WhatsApp-style native incoming calls
+         (flutter_callkit_incoming): full-screen-intent call screen over the
+         lock screen / other apps, phone-call FGS for the native call UI,
+         vibration + telecom ConnectionService support. -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Task 47: reel download → save to gallery on Android ≤ 9 (MediaStore needs none on 10+) -->

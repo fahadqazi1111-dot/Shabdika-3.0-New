@@ -254,7 +254,7 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
     });
 
     try {
-      // 0) Read source metadata (fast) — needed for the 60 s cap.
+      // 0) Read source metadata (fast) — needed for the 120 s cap.
       if (mounted) setState(() => _phase = 'Reading video…');
       int srcMs = 0;
       try {
@@ -264,14 +264,56 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
         // metadata unavailable — proceed without cap info
       }
 
-      // 60 s cap: longer videos are silently trimmed during compression.
-      final int? trimMs = srcMs > 61000 ? 60000 : null;
+      // Revision 5 — HARD 120-SECOND LIMIT (defensive re-check; the picker
+      // already validated). The upload is BLOCKED before any processing or
+      // network work, with the friendly message the product requires.
+      if (srcMs > 121000) {
+        if (mounted) {
+          setState(() => _busy = false);
+          await showDialog<void>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(20)),
+              title: Row(
+                children: [
+                  Icon(Icons.timelapse_rounded, color: AppConstants.goldColor),
+                  const SizedBox(width: 10),
+                  Text('Video too long',
+                      style: GoogleFonts.playfairDisplay(
+                          fontWeight: FontWeight.bold)),
+                ],
+              ),
+              content: Text(
+                'You cannot upload a video longer than 120 seconds.',
+                style: GoogleFonts.dmSans(fontSize: 14, height: 1.5),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: Text('OK',
+                      style: GoogleFonts.dmSans(
+                          fontWeight: FontWeight.bold,
+                          color: AppConstants.goldColor)),
+                ),
+              ],
+            ),
+          );
+          if (mounted) Navigator.of(context).pop(); // leave the reel flow
+        }
+        return;
+      }
 
-      // 1) Compress — 720p cap keeps Bytes ~5–15 MB (Supabase-storage
+      // Revision 5 — videos within the 120 s cap upload WHOLE. The old
+      // silent trim-to-60s is gone: the product now wants over-length
+      // uploads BLOCKED (never trimmed), which happens above.
+      const int? trimMs = null;
+
+      // 1) Compress — 720p cap keeps Bytes ~5–25 MB (Supabase-storage
       //    friendly). The plugin returns NULL when the native transcoder
       //    fails (it swallows the real error), so we use a fallback chain:
       //    a) exact-720p cap → b) plugin default strategy → c) original file
-      //    (only if small enough AND already ≤ 60 s).
+      //    (only if small enough AND already ≤ 120 s).
       // video_compress 3.1.4: compressProgress$ is an ObservableBuilder (not
       // a Stream) — use .subscribe() and keep the Subscription to unsubscribe.
       final sub = VideoCompress.compressProgress$.subscribe((p) {
@@ -304,7 +346,7 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
           });
         }
         File? tier2;
-        if (srcMs <= 61000) {
+        if (srcMs <= 121000) {
           final ffPath =
               '${Directory.systemTemp.path}/reel_ff_${DateTime.now().millisecondsSinceEpoch}.mp4';
           final ff = await FFmpegService().compressVideo720(
@@ -323,11 +365,11 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
         } else {
           // Tier 3 — transcoding failed on this device. Fall back to the
           // original file ONLY if it is storage-safe (≤ 30 MB) and already
-          // within the 60 s cap (no trim is possible without transcoding).
+          // within the 120 s cap (no trim is possible without transcoding).
           final File origin = File(widget.videoPath);
           final bool originOk =
               origin.existsSync() && origin.lengthSync() <= 30 * 1024 * 1024;
-          if (!originOk || srcMs > 61000) {
+          if (!originOk || srcMs > 121000) {
             throw Exception(
                 'This video could not be processed on your device. Try a different one (shorter videos from the default camera app work best).');
           }
@@ -671,7 +713,7 @@ class _ReelUploadScreenState extends State<ReelUploadScreen> {
                   color: Colors.white.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(20),
                 ),
-                child: Text('Max 60 seconds • 720p',
+                child: Text('Max 120 seconds • 720p',
                     style: GoogleFonts.dmSans(
                         fontSize: 11, color: Colors.white70)),
               ),

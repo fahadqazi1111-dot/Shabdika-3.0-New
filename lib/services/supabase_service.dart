@@ -3990,6 +3990,7 @@ class SupabaseService {
     required String targetId,
     String? content,
     String? senderUid,
+    Map<String, String> extraData = const {}, // revision 5 — call payloads
   }) async {
     try {
       final rows = await _sb
@@ -4144,6 +4145,7 @@ class SupabaseService {
             'type': type,
             'targetId': targetId,
             if (senderUid != null) 'senderUid': senderUid,
+            ...extraData,
           },
         },
       );
@@ -4157,19 +4159,32 @@ class SupabaseService {
   /// the ringing row. Without this the callee's device NEVER wakes up when
   /// the app is backgrounded/terminated (the push pipeline is
   /// client-dispatched for this app — same pattern as likes/comments).
+  ///
+  /// Revision 5 — the payload now carries the caller's name, avatar and the
+  /// call kind, so the callee's BACKGROUND/KILLED isolate can present the
+  /// native incoming-call screen (CallKit / full-screen intent) without any
+  /// extra database round-trip.
   void dispatchCallPush({
     required String recipientUid,
     required String senderName,
     required String callId,
     required String senderUid,
+    String? senderImage,
+    String kind = 'voice',
   }) {
     _dispatchPushNotification(
       recipientUid: recipientUid,
       senderName: senderName,
       type: 'call',
       targetId: callId,
-      content: 'Incoming voice call 📞',
+      content: 'Incoming ${kind == 'video' ? 'video' : 'voice'} call 📞',
       senderUid: senderUid,
+      extraData: {
+        'callerName': senderName,
+        if (senderImage != null && senderImage.isNotEmpty)
+          'callerImage': senderImage,
+        'kind': kind,
+      },
     );
   }
 
@@ -5520,11 +5535,13 @@ class SupabaseService {
     if (!participants.contains(uid)) participants.add(uid);
     final roles = Map<String, dynamic>.from(room['roles'] ?? {});
     roles[uid] = 'admin';
-    // Ensure room is marked live when admin joins
+    // Revision 5 — visibility fix: keep the room's CURRENT live flag. An
+    // admin joining a SCHEDULED (not yet live) room must never force-start
+    // it — only the host's explicit go-live flips a scheduled room live.
     await _sb.from('live_rooms').update({
-      'participants': participants, 
-      'roles': roles, 
-      'is_live': true
+      'participants': participants,
+      'roles': roles,
+      'is_live': room['is_live'] == true,
     }).eq('id', roomId);
   }
 
@@ -5752,6 +5769,151 @@ class SupabaseService {
     pending.remove(targetUid);
     await _sb.from('live_rooms').update({'pending_requests': pending}).eq('id', roomId);
     _patchLiveRoomCache(LiveRoomModel.fromSupabase({...room, 'pending_requests': pending}));
+  }
+
+  // ══ Shabdika 3.0 revision 5 — authoritative seat ledger ══════════════════
+  // Seat state used to live ONLY in Zego room attributes, and a client whose
+  // attribute snapshot was still loading could happily `take()` a seat that
+  // was already occupied remotely — two users on one seat, voice disruption.
+  // The ledger is the single source of truth for WHICH seat to take; the
+  // Zego take stays as the actual seat mechanism.
+  //
+  // claimSeat returns the seat index assigned to the current user, or -1
+  // when every seat in the range is occupied. It is idempotent — a user who
+  // already holds a seat gets that same seat back (rejoins never steal).
+
+  /// Claims the first free seat in [from, to] for the current user.
+  /// Returns -1 when the range is full (never overwrites an occupied seat).
+  Future<int> claimVoiceRoomSeat(String roomId, {required int from, required int to}) async {
+    try {
+      final res = await _sb.rpc('voice_room_claim_seat', params: {
+        'p_room_id': roomId,
+        'p_from_index': from,
+        'p_to_index': to,
+      });
+      final idx = res is num ? res.toInt() : int.tryParse('$res') ?? -1;
+      return idx;
+    } catch (e) {
+      print('SupabaseService.claimVoiceRoomSeat: $e');
+      return -1;
+    }
+  }
+
+  /// Releases the current user's seat claim (leave / kick / dispose).
+  Future<void> releaseVoiceRoomSeat(String roomId) async {
+    try {
+      await _sb.rpc('voice_room_release_seat', params: {'p_room_id': roomId});
+    } catch (e) {
+      print('SupabaseService.releaseVoiceRoomSeat: $e');
+    }
+  }
+
+  /// Releases every seat claim in a room (host End Room / admin cleanup).
+  Future<void> releaseAllVoiceRoomSeats(String roomId) async {
+    try {
+      await _sb.rpc('voice_room_release_all', params: {'p_room_id': roomId});
+    } catch (e) {
+      print('SupabaseService.releaseAllVoiceRoomSeats: $e');
+    }
+  }
+
+  // ══ Shabdika 3.0 revision 5 — pinned room comments ═══════════════════════
+  // Hosts/co-hosts/admins pin one live-room chat comment; every member of
+  // the room sees it realtime via the voice_room_pinned_comments table.
+
+  /// Pin a chat comment for the whole room (server checks moderation rights).
+  Future<bool> pinVoiceRoomComment({
+    required String roomId,
+    required String messageId,
+    required String senderUid,
+    required String senderName,
+    String? senderImage,
+    required String message,
+  }) async {
+    try {
+      await _sb.rpc('voice_room_pin_comment', params: {
+        'p_room_id': roomId,
+        'p_message_id': messageId,
+        'p_sender_uid': senderUid,
+        'p_sender_name': senderName,
+        'p_sender_image': senderImage,
+        'p_message': message,
+      });
+      return true;
+    } catch (e) {
+      print('SupabaseService.pinVoiceRoomComment: $e');
+      return false;
+    }
+  }
+
+  /// Remove the room's pinned comment (server checks moderation rights).
+  Future<bool> unpinVoiceRoomComment(String roomId) async {
+    try {
+      await _sb.rpc('voice_room_unpin_comment', params: {'p_room_id': roomId});
+      return true;
+    } catch (e) {
+      print('SupabaseService.unpinVoiceRoomComment: $e');
+      return false;
+    }
+  }
+
+  /// One pinned comment for a room (null when nothing is pinned).
+  Future<Map<String, dynamic>?> getPinnedVoiceRoomComment(String roomId) async {
+    try {
+      final rows = await _sb
+          .from('voice_room_pinned_comments')
+          .select()
+          .eq('room_id', roomId)
+          .limit(1);
+      final list = rows as List;
+      if (list.isEmpty) return null;
+      return Map<String, dynamic>.from(list.first);
+    } catch (e) {
+      print('SupabaseService.getPinnedVoiceRoomComment: $e');
+      return null;
+    }
+  }
+
+  /// Realtime feed of the room's pinned comment (INSERT = pinned, DELETE =
+  /// unpinned). One channel per room — unsubscribe on room exit.
+  RealtimeChannel subscribeVoiceRoomPins({
+    required String roomId,
+    required void Function(Map<String, dynamic>? pin) onPinChanged,
+  }) {
+    final ch = _sb
+        .channel('vrpins_$roomId')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'voice_room_pinned_comments',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'room_id',
+            value: roomId,
+          ),
+          callback: (payload) {
+            try {
+              onPinChanged(Map<String, dynamic>.from(payload.newRecord));
+            } catch (e) {
+              print('subscribeVoiceRoomPins insert: $e');
+            }
+          },
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.delete,
+          schema: 'public',
+          table: 'voice_room_pinned_comments',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'room_id',
+            value: roomId,
+          ),
+          callback: (_) {
+            onPinChanged(null);
+          },
+        )
+      ..subscribe();
+    return ch;
   }
 
   /// Updates the single-room cache and notifies any active streams so the UI

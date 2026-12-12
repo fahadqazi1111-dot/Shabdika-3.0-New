@@ -28,6 +28,7 @@ import '../../models/live_session_models.dart';
 import '../../services/coin_service.dart';
 import '../../services/live_service.dart';
 import '../../services/voice_bgm_service.dart';
+import '../../services/call_keep_alive.dart'; // revision 5: background voice-room keep-alive
 import '../../utils/constants.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/image_util.dart';
@@ -119,6 +120,35 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   // on the ZegoCloud project) surfaces on screen instead of being swallowed.
   bool _signalingReady = false;
   String? _signalingError;
+
+  // ── Shabdika 3.0 revision 5 — seats / pinned comments / audience ──────────
+
+  /// The seat index the server ledger assigned to this user (null until the
+  /// claim lands). The ledger is authoritative — Zego take() only ACTS on it,
+  /// so an occupied seat is never handed to a second participant.
+  int? _claimedSeatIndex;
+
+  /// How many times we've retried the SAME claimed seat in Zego. After 3
+  /// failures the ledger claim is released and a different seat is claimed.
+  int _sameSeatAttempts = 0;
+
+  /// True once the "all seats taken" snackbar has been shown for this entry —
+  /// the room keeps the user as a graceful listener instead of looping.
+  bool _roomFullNotified = false;
+
+  /// The freshest room snapshot — captured in _buildLiveRoomContent so chat
+  /// taps / pin actions can map Zego IDs back to Supabase UIDs without a
+  /// build-frame closure dance.
+  LiveRoomModel? _activeRoom;
+
+  /// The room's pinned comment (null = nothing pinned). Drives the banner
+  /// overlay that EVERY member of the room sees.
+  Map<String, dynamic>? _pinnedComment;
+  RealtimeChannel? _pinsChannel;
+  bool _pinsSubscribed = false;
+
+  /// True while the revision-5 room keep-alive foreground service is up.
+  bool _keepAliveStarted = false;
 
   /// Memoized user-profile lookups. Each uid keeps a single Future for the
   /// lifetime of the screen so FutureBuilders don't reset to "Loading..." every
@@ -257,10 +287,19 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
 
   Future<void> _loadCurrentUser() async {
     final user = await _supabaseService.getUserProfile(widget.userId);
-    if (mounted) {
-      setState(() {
-        _isAppAdmin = user?.role == 'admin';
-      });
+    if (!mounted) return;
+    setState(() {
+      _isAppAdmin = user?.role == 'admin';
+    });
+    // Details-visibility fix (revision 5): an app admin entering someone
+    // else's room via NORMAL entry must appear in the room's Details list
+    // too — not only the admin who started the room. adminJoinRoom adds the
+    // uid to room.participants with role 'admin'; hosts/co-hosts are
+    // already tracked separately. It never force-starts a scheduled room.
+    if (_isAppAdmin && !widget.isHost) {
+      try {
+        await _supabaseService.adminJoinRoom(widget.roomId);
+      } catch (_) {}
     }
   }
 
@@ -297,46 +336,80 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     // take always lands while the avatar set is still pending.
     await Future.delayed(const Duration(milliseconds: 2500));
 
-    // Retry every 500 ms until the take lands or the user leaves. We give up
-    // after 60 attempts (~30 s) so a permanently-stuck signaling layer can't
-    // burn battery forever — but in normal conditions the first or second try
-    // succeeds once batching clears.
+    // Revision 5 — LEDGER-BACKED seat assignment.
+    //
+    // The old loop blindly tried seat after seat with Zego take(). That raced
+    // the room-attribute sync: while the local seat snapshot was still empty a
+    // take() "succeeded" on an ALREADY-OCCUPIED seat — two users on one seat,
+    // the existing participant's voice disrupted. Now the Supabase seat
+    // ledger hands out each seat ATOMICALLY (unique constraints + retry), so
+    // two devices joining at the same instant can never receive the same
+    // index. Zego take() merely acts on the assigned index; if Zego still
+    // refuses it 3 times the claim is released and a different seat claimed.
+    // Full stage ⇒ graceful "all seats taken" (listener stays, nobody
+    // existing is overwritten or unmuted).
     for (int i = 0; mounted && !_hasTakenSeat && i < 60; i++) {
       try {
-        bool ok = false;
+        // 1) Claim a seat index from the authoritative ledger (idempotent —
+        //    a user who already holds one gets the SAME seat back).
+        if (_claimedSeatIndex == null) {
+          final int claimed;
+          if (widget.isHost) {
+            // Host always owns seat 0. Ledger registration blocks speakers
+            // from ever being assigned the host seat.
+            claimed = await _supabaseService.claimVoiceRoomSeat(
+                widget.roomId, from: 0, to: 0);
+          } else if (_isAppAdmin && isAdminSeat) {
+            // Admin on stage: preferred seat 1, falls back through 2-10.
+            claimed = await _supabaseService.claimVoiceRoomSeat(
+                widget.roomId, from: 1, to: 10);
+          } else {
+            // Approved speakers: first free seat 2-9; seat 10 is the
+            // overflow "11th seat".
+            claimed = await _supabaseService.claimVoiceRoomSeat(
+                widget.roomId, from: 2, to: 10);
+          }
 
-        if (widget.isHost) {
-          // Host always claims seat 0.
-          ok = await controller.seat.audience.take(0, isForce: true);
-        } else if (_isAppAdmin) {
-          // Admin claims seat 1, falls back to any free seat 2-9.
-          ok = await controller.seat.audience.take(1, isForce: true);
-          if (!ok) {
-            for (int j = 2; j <= 9; j++) {
-              if (await controller.seat.audience.take(j, isForce: false)) {
-                ok = true;
-                break;
-              }
+          if (claimed == -1) {
+            // Stage is FULL. Stay a listener — never overwrite anybody.
+            if (!_roomFullNotified && mounted) {
+              _roomFullNotified = true;
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                content: Text(
+                    "All speaker seats are taken right now — you're still in the room as a listener."),
+                behavior: SnackBarBehavior.floating,
+              ));
             }
+            break;
           }
-        } else {
-          // Approved speakers grab the first free seat 2-9.
-          // If all 9 regular seats are occupied, seat 10 is the overflow
-          // "11th seat" — any audience member approved to speak lands there.
-          for (int j = 2; j <= 10; j++) {
-            if (await controller.seat.audience.take(j, isForce: false)) {
-              ok = true;
-              break;
-            }
-          }
+          _claimedSeatIndex = claimed;
+          _sameSeatAttempts = 0;
         }
 
+        // 2) Take the assigned seat in Zego. Force only where the host seat
+        //    is involved (the host MUST always get seat 0); everyone else
+        //    takes politely so an occupied seat can never be stolen.
+        final idx = _claimedSeatIndex!;
+        final ok = await controller.seat.audience
+            .take(idx, isForce: widget.isHost);
+
         if (ok) {
-          if (mounted) setState(() => _hasTakenSeat = true);
+          _hasTakenSeat = true;
+          if (mounted) setState(() {});
           if (!widget.isHost && !_isAppAdmin) {
             ZegoUIKit().turnMicrophoneOn(false); // Speakers join muted.
           }
           break;
+        }
+
+        // 3) Zego refused the assigned seat — usually a stale attribute
+        //    snapshot or a locked seat. Retry the same seat a few times
+        //    before releasing the claim and picking a different one.
+        _sameSeatAttempts++;
+        if (_sameSeatAttempts >= 3) {
+          await _supabaseService.releaseVoiceRoomSeat(widget.roomId);
+          _claimedSeatIndex = null;
+          _sameSeatAttempts = 0;
         }
       } catch (_) {
         // Suppress transient Zego signaling errors and retry.
@@ -352,7 +425,16 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   @override
   void dispose() {
     _roomGiftsCh?.unsubscribe();
+    _pinsChannel?.unsubscribe();
     VoiceBgmService.instance.handleRoomClosed();
+    // Revision 5 — background keep-alive + seat release. The room session
+    // ends here, so the OS-level foreground service must go down with it and
+    // our ledger claim must free the seat for the next participant.
+    if (_keepAliveStarted) {
+      _keepAliveStarted = false;
+      CallKeepAlive.stopRoom();
+    }
+    _supabaseService.releaseVoiceRoomSeat(widget.roomId);
     super.dispose();
   }
 
@@ -726,6 +808,9 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   // ── Live room content (Zego + sidebar) ───────────────────────────────────
 
   Widget _buildLiveRoomContent(LiveRoomModel room) {
+    // Revision 5 — keep the freshest snapshot handy for chat taps / pin
+    // actions (they map Zego IDs back to Supabase UIDs through it).
+    _activeRoom = room;
     final isHost = room.hostUid == widget.userId;
 
     // Room is not live:
@@ -841,10 +926,21 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
 
     // Shabdika 3.0 — gifts stream + paid-entry gate (both once per entry).
     _subscribeGifts(room);
+    _subscribePins(room);
     if (!_entryGateDone) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _ensureEntryPaid(room);
       });
+    }
+
+    // Revision 5 — background keep-alive. Holds an Android microphone-type
+    // foreground service ("Voice room active") while this room is mounted so
+    // the OS never silences the mic / kills the session when the app is
+    // minimised or the screen locks. iOS keeps audio alive via the existing
+    // UIBackgroundModes=audio entitlement. Started/stopped with the room.
+    if (!_keepAliveStarted) {
+      _keepAliveStarted = true;
+      CallKeepAlive.startRoom();
     }
 
     return Scaffold(
@@ -869,6 +965,11 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                 ..bottomMenuBar.showInRoomMessageButton = true
                 ..topMenuBar.buttons = []
                 ..background = _buildRoomBackground()
+                // Revision 5 — custom chat bubbles: tap a comment to open the
+                // sender's profile, long-press for actions, pinned comments
+                // wear a gold badge (see _buildChatItem below).
+                ..inRoomMessage.itemBuilder = _buildChatItem
+                ..inRoomMessage.backgroundColor = Colors.black.withValues(alpha: 0.05)
                 // 11 seats: 1 + 3 + 3 + 3 + 1
                 // Seat 0  = Host (top center)
                 // Seats 1-9 = regular speaker seats
@@ -982,6 +1083,11 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                 overlayPositionBuilder: () => 230,
               ),
             ),
+            // Revision 5 — pinned-comment banner. EVERY member of the room
+            // sees it (realtime), right under the top edge where the seats
+            // never reach. The ✕ is only visible to room managers.
+            if (_pinnedComment != null)
+              Positioned(top: 8, left: 60, right: 72, child: _buildPinnedBanner()),
             Positioned(
               left: 10,
               bottom: 100,
@@ -996,6 +1102,352 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                 ],
               ),
             ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ── Revision 5 — pinned comments + chat interactions ──────────────────────
+
+  /// Subscribes once to the room's pinned-comment stream (INSERT = pin,
+  /// DELETE = unpin). Also hydrates the existing pin (rejoin case) — after
+  /// the realtime channel is live, a one-shot fetch fills the current pin.
+  void _subscribePins(LiveRoomModel room) {
+    if (_pinsSubscribed) return;
+    _pinsSubscribed = true;
+    _pinsChannel = _supabaseService.subscribeVoiceRoomPins(
+      roomId: room.id,
+      onPinChanged: (pin) {
+        if (!mounted) return;
+        setState(() => _pinnedComment = pin);
+      },
+    );
+    _supabaseService.getPinnedVoiceRoomComment(room.id).then((pin) {
+      if (!mounted) return;
+      setState(() => _pinnedComment = pin);
+    });
+  }
+
+  /// Maps a dash-stripped Zego user ID back to the full Supabase UUID.
+  /// Exact match against host/participants first (authoritative), then the
+  /// UUID reconstruction fallback that _ensureProfileForZegoId already uses.
+  String? _supabaseUidForZegoId(String zegoId, LiveRoomModel room) {
+    for (final uid in [room.hostUid, room.coHostUid ?? '', ...room.participants]) {
+      if (uid.isNotEmpty && _zegoUid(uid) == zegoId) return uid;
+    }
+    if (zegoId.length == 32) {
+      return '${zegoId.substring(0, 8)}-${zegoId.substring(8, 12)}'
+          '-${zegoId.substring(12, 16)}-${zegoId.substring(16, 20)}'
+          '-${zegoId.substring(20)}';
+    }
+    return null;
+  }
+
+  /// Chat bubble shown for every in-room message (custom builder installed
+  /// via `config.inRoomMessage.itemBuilder`).
+  ///
+  ///   • tap                → open the sender's profile
+  ///   • long-press         → actions (open profile; managers: pin / unpin)
+  ///   • the pinned message → gold pin badge next to the sender name
+  Widget _buildChatItem(
+      BuildContext context, ZegoInRoomMessage message, Map<String, dynamic> extraInfo) {
+    final room = _activeRoom;
+    final isLocalSender = message.user.id == _zegoUid(widget.userId);
+    final isPinned = _pinnedComment != null &&
+        _pinnedComment!['message_id']?.toString() == message.messageID;
+
+    // Resolve the sender's profile for avatar + username (sync cache; async
+    // hydration rebuilds — same pattern the seat avatar builder uses).
+    UserModel? sender;
+    String? supabaseUid;
+    if (room != null) {
+      supabaseUid = _supabaseUidForZegoId(message.user.id, room);
+      if (supabaseUid != null) {
+        sender = _profileByZegoId[message.user.id];
+        if (sender == null) {
+          final fut = _userFor(supabaseUid);
+          fut.then((u) {
+            if (!mounted) return;
+            setState(() => _profileByZegoId[message.user.id] = u);
+          });
+        }
+      }
+    }
+    // Hydration also matters for the PIN action below (sender image/name).
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (room != null) _ensureProfileForZegoId(message.user.id, room);
+    });
+
+    final senderName =
+        sender?.name.isNotEmpty == true ? sender!.name : message.user.name;
+    final senderImage = sender?.profileImageUrl;
+
+    return GestureDetector(
+      onTap: () => _openChatProfile(message, room),
+      onLongPress: () => _showChatActions(message, room),
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 2),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        decoration: BoxDecoration(
+          color: isPinned
+              ? AppConstants.goldColor.withValues(alpha: 0.12)
+              : Colors.black.withValues(alpha: 0.18),
+          borderRadius: BorderRadius.circular(14),
+          border: isPinned
+              ? Border.all(color: AppConstants.goldColor.withValues(alpha: 0.5), width: 1)
+              : null,
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            UserAvatar(
+              name: senderName,
+              imageUrl: senderImage,
+              radius: 11,
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: RichText(
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                text: TextSpan(
+                  style: GoogleFonts.dmSans(fontSize: 12.5, color: Colors.white),
+                  children: [
+                    TextSpan(
+                      text: isLocalSender ? 'You' : senderName,
+                      style: GoogleFonts.dmSans(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w800,
+                        color: isPinned
+                            ? AppConstants.goldColor
+                            : Colors.white.withValues(alpha: 0.75),
+                      ),
+                    ),
+                    if (isPinned) ...[
+                      const WidgetSpan(
+                        alignment: PlaceholderAlignment.middle,
+                        child: Padding(
+                          padding: EdgeInsets.only(left: 4, right: 2),
+                          child: Icon(Icons.push_pin_rounded,
+                              size: 11, color: AppConstants.goldColor),
+                        ),
+                      ),
+                    ],
+                    const TextSpan(text: '  '),
+                    TextSpan(text: message.message),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Tap on a chat comment → the sender's profile opens (requirement 1.2).
+  Future<void> _openChatProfile(
+      ZegoInRoomMessage message, LiveRoomModel? room) async {
+    if (room == null) return;
+    final uid = _supabaseUidForZegoId(message.user.id, room);
+    if (uid == null || !mounted) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => ProfileScreen(uid: uid)),
+    );
+  }
+
+  /// Long-press a chat comment → actions sheet. Managers (host / co-host /
+  /// platform admin) get the Pin / Unpin actions here.
+  Future<void> _showChatActions(
+      ZegoInRoomMessage message, LiveRoomModel? room) async {
+    if (room == null || !mounted) return;
+    final canModerate = _amStageHost(room) || _isAppAdmin;
+    final senderUid = _supabaseUidForZegoId(message.user.id, room);
+    final cached = _profileByZegoId[message.user.id];
+    final senderName = cached?.name.isNotEmpty == true
+        ? cached!.name
+        : message.user.name;
+    final isPinned = _pinnedComment != null &&
+        _pinnedComment!['message_id']?.toString() == message.messageID;
+    final col = AppColors.of(context);
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) => Container(
+        decoration: BoxDecoration(
+          color: col.surface,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(height: 12),
+              Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                      color: col.border, borderRadius: BorderRadius.circular(2))),
+              const SizedBox(height: 12),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: Row(
+                  children: [
+                    UserAvatar(
+                        name: senderName,
+                        imageUrl: cached?.profileImageUrl,
+                        radius: 16),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(senderName,
+                          style: GoogleFonts.dmSans(
+                              fontWeight: FontWeight.w800, fontSize: 15)),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              // View profile — available to everyone.
+              ListTile(
+                leading: const Icon(Icons.person_outline_rounded),
+                title: Text('View profile',
+                    style: GoogleFonts.dmSans(fontWeight: FontWeight.w600)),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  _openChatProfile(message, room);
+                },
+              ),
+              // Pin / unpin — managers only.
+              if (canModerate)
+                ListTile(
+                  leading: Icon(
+                    isPinned
+                        ? Icons.push_pin_outlined
+                        : Icons.push_pin_rounded,
+                    color: AppConstants.goldColor,
+                  ),
+                  title: Text(
+                    isPinned ? 'Unpin comment' : 'Pin comment',
+                    style: GoogleFonts.dmSans(
+                        fontWeight: FontWeight.w600,
+                        color: AppConstants.goldColor),
+                  ),
+                  subtitle: Text(
+                    isPinned
+                        ? 'Remove the pinned banner for everyone'
+                        : 'Highlight this comment for the whole room',
+                    style: GoogleFonts.dmSans(fontSize: 12, color: col.muted),
+                  ),
+                  onTap: () async {
+                    Navigator.pop(sheetCtx);
+                    await _togglePin(message, room,
+                        senderUid: senderUid, senderName: senderName);
+                  },
+                ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _togglePin(
+    ZegoInRoomMessage message,
+    LiveRoomModel room, {
+    String? senderUid,
+    required String senderName,
+  }) async {
+    final isPinned = _pinnedComment != null &&
+        _pinnedComment!['message_id']?.toString() == message.messageID;
+    bool ok;
+    if (isPinned) {
+      ok = await _supabaseService.unpinVoiceRoomComment(room.id);
+    } else {
+      final cached = _profileByZegoId[message.user.id];
+      ok = await _supabaseService.pinVoiceRoomComment(
+        roomId: room.id,
+        messageId: message.messageID,
+        senderUid: senderUid ?? message.user.id,
+        senderName: senderName,
+        senderImage: cached?.profileImageUrl,
+        message: message.message,
+      );
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(ok
+          ? (isPinned ? 'Comment unpinned' : 'Comment pinned for everyone')
+          : 'Could not update the pin — only the host, co-host or an admin can pin.'),
+      behavior: SnackBarBehavior.floating,
+    ));
+  }
+
+  /// The gold banner every room member sees while a comment is pinned.
+  Widget _buildPinnedBanner() {
+    final pin = _pinnedComment!;
+    final room = _activeRoom;
+    final canModerate = room != null && (_amStageHost(room) || _isAppAdmin);
+    final senderName = pin['sender_name']?.toString().isNotEmpty == true
+        ? pin['sender_name'].toString()
+        : 'Someone';
+    return Material(
+      color: Colors.transparent,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.55),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+              color: AppConstants.goldColor.withValues(alpha: 0.6), width: 1),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.push_pin_rounded,
+                size: 15, color: AppConstants.goldColor),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('$senderName · pinned by host',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.dmSans(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w800,
+                          color: AppConstants.goldColor)),
+                  const SizedBox(height: 1),
+                  Text(pin['message']?.toString() ?? '',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.dmSans(
+                          fontSize: 12.5,
+                          color: Colors.white,
+                          height: 1.25)),
+                ],
+              ),
+            ),
+            if (canModerate)
+              GestureDetector(
+                onTap: () async {
+                  final room2 = _activeRoom;
+                  if (room2 == null) return;
+                  await _supabaseService.unpinVoiceRoomComment(room2.id);
+                  if (mounted) setState(() => _pinnedComment = null);
+                },
+                child: const Padding(
+                  padding: EdgeInsets.only(left: 8),
+                  child: Icon(Icons.close_rounded,
+                      size: 15, color: Colors.white70),
+                ),
+              ),
           ],
         ),
       ),
@@ -1529,6 +1981,9 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
               if (mounted) {
                 Navigator.pushNamedAndRemoveUntil(context, '/main', (route) => false);
               }
+              // Revision 5 — free every seat claim so the next session of
+              // this room starts with an empty stage.
+              await _supabaseService.releaseAllVoiceRoomSeats(widget.roomId);
               await _supabaseService.endLiveRoom(widget.roomId);
             },
             child: const Text("End",
@@ -1542,6 +1997,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                 if (mounted) {
                   Navigator.pushNamedAndRemoveUntil(context, '/main', (route) => false);
                 }
+                await _supabaseService.releaseAllVoiceRoomSeats(widget.roomId);
                 await _supabaseService.deleteLiveRoomPermanently(widget.roomId);
               },
               child: const Text("Delete permanently",
@@ -1792,6 +2248,11 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                         room,
                         canManageRoom,
                       ),
+                      // Revision 5 — audience section: the usernames of
+                      // EVERYONE currently watching the room (live from the
+                      // Zego member list), so the host can see exactly who
+                      // is listening.
+                      _buildAudienceSection(room),
                     ],
                   ),
                 ),
@@ -1931,6 +2392,99 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   }
 
   // ── Requests sheet ────────────────────────────────────────────────────────
+
+  /// Revision 5 — "Audience (watching now)" section inside the room Details
+  /// sheet. Live from ZegoUIKit's member list: EVERY user currently in the
+  /// room (host, speakers, admins, listeners) with their username, so the
+  /// host can identify exactly who is watching. Updates in realtime as
+  /// people join/leave.
+  Widget _buildAudienceSection(LiveRoomModel room) {
+    return StreamBuilder<List<ZegoUIKitUser>>(
+      stream: ZegoUIKit().getUserListStream(),
+      builder: (context, snap) {
+        final users = snap.data ?? ZegoUIKit().getAllUsers();
+        // Dedupe Zego members → Supabase UIDs and drop everyone already
+        // listed above (host / co-host / speakers).
+        final listed = <String>{
+          room.hostUid,
+          if (room.coHostUid != null) room.coHostUid!,
+          ...room.participants,
+        };
+        final audience = <(String, ZegoUIKitUser)>[];
+        final seenUids = <String>{};
+        for (final u in users) {
+          final uid = _supabaseUidForZegoId(u.id, room);
+          if (uid == null || seenUids.contains(uid)) continue;
+          if (listed.contains(uid)) continue;
+          seenUids.add(uid);
+          audience.add((uid, u));
+        }
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text("Audience — watching now",
+                style: GoogleFonts.dmSans(
+                    fontSize: 14,
+                    fontWeight: FontWeight.bold,
+                    color: AppConstants.mutedColor)),
+            const SizedBox(height: 4),
+            Text("${audience.length} listening",
+                style: GoogleFonts.dmSans(
+                    fontSize: 11.5, color: AppConstants.mutedColor)),
+            const SizedBox(height: 10),
+            if (audience.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Text("No listeners in the room right now.",
+                    style: GoogleFonts.dmSans(
+                        fontSize: 13,
+                        color: AppColors.of(context).muted,
+                        fontStyle: FontStyle.italic)),
+              )
+            else
+              ...audience.map((entry) => FutureBuilder<UserModel?>(
+                    future: _userFor(entry.$1),
+                    builder: (context, snap) {
+                      final user = snap.data;
+                      final name = user?.name.isNotEmpty == true
+                          ? user!.name
+                          : entry.$2.name;
+                      final username = user?.formattedUsername ?? '';
+                      return ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        leading: CircleAvatar(
+                          radius: 17,
+                          backgroundImage: ImageUtil.getImageProvider(
+                              user?.profileImageUrl),
+                          child: user == null
+                              ? const Icon(Icons.person)
+                              : null,
+                        ),
+                        title: Text(name,
+                            style: GoogleFonts.dmSans(
+                                fontWeight: FontWeight.w600)),
+                        subtitle: username.isNotEmpty
+                            ? Text(username,
+                                style: GoogleFonts.dmSans(
+                                    fontSize: 12,
+                                    color: AppColors.of(context).muted))
+                            : null,
+                        onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                              builder: (_) => ProfileScreen(uid: entry.$1)),
+                        ),
+                      );
+                    },
+                  )),
+            const Divider(),
+          ],
+        );
+      },
+    );
+  }
 
   void _showRequestsSheet(LiveRoomModel room) {
     showModalBottomSheet(

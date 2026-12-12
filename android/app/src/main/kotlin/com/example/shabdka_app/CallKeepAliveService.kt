@@ -32,19 +32,28 @@ class CallKeepAliveService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
+        // Revision 5 — the same service now also keeps VOICE ROOMS alive.
+        // The mode decides the notification text; the foreground-service type
+        // stays "microphone" either way (users speak in rooms too).
+        if (intent?.action == ACTION_STOP || intent?.action == ACTION_STOP_ROOM) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
+        } else {
+            roomMode = intent?.action == ACTION_START_ROOM
+            goForeground()
         }
         return START_NOT_STICKY
     }
+
+    // True while serving a VOICE ROOM (vs a 1:1 call) — only the copy differs.
+    private var roomMode = false
 
     private fun goForeground() {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(
                 NotificationChannel(
-                    CHANNEL_ID, "Voice calls",
+                    CHANNEL_ID, if (roomMode) "Voice rooms" else "Voice calls",
                     NotificationManager.IMPORTANCE_LOW
                 )
             )
@@ -56,8 +65,12 @@ class CallKeepAliveService : Service() {
             Notification.Builder(this)
         }
         val notification: Notification = builder
-            .setContentTitle("Shabdika call in progress")
-            .setContentText("Your call continues — tap to return.")
+            .setContentTitle(
+                if (roomMode) "Shabdika voice room active"
+                else "Shabdika call in progress")
+            .setContentText(
+                if (roomMode) "Your room keeps running in the background — tap to return."
+                else "Your call continues — tap to return.")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
             .build()
@@ -78,5 +91,8 @@ class CallKeepAliveService : Service() {
         const val CHANNEL_ID = "shabdika_call_keepalive"
         const val NOTIF_ID = 4711
         const val ACTION_STOP = "com.example.shabdka_app.action.STOP_CALL_KEEPALIVE"
+        // Revision 5 — voice-room keep-alive actions.
+        const val ACTION_START_ROOM = "com.example.shabdka_app.action.START_ROOM_KEEPALIVE"
+        const val ACTION_STOP_ROOM = "com.example.shabdka_app.action.STOP_ROOM_KEEPALIVE"
     }
 }

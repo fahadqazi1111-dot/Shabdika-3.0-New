@@ -131,17 +131,26 @@ class LiveService {
     }
   }
 
+  /// Every watchable podcast video — shown in the app's Podcast sections.
+  ///
+  /// Revision 5 fix: this used to require recording_status == 'saved'
+  /// exactly. A session whose recording pipeline stalled at 'ready_on_cloud'
+  /// or 'processing' (or any legacy status) with an uploaded video_url was
+  /// therefore INVISIBLE even though the video existed — the "podcast videos
+  /// are not appearing in the Podcast section" report. Now any session with
+  /// a recorded video OR a YouTube upload is listed; genuinely broken
+  /// attempts (no video at all) still never appear.
   Future<List<LiveSession>> savedRecordings({int limit = 50}) async {
     try {
       final rows = await _sb
           .from('live_sessions')
           .select()
-          .eq('recording_status', 'saved')
-          .not('video_url', 'is', null)
+          .or('video_url.not.is.null,youtube_url.not.is.null')
           .order('ended_at', ascending: false, nullsFirst: false)
           .limit(limit);
       return (rows as List)
           .map((r) => LiveSession.fromMap(Map<String, dynamic>.from(r)))
+          .where((s) => s.hasWatchableVideo)
           .toList();
     } catch (e) {
       debugPrint('LiveService.savedRecordings: $e');
@@ -232,6 +241,9 @@ class LiveService {
   }
 
   /// Saved recordings of one host — powers the profile "Podcast" tab.
+  /// Revision 5 fix: same broadening as [savedRecordings] — every session
+  /// with a watchable video (in-app upload or YouTube) appears, so podcast
+  /// videos can no longer vanish because a status column got stuck.
   Future<List<LiveSession>> hostSavedRecordings(String hostUid,
       {int limit = 60}) async {
     try {
@@ -239,12 +251,12 @@ class LiveService {
           .from('live_sessions')
           .select()
           .eq('host_uid', hostUid)
-          .eq('recording_status', 'saved')
-          .not('video_url', 'is', null)
+          .or('video_url.not.is.null,youtube_url.not.is.null')
           .order('ended_at', ascending: false, nullsFirst: false)
           .limit(limit);
       return (rows as List)
           .map((r) => LiveSession.fromMap(Map<String, dynamic>.from(r)))
+          .where((s) => s.hasWatchableVideo)
           .toList();
     } catch (e) {
       debugPrint('LiveService.hostSavedRecordings: $e');

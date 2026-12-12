@@ -69,6 +69,34 @@ class MainActivity : AudioServiceActivity() {
                             result.error("STOP_FAILED", e.message, null)
                         }
                     }
+                    // Revision 5 — voice-room keep-alive: the same microphone
+                    // foreground service, "Voice room active" notification.
+                    // Keeps the room's mic + session alive while the app is
+                    // minimised or the screen is locked.
+                    "startRoom" -> {
+                        try {
+                            val intent = Intent(this, CallKeepAliveService::class.java)
+                            intent.action = CallKeepAliveService.ACTION_START_ROOM
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                startForegroundService(intent)
+                            } else {
+                                startService(intent)
+                            }
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("START_ROOM_FAILED", e.message, null)
+                        }
+                    }
+                    "stopRoom" -> {
+                        try {
+                            val intent = Intent(this, CallKeepAliveService::class.java)
+                            intent.action = CallKeepAliveService.ACTION_STOP_ROOM
+                            startService(intent)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("STOP_ROOM_FAILED", e.message, null)
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             }

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:video_compress/video_compress.dart';
 
 import '../../models/post_model.dart';
 import '../../services/auth_service.dart';
@@ -26,7 +27,7 @@ import '../../data/bgm_catalog.dart'; // Task 58: sound preselection
 ///
 /// Storage budget (keeps Supabase usage sane):
 ///   • photos  → gallery pick, capped 1440px, JPEG q85 (~200–500 KB each)
-///   • reels   → max 60 s, H.264 720p compress (~5–15 MB) + tiny JPEG thumb
+///   • reels   → max 120 s, H.264 720p compress (~5–25 MB) + tiny JPEG thumb
 /// ─────────────────────────────────────────────────────────────────────────
 
 /// Gallery photo → upload → finalize → publish.
@@ -65,7 +66,7 @@ Future<void> startPhotoPost(BuildContext navContext) async {
   await _finalizeAndPublish(navContext, base);
 }
 
-/// Gallery video (≤60 s) → ReelUploadScreen (compress + music + thumbnail +
+/// Gallery video (≤120 s) → ReelUploadScreen (compress + music + thumbnail +
 /// upload) → finalize → publish.
 /// [initialSound] preselects a music track (Task 58 — "Use This Sound").
 Future<void> startReelPost(BuildContext navContext, {BgmSelection? initialSound}) async {
@@ -81,15 +82,65 @@ Future<void> startReelPost(BuildContext navContext, {BgmSelection? initialSound}
   await _finalizeAndPublish(navContext, result);
 }
 
-/// Task 58 — just the gallery video pick (≤60 s), shared by the "Add Reel"
-/// button and the sound page's "Use This Sound" flow.
+/// Task 58 — just the gallery video pick, shared by the "Add Reel" button
+/// and the sound page's "Use This Sound" flow.
+///
+/// Shabdika 3.0 revision 5 — 120-SECOND LIMIT. The duration is validated
+/// HERE, before the upload flow even opens (requirement: "validate the video
+/// duration before starting the upload process"). A video longer than
+/// 120 s is rejected with a friendly message and the picker simply returns
+/// null. A 1-second tolerance absorbs codec metadata rounding (a video the
+/// device reports as 120.4 s is fine; 125 s is not).
 Future<String?> pickReelVideoFromGallery(BuildContext navContext) async {
   final XFile? picked = await ImagePicker().pickVideo(
     source: ImageSource.gallery,
-    maxDuration: const Duration(seconds: 60),
   );
   if (picked == null) return null;
+
+  int durationMs = 0;
+  try {
+    final info = await VideoCompress.getMediaInfo(picked.path);
+    durationMs = info.duration?.round() ?? 0;
+  } catch (_) {
+    // Metadata unreadable — fall through; ReelUploadScreen re-validates
+    // before any upload starts.
+  }
+  if (durationMs > 121000) {
+    if (navContext.mounted) _showReelDurationLimitDialog(navContext);
+    return null;
+  }
   return picked.path;
+}
+
+/// The friendly 120-second-limit message (revision 5).
+Future<void> _showReelDurationLimitDialog(BuildContext context) async {
+  await showDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      title: Row(
+        children: [
+          Icon(Icons.timelapse_rounded, color: AppConstants.goldColor),
+          const SizedBox(width: 10),
+          Text('Video too long',
+              style: GoogleFonts.playfairDisplay(fontWeight: FontWeight.bold)),
+        ],
+      ),
+      content: Text(
+        'You cannot upload a video longer than 120 seconds.',
+        style: GoogleFonts.dmSans(fontSize: 14, height: 1.5),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx),
+          child: Text('OK',
+              style: GoogleFonts.dmSans(
+                  fontWeight: FontWeight.bold,
+                  color: AppConstants.goldColor)),
+        ),
+      ],
+    ),
+  );
 }
 
 // ── shared helpers ─────────────────────────────────────────────────────────

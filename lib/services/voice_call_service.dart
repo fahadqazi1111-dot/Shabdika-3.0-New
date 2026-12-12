@@ -126,12 +126,17 @@ class VoiceCallService {
     // notifications row — FCM push is client-dispatched in this app (same
     // pattern as likes/comments). Without this, a backgrounded/killed
     // callee never sees the call, and even a foreground callee gets no ring.
+    // Revision 5: the payload carries the caller's name, avatar and kind so
+    // the background isolate can render the NATIVE incoming-call screen
+    // (CallKit / full-screen intent) without another DB round-trip.
     if (myUid != null) {
       SupabaseService.instance.dispatchCallPush(
         recipientUid: calleeUid,
         senderName: AuthService.instance.currentProfile?.name ?? 'Someone',
         callId: call.id,
         senderUid: myUid,
+        senderImage: AuthService.instance.currentProfile?.profileImageUrl,
+        kind: kind,
       );
     }
     return call;

@@ -8,6 +8,12 @@ import 'package:flutter/services.dart';
 /// the screen locks or the app is backgrounded (Android 11+ silences
 /// background mics otherwise). No-op on iOS/desktop — iOS keeps call audio
 /// alive via the UIBackgroundModes=audio entitlement (already present).
+///
+/// Shabdika 3.0 revision 5 — the same mechanism now also powers VOICE
+/// ROOMS: [startRoom] / [stopRoom] run the identical foreground service
+/// with a "Voice room active" notification while the user is inside a live
+/// audio room, so minimising the app (or locking the screen) no longer
+/// disconnects the room or mutes its mic.
 class CallKeepAlive {
   static const MethodChannel _channel =
       MethodChannel('shabdika/call_keepalive');
@@ -32,6 +38,29 @@ class CallKeepAlive {
       await _channel.invokeMethod('stop');
     } catch (e) {
       debugPrint('CallKeepAlive.stop: $e');
+    }
+  }
+
+  /// Revision 5 — start the keep-alive service in "voice room" mode.
+  /// Same microphone-type foreground service as calls; the notification
+  /// reads "Voice room active" so users understand why Shabdika keeps a
+  /// persistent notification while the room is open.
+  static Future<void> startRoom() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod('startRoom');
+    } catch (e) {
+      debugPrint('CallKeepAlive.startRoom: $e');
+    }
+  }
+
+  /// Revision 5 — stop the voice-room keep-alive service (room dispose).
+  static Future<void> stopRoom() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod('stopRoom');
+    } catch (e) {
+      debugPrint('CallKeepAlive.stopRoom: $e');
     }
   }
 }

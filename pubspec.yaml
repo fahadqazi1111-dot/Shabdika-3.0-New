@@ -90,6 +90,13 @@ dependencies:
   # Notifications
   flutter_local_notifications: ^21.0.0
 
+  # Shabdika 3.0 revision 5 — WhatsApp-style incoming calls: native
+  # full-screen call UI (Android ConnectionService-style head-up screen +
+  # iOS CallKit), ringtone + vibration, Accept/Decline — works while the
+  # app is foregrounded, backgrounded AND (Android) fully killed via the
+  # FCM data message → background-handler → showCallkitIncoming path.
+  flutter_callkit_incoming: ^3.1.6
+
   # Live Audio Room
   zego_uikit_prebuilt_live_audio_room: ^3.16.10
   # Required for in-room signaling: seat-take, room properties,

@@ -17,6 +17,7 @@ import 'utils/constants.dart';
 import 'utils/app_theme.dart';
 
 import 'services/connectivity_service.dart';
+import 'services/callkit_service.dart'; // Shabdika 3.0 rev 5 — native calling
 import 'screens/error/no_internet_screen.dart';
 import 'screens/main_nav_screen.dart';
 import 'services/notification_service.dart';
@@ -159,6 +160,11 @@ class _AppLoaderState extends State<_AppLoader> {
       // This prevents any native-thread block from causing a blank launch screen.
       if (!Platform.isIOS) {
         try { await NotificationService().init(); } catch (e) { debugPrint('NotificationService: $e'); }
+        // Revision 5 — WhatsApp-style native calling. Registers the
+        // CallKit/event stream + full-screen-intent permission so Accept /
+        // Decline from the native call screen (including app-killed cold
+        // starts) always reach VoiceCallService.
+        try { await CallKitService.instance.init(); } catch (e) { debugPrint('CallKitService: $e'); }
         try {
           await JustAudioBackground.init(
             androidNotificationChannelId: 'com.ryanheise.bg_demo.channel.audio',
@@ -219,6 +225,13 @@ class _AppLoaderState extends State<_AppLoader> {
           unawaited(SupabaseService.instance.warmCache());
           unawaited(SupabaseService.instance.loadBlockCache());
         } catch (e) { debugPrint('AuthService: $e'); }
+      }
+
+      // Revision 5 — init CallKit on iOS too (deferred init keeps the launch
+      // screen unblocked; the same service powers iOS CallKit UI + events).
+      // Also drains any Accept that landed before the navigator existed.
+      if (Platform.isIOS) {
+        try { await CallKitService.instance.init(); } catch (e) { debugPrint('CallKitService: $e'); }
       }
 
       // ── Step 5: Determine initial route ───────────────────────────────────
@@ -358,6 +371,10 @@ class _AppBootstrapState extends State<AppBootstrap> with WidgetsBindingObserver
     if (state == AppLifecycleState.resumed) {
       SupabaseService.instance.ensureFreshSession();
       SupabaseService.instance.touchLastSeen();
+      // Revision 5 — a call accepted on the NATIVE screen while the app was
+      // in the background has no Dart event yet; the resume sweep answers
+      // and opens the in-app call screen.
+      CallKitService.instance.processPendingAcceptedCalls();
     }
   }
 
@@ -505,6 +522,12 @@ class _ShabkadaAppState extends State<ShabkadaApp> with WidgetsBindingObserver {
     // Task 58: load the persisted font choice and rebuild on changes.
     AppFontController.instance.addListener(_onFontChanged);
     unawaited(AppFontController.instance.load());
+    // Revision 5 — an incoming call ACCEPTED from the native screen during
+    // a cold start waits here; drain it once the first frame exists so the
+    // in-app call screen opens with the Zego media session ready.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      CallKitService.instance.processPendingAcceptedCalls();
+    });
     _connectivityService.statusStream.listen((status) {
       if (status == ConnectivityStatus.offline) {
         _wasOffline = true;

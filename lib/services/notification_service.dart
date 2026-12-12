@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'; // Shabdika 2.0: SystemSound + HapticFeedback (call ring)
 import './auth_service.dart';
 import './supabase_service.dart';
+import './callkit_service.dart'; // revision 5 — WhatsApp-style native calling
 import '../main.dart';
 import '../utils/call_ringtone.dart';
 import '../screens/audio/live_room_screen.dart';
@@ -19,9 +20,26 @@ import './email_service.dart';
 // Must be top-level — runs in a separate isolate when the app is killed.
 @pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
-  // We cannot show local notifications here (no FlutterLocalNotificationsPlugin
-  // instance available in the background isolate). FCM will show the system
-  // notification automatically from the notification payload. Nothing else to do.
+  // Shabdika 3.0 revision 5 — WhatsApp-style incoming calls. A 'call' data
+  // message that lands while the app is BACKGROUND or KILLED presents the
+  // NATIVE incoming-call screen (full-screen intent + ringtone + vibration
+  // + Accept/Decline) — not a silent notification. Everything the handler
+  // needs (caller name / avatar / kind) rides on the FCM data payload, so
+  // the background isolate never touches Supabase before it can render.
+  final data = message.data;
+  if (data['type'] == 'call') {
+    final callId = data['targetId']?.toString() ?? '';
+    if (callId.isNotEmpty) {
+      await CallKitService.instance.showIncomingCall(
+        callId: callId,
+        callerName: data['callerName']?.toString().isNotEmpty == true
+            ? data['callerName'].toString()
+            : 'Someone',
+        callerImage: data['callerImage']?.toString(),
+        kind: data['kind']?.toString() ?? 'voice',
+      );
+    }
+  }
 }
 
 class NotificationService {
@@ -140,7 +158,8 @@ class NotificationService {
         return;
       }
 
-      // PRD §10 — tap an incoming-call push to open the ringing screen.
+      // PRD §10 — tap an incoming-call push → present the SAME native call
+      // screen the realtime path uses (one unified flow, no double UI).
       // The voice_calls SELECT policy restricts rows to participants, so a
       // stale/expired call surfaces as null or a non-ringing status.
       if (type == 'call' && targetId != null) {
@@ -152,26 +171,7 @@ class NotificationService {
           uid = AuthService.instance.currentUid;
         }
         if (uid == null || !context.mounted) return;
-        // Closure-safe non-null local: `uid` is a non-final variable (it was
-        // re-assigned inside the retry loop above), so its null-promotion
-        // does NOT carry into the MaterialPageRoute builder closure below.
-        final String me = uid;
-        final VoiceCallModel? call;
-        try {
-          call = await VoiceCallService.instance.getCall(targetId);
-        } catch (_) {
-          return;
-        }
-        if (!context.mounted) return;
-        if (call != null && call.isRinging && call.calleeUid == me) {
-          final activeCall = call;
-          Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (_) => VoiceCallScreen(call: activeCall, myUid: me, isCaller: false),
-            ),
-          );
-        }
+        await _handleIncomingCallRealtime(targetId);
         return;
       }
 
@@ -297,26 +297,73 @@ class NotificationService {
   /// call is accepted/declined/ended (or its dispose).
   void stopIncomingRing() => _stopRingLoop();
 
-  /// Shabdika 2.0: a 'call' notifications row was INSERTed live → fetch the
-  /// voice_calls row and open the full-screen ringing UI with a ring loop.
-  /// (Before this, foreground callees only got a tappable banner — the
-  /// "ring" everyone expects.)
+  /// Shabdika 2.0: a 'call' notifications row was INSERTed live → present
+  /// the NATIVE incoming-call screen (revision 5). The old in-app ring loop
+  /// (audioplayers + haptics) remains only as the FALLBACK when the native
+  /// CallKit presentation is unavailable — so a call can never arrive with
+  /// zero ringing.
   Future<void> _handleIncomingCallRealtime(String callId) async {
+    RealtimeChannel? watch;
     try {
       final uid = AuthService.instance.currentUid;
       if (uid == null) return;
       final call = await VoiceCallService.instance.getCall(callId);
       if (call == null || !call.isRinging || call.calleeUid != uid) return;
-      final nav = ShabkadaApp.navigatorKey.currentState;
-      if (nav == null) return;
-      _startRingLoop();
-      await nav.push(MaterialPageRoute(
-        builder: (_) => VoiceCallScreen(call: call, myUid: uid, isCaller: false),
-      ));
-      _stopRingLoop();
+
+      // 1) Native call screen (CallKit on iOS, ConnectionService-style
+      //    full-screen intent on Android) — handles ringing, vibration,
+      //    Accept/Decline AND keeps ringing on the lock screen.
+      final shown = await CallKitService.instance.showIncomingCall(
+        callId: call.id,
+        callerName: call.callerName.isNotEmpty ? call.callerName : 'Someone',
+        callerImage: call.callerImage,
+        kind: call.kind,
+      );
+
+      // 2) Watch the row while it rings: the caller cancelling, declining,
+      //    timing out or ANY terminal transition closes the native UI at
+      //    once — ringing stops immediately (requirement 8).
+      watch = VoiceCallService.instance.subscribeCallChanges(
+        callId: callId,
+        onUpdated: (row) {
+          final status = row['status']?.toString();
+          if (status != null && status != 'ringing') {
+            CallKitService.instance.endCall(callId);
+            VoiceCallService.unsubscribe(watch!);
+          }
+        },
+        onError: () {},
+      );
+
+      // 3) Fallback only when the native screen could not be shown (e.g.
+      //    the plugin is unavailable on this device): the classic in-app
+      //    ringing screen.
+      if (!shown) {
+        final nav = ShabkadaApp.navigatorKey.currentState;
+        if (nav == null) return;
+        _startRingLoop();
+        await nav.push(MaterialPageRoute(
+          builder: (_) => VoiceCallScreen(call: call, myUid: uid, isCaller: false),
+        ));
+        _stopRingLoop();
+      }
     } catch (e) {
       debugPrint('NotificationService._handleIncomingCallRealtime: $e');
       _stopRingLoop();
+    } finally {
+      // Safety net: if the watch never fired (e.g. realtime hiccup), stop
+      // unsubscribed — VoiceCallService.unsubscribe is idempotent-safe.
+      if (watch != null) {
+        // Deliberately left subscribed when still ringing — the onUpdated
+        // branch unsubscribes on the first terminal status. When the call
+        // was answered by the CallKit flow, the caller's updates stop
+        // mattering; the channel is dropped by the plugin teardown in
+        // CallKitService.endAllCalls(). To avoid channel leaks we detach
+        // after the ring window (45 s ring timeout + grace).
+        Future.delayed(const Duration(seconds: 60), () {
+          VoiceCallService.unsubscribe(watch!);
+        });
+      }
     }
   }
 
