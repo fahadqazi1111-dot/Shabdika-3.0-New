@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../services/auth_service.dart';
 import '../utils/constants.dart';
 import '../utils/app_theme.dart';
+import '../utils/theme_controller.dart'; // Revision 6 — System / Light / Dark switcher
 import '../services/supabase_service.dart';
 import '../models/user_model.dart';
 import '../models/post_model.dart';
@@ -579,7 +580,11 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                                 ),
                                 if ((profile?.username ?? '').isNotEmpty)
                                   Text(
-                                    '@${profile!.username}',
+                                    // Revision 6 — guard against handles saved
+                                    // with a leading '@' (rendered '@@name').
+                                    profile!.username.startsWith('@')
+                                        ? profile.username
+                                        : '@${profile.username}',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: GoogleFonts.dmSans(fontSize: 12.5, color: AppConstants.goldColor, fontWeight: FontWeight.w600),
@@ -636,9 +641,9 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                           decoration: BoxDecoration(
-                            color: AppConstants.inkColor.withOpacity(0.05),
+                            color: col.ink.withValues(alpha: 0.06),
                             borderRadius: BorderRadius.circular(14),
-                            border: Border.all(color: AppConstants.inkColor.withOpacity(0.12)),
+                            border: Border.all(color: col.ink.withValues(alpha: 0.18)),
                           ),
                           child: Row(
                             children: [
@@ -646,11 +651,11 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                                 width: 40, height: 40,
                                 decoration: BoxDecoration(
                                   shape: BoxShape.circle,
-                                  color: AppConstants.inkColor.withOpacity(0.1),
+                                  color: col.ink.withValues(alpha: 0.12),
                                 ),
                                 child: Icon(
                                   isPrivate ? Icons.lock_rounded : Icons.public_rounded,
-                                  color: AppConstants.inkColor,
+                                  color: col.ink,
                                   size: 20,
                                 ),
                               ),
@@ -675,8 +680,8 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                               Switch(
                                 value: isPrivate,
                                 onChanged: (_) => handlePrivacyToggle(),
-                                activeColor: AppConstants.inkColor,
-                                activeTrackColor: AppConstants.inkColor.withOpacity(0.4),
+                                activeColor: col.ink,
+                                activeTrackColor: col.ink.withValues(alpha: 0.4),
                                 materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                               ),
                             ],
@@ -693,6 +698,12 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                           _showPrivacySecuritySheet();
                         },
                       ),
+                      sectionLabel("APPEARANCE"),
+                      // Revision 6 — System / Light / Dark theme switcher.
+                      // Default: System (follows the OS). Persisted on the
+                      // device via ThemeController.
+                      _buildThemeSwitcher(col, setSheetState),
+                      const SizedBox(height: 4),
                       sectionLabel("SESSION"),
                       // ── Task 66 — Logout now ALWAYS works: robust sign-out
                       // (survives a network hiccup), clears the isLoggedIn
@@ -866,6 +877,79 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
             ),
           );
         },
+      ),
+    );
+  }
+
+  // ── Revision 6 — Appearance: System / Light / Dark switcher ──────────────
+  // Premium segmented pill. Selected segment wears the ink color; the whole
+  // control is theme-aware (AppColors) so it looks right in all three modes.
+  Widget _buildThemeSwitcher(AppColors col, StateSetter setSheetState) {
+    final current = ThemeController.instance.mode;
+    final options = <(ThemeMode, IconData, String)>[
+      (ThemeMode.system, Icons.brightness_auto_rounded, 'System'),
+      (ThemeMode.light, Icons.light_mode_rounded, 'Light'),
+      (ThemeMode.dark, Icons.dark_mode_rounded, 'Dark'),
+    ];
+
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: col.inputFill,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: col.border),
+      ),
+      child: Row(
+        children: options.map((option) {
+          final (mode, icon, label) = option;
+          final selected = current == mode;
+          return Expanded(
+            child: GestureDetector(
+              onTap: () async {
+                await ThemeController.instance.setMode(mode);
+                setSheetState(() {});
+              },
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                padding: const EdgeInsets.symmetric(vertical: 11),
+                decoration: BoxDecoration(
+                  // In dark mode col.ink is a lighter purple that reads badly
+                  // under white text — use the deep brand ink for the filled
+                  // pill there; in light mode col.ink IS that deep purple.
+                  color: selected
+                      ? (Theme.of(context).brightness == Brightness.dark
+                          ? AppConstants.inkColor
+                          : col.ink)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(12),
+                  boxShadow: selected
+                      ? [BoxShadow(color: col.ink.withValues(alpha: 0.35), blurRadius: 10, offset: const Offset(0, 2))]
+                      : null,
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      icon,
+                      size: 16,
+                      color: selected ? Colors.white : col.muted,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      label,
+                      style: GoogleFonts.dmSans(
+                        fontSize: 12.5,
+                        fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                        color: selected ? Colors.white : col.muted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }).toList(),
       ),
     );
   }

@@ -970,6 +970,14 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                 // wear a gold badge (see _buildChatItem below).
                 ..inRoomMessage.itemBuilder = _buildChatItem
                 ..inRoomMessage.backgroundColor = Colors.black.withValues(alpha: 0.05)
+                // Revision 6 — give the chat list a FIXED zone of its own so
+                // comments can never climb into the floating Gift / Music
+                // buttons above it: the list is capped at 200dp and anchored
+                // 10dp from the left edge (aligned with the buttons). The
+                // buttons sit ABOVE this capped zone (bottom: 356), so no
+                // comment can ever render under/over them again.
+                ..inRoomMessage.height = 200
+                ..inRoomMessage.bottomLeft = const Offset(10, 6)
                 // 11 seats: 1 + 3 + 3 + 3 + 1
                 // Seat 0  = Host (top center)
                 // Seats 1-9 = regular speaker seats
@@ -1088,9 +1096,14 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
             // never reach. The ✕ is only visible to room managers.
             if (_pinnedComment != null)
               Positioned(top: 8, left: 60, right: 72, child: _buildPinnedBanner()),
+            // Revision 6 — the Gift / Music stack now floats ABOVE the
+            // capped chat-message zone (chat list: bottomBar ~130dp + 200dp
+            // cap ≈ 330dp → buttons start at 356dp with a clean gap).
+            // Comments scroll INSIDE their own capped area and can never
+            // overflow onto these buttons.
             Positioned(
               left: 10,
-              bottom: 100,
+              bottom: 356,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [

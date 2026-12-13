@@ -48,18 +48,21 @@ class AppColors extends ThemeExtension<AppColors> {
     shimmer: Color(0xFFEEE8E0),
   );
 
+  // Revision 6 — dark palette tuned for FULL visibility: brighter primary /
+  // secondary text, clearly-visible borders and separations, and a cleaner
+  // surface ramp so cards, sheets and inputs all read as distinct layers.
   static const dark = AppColors(
-    bg: Color(0xFF0E0E16),
-    surface: Color(0xFF1C1C2A),
-    card: Color(0xFF252535),
+    bg: Color(0xFF0C0C13),
+    surface: Color(0xFF171722),
+    card: Color(0xFF222232),
     ink: Color(0xFF9B59B6),
     gold: Color(0xFFD4AF37),
-    muted: Color(0xFF8892A0),
-    border: Color(0xFF2E2E42),
-    text: Color(0xFFE4E0EA),
-    subtext: Color(0xFFB0A8C0),
-    inputFill: Color(0xFF252535),
-    shimmer: Color(0xFF252535),
+    muted: Color(0xFF98A2B6),
+    border: Color(0xFF33334C),
+    text: Color(0xFFEDEAF4),
+    subtext: Color(0xFFB9B3CB),
+    inputFill: Color(0xFF202030),
+    shimmer: Color(0xFF232334),
   );
 
   static AppColors of(BuildContext context) =>
@@ -218,7 +221,7 @@ class AppTheme {
       ),
       snackBarTheme: SnackBarThemeData(
         backgroundColor: isDark ? c.card : const Color(0xFF1A1A2E),
-        contentTextStyle: GoogleFonts.dmSans(color: Colors.white, fontSize: 13),
+        contentTextStyle: GoogleFonts.dmSans(color: isDark ? c.text : Colors.white, fontSize: 13),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         behavior: SnackBarBehavior.floating,
       ),

@@ -1,6 +1,7 @@
 // ignore_for_file: deprecated_member_use
 
 import 'dart:async';
+import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -705,6 +706,100 @@ class _MainNavScreenState extends State<MainNavScreen> {
     return 'very soon';
   }
 
+  // ── Revision 6 — glass bottom bar building blocks ──────────────────────────
+
+  /// Animated tab item: the icon sits inside a pill that fades/scales in when
+  /// the tab is selected (filled icon + ink-tinted pill). Fully theme-aware.
+  Widget _glassNavItem(
+      AppColors col, bool isDark, int index,
+      IconData icon, IconData activeIcon, String label) {
+    final selected = _selectedIndex == index;
+    final accent = col.ink;
+    return Expanded(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => _onItemTapped(index),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                padding: EdgeInsets.symmetric(
+                  horizontal: selected ? 14 : 0,
+                  vertical: selected ? 5 : 0,
+                ),
+                decoration: BoxDecoration(
+                  color: selected
+                      ? accent.withValues(alpha: isDark ? 0.22 : 0.12)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Icon(
+                  selected ? activeIcon : icon,
+                  size: selected ? 21 : 20,
+                  color: selected ? accent : col.muted.withValues(alpha: 0.85),
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.dmSans(
+                  fontSize: 9,
+                  letterSpacing: 0.5,
+                  fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                  color: selected ? accent : col.muted.withValues(alpha: 0.75),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Center Create orb — ink gradient with a gold ring and a soft glow.
+  Widget _glassCreateButton(AppColors col) {
+    return Expanded(
+      child: Center(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => _onItemTapped(2),
+          child: Container(
+            width: 52,
+            height: 52,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [AppConstants.ink2Color, AppConstants.inkColor],
+              ),
+              border: Border.all(
+                color: AppConstants.goldColor.withValues(alpha: 0.85),
+                width: 1.4,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: col.ink.withValues(alpha: 0.4),
+                  blurRadius: 16,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: const Icon(Icons.add_rounded, color: Colors.white, size: 28),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final restricted = _isRestricted(_ownProfile);
@@ -736,57 +831,64 @@ class _MainNavScreenState extends State<MainNavScreen> {
               ),
               bottomNavigationBar: Builder(builder: (context) {
                 final col = AppColors.of(context);
+                final isDark = Theme.of(context).brightness == Brightness.dark;
+                // Revision 6 — GLASS bottom bar: frosted translucent fill,
+                // gold→ink hairline, soft top shadow and animated pill icons.
+                // The center Create button is a floating ink-gradient orb with
+                // a gold ring. Fully theme-aware (light + dark).
                 return Container(
                   decoration: BoxDecoration(
-                    color: col.surface,
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withOpacity(0.06),
-                        blurRadius: 20,
-                        offset: const Offset(0, -4),
+                        color: Colors.black.withValues(alpha: isDark ? 0.45 : 0.08),
+                        blurRadius: 26,
+                        offset: const Offset(0, -8),
                       ),
                     ],
                   ),
-                  child: BottomNavigationBar(
-                    currentIndex: _selectedIndex,
-                    onTap: _onItemTapped,
-                    type: BottomNavigationBarType.fixed,
-                    backgroundColor: col.surface,
-                    selectedItemColor: col.ink,
-                    unselectedItemColor: col.muted.withOpacity(0.6),
-                    selectedLabelStyle: GoogleFonts.dmSans(fontSize: 10, fontWeight: FontWeight.bold),
-                    unselectedLabelStyle: GoogleFonts.dmSans(fontSize: 10),
-                    elevation: 0,
-                    items: [
-                      const BottomNavigationBarItem(
-                        icon: Icon(Icons.home_outlined),
-                        activeIcon: Icon(Icons.home),
-                        label: 'HOME',
-                      ),
-                      const BottomNavigationBarItem(
-                        icon: Icon(Icons.mic_none_outlined),
-                        activeIcon: Icon(Icons.mic),
-                        label: 'AUDIO',
-                      ),
-                      BottomNavigationBarItem(
-                        icon: Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(color: col.ink, shape: BoxShape.circle),
-                          child: const Icon(Icons.add, color: Colors.white, size: 24),
+                  child: ClipRect(
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+                      child: Container(
+                        color: (isDark ? col.surface : Colors.white).withValues(alpha: isDark ? 0.84 : 0.80),
+                        child: SafeArea(
+                          top: false,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              // Gold → ink hairline on the top edge.
+                              Container(
+                                height: 1,
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    colors: [
+                                      Colors.transparent,
+                                      AppConstants.goldColor.withValues(alpha: 0.55),
+                                      col.ink.withValues(alpha: 0.45),
+                                      Colors.transparent,
+                                    ],
+                                    stops: const [0.0, 0.35, 0.65, 1.0],
+                                  ),
+                                ),
+                              ),
+                              Container(
+                                height: 66,
+                                padding: const EdgeInsets.symmetric(horizontal: 6),
+                                child: Row(
+                                  children: [
+                                    _glassNavItem(col, isDark, 0, Icons.home_outlined, Icons.home_rounded, 'HOME'),
+                                    _glassNavItem(col, isDark, 1, Icons.mic_none_outlined, Icons.mic_rounded, 'AUDIO'),
+                                    _glassCreateButton(col),
+                                    _glassNavItem(col, isDark, 3, Icons.group_outlined, Icons.group_rounded, 'COMMUNITY'),
+                                    _glassNavItem(col, isDark, 4, Icons.person_outline_rounded, Icons.person_rounded, 'PROFILE'),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                        label: '',
                       ),
-                      const BottomNavigationBarItem(
-                        icon: Icon(Icons.group_outlined),
-                        activeIcon: Icon(Icons.group),
-                        label: 'COMMUNITY',
-                      ),
-                      const BottomNavigationBarItem(
-                        icon: Icon(Icons.person_outline),
-                        activeIcon: Icon(Icons.person),
-                        label: 'PROFILE',
-                      ),
-                    ],
+                    ),
                   ),
                 );
               }),

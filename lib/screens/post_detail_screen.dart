@@ -1057,6 +1057,9 @@ Widget _buildActionButtons() {
                       authorName: name,
                       authorUid: _post.authorUid,
                       text: _post.caption!,
+                      // Revision 6 — the DETAIL page always shows the FULL
+                      // description (clamping lives in the feed cards only).
+                      collapsedLines: null,
                       // Task 60 — caption renders in the font the author picked
                       // on the finalize screen (per-post font style).
                       style: AppFontController.resolveFont(

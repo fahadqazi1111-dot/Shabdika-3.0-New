@@ -15,6 +15,7 @@ import 'screens/auth/reactivation_screen.dart';
 import 'screens/auth/banned_screen.dart';
 import 'utils/constants.dart';
 import 'utils/app_theme.dart';
+import 'utils/theme_controller.dart'; // Revision 6 — System / Light / Dark switcher
 
 import 'services/connectivity_service.dart';
 import 'services/callkit_service.dart'; // Shabdika 3.0 rev 5 — native calling
@@ -140,6 +141,11 @@ class _AppLoaderState extends State<_AppLoader> {
 
   Future<void> _boot() async {
     try {
+      // Revision 6 — load the appearance preference FIRST so the real
+      // MaterialApp launches directly in the chosen mode (no flash of the
+      // wrong theme). Default stays System.
+      try { await ThemeController.instance.load(); } catch (_) {}
+
       // ── Step 1: Firebase (both platforms) ──────────────────────────────────
       await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
 
@@ -522,6 +528,11 @@ class _ShabkadaAppState extends State<ShabkadaApp> with WidgetsBindingObserver {
     // Task 58: load the persisted font choice and rebuild on changes.
     AppFontController.instance.addListener(_onFontChanged);
     unawaited(AppFontController.instance.load());
+    // Revision 6: rebuild when the user switches System / Light / Dark.
+    ThemeController.instance.addListener(_onThemeChanged);
+    if (!ThemeController.instance.loaded) {
+      unawaited(ThemeController.instance.load());
+    }
     // Revision 5 — an incoming call ACCEPTED from the native screen during
     // a cold start waits here; drain it once the first frame exists so the
     // in-app call screen opens with the Zego media session ready.
@@ -570,6 +581,12 @@ class _ShabkadaAppState extends State<ShabkadaApp> with WidgetsBindingObserver {
     if (mounted) setState(() {});
   }
 
+  // Revision 6 — rebuild MaterialApp when the user switches System/Light/Dark
+  // in Settings → Appearance.
+  void _onThemeChanged() {
+    if (mounted) setState(() {});
+  }
+
   // Task 58: accurate presence — touch the instant the app returns to the
   // foreground; the periodic heartbeat keeps it fresh while it stays open.
   @override
@@ -584,6 +601,7 @@ class _ShabkadaAppState extends State<ShabkadaApp> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     AppFontController.instance.removeListener(_onFontChanged);
+    ThemeController.instance.removeListener(_onThemeChanged);
     super.dispose();
   }
 
@@ -599,7 +617,9 @@ class _ShabkadaAppState extends State<ShabkadaApp> with WidgetsBindingObserver {
       debugShowCheckedModeBanner: false,
       theme: theme,
       darkTheme: darkTheme,
-      themeMode: ThemeMode.system,
+      // Revision 6 — the user's Appearance choice (System / Light / Dark),
+      // persisted on the device. Default: System.
+      themeMode: ThemeController.instance.mode,
       builder: (context, child) {
         return AppBootstrap(
           // Task 49: the reel-download progress pill floats above every screen.

@@ -1991,8 +1991,10 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
                   if ((post.caption ?? post.content ?? post.title ?? '').trim().isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-                      child: Text(
-                        (post.caption ?? post.content ?? post.title!).trim(),
+                      // Revision 6 — long descriptions collapse behind a gold
+                      // "more" pill; tapping opens the full description.
+                      child: ClickableCaption(
+                        text: (post.caption ?? post.content ?? post.title!).trim(),
                         style: GoogleFonts.dmSans(fontSize: 13.5, height: 1.45, color: AppColors.of(context).text),
                       ),
                     ),

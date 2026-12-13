@@ -6,11 +6,18 @@ import '../screens/home_screen.dart';
 import '../utils/constants.dart';
 import '../utils/app_theme.dart';
 
-class ClickableCaption extends StatelessWidget {
+/// Shabdika 3.0 Revision 6 — long post descriptions now collapse behind a
+/// gold "more" pill. Tap it (or the caption itself) to open the FULL
+/// description inline; "less" folds it back. Mention / hashtag linking and
+/// the author-name tap behave exactly as before.
+class ClickableCaption extends StatefulWidget {
   final String text;
   final TextStyle? style;
   final String? authorName;
   final String? authorUid;
+
+  /// Lines shown while collapsed. `null` = always show the full description.
+  final int? collapsedLines;
 
   const ClickableCaption({
     super.key,
@@ -18,26 +25,37 @@ class ClickableCaption extends StatelessWidget {
     this.style,
     this.authorName,
     this.authorUid,
+    this.collapsedLines = 3,
   });
 
   @override
-  Widget build(BuildContext context) {
-    if (text.isEmpty && authorName == null) return const SizedBox.shrink();
+  State<ClickableCaption> createState() => _ClickableCaptionState();
+}
 
+class _ClickableCaptionState extends State<ClickableCaption> {
+  bool _expanded = false;
+
+  List<TextSpan> _buildSpans(BuildContext context) {
+    final text = widget.text;
+    final style = widget.style ??
+        GoogleFonts.dmSans(
+            fontSize: 14, color: AppColors.of(context).text);
     final List<TextSpan> spans = [];
 
     // Prepend author name if available
-    if (authorName != null) {
+    if (widget.authorName != null) {
       spans.add(TextSpan(
-        text: "$authorName ",
-        style: (style ?? GoogleFonts.dmSans(fontSize: 14)).copyWith(fontWeight: FontWeight.bold),
+        text: "${widget.authorName} ",
+        style: style.copyWith(fontWeight: FontWeight.bold),
         recognizer: TapGestureRecognizer()..onTap = () {
-          if (authorUid != null) {
-            Navigator.push(context, MaterialPageRoute(builder: (_) => ProfileScreen(uid: authorUid!)));
+          if (widget.authorUid != null) {
+            Navigator.push(context, MaterialPageRoute(builder: (_) => ProfileScreen(uid: widget.authorUid!)));
           }
         },
       ));
     }
+
+    if (text.isEmpty) return spans;
 
     // Use regex to split but keep delimiters.
     // Unicode-aware: legacy usernames may be Hindi/Urdu or contain dots
@@ -45,7 +63,7 @@ class ClickableCaption extends StatelessWidget {
     // the tap resolved to a truncated name and the profile said "User not
     // found". Trailing dots/hyphens are stripped (sentence punctuation).
     final RegExp tagMentionRegex = RegExp(r'([#@][\p{L}\p{N}_.\-]+)', unicode: true);
-    
+
     // Process text by finding all tags and mentions
     final Iterable<Match> matches = tagMentionRegex.allMatches(text);
     int lastMatchEnd = 0;
@@ -55,7 +73,7 @@ class ClickableCaption extends StatelessWidget {
       if (match.start > lastMatchEnd) {
         spans.add(TextSpan(
           text: text.substring(lastMatchEnd, match.start),
-          style: style ?? GoogleFonts.dmSans(fontSize: 14, color: AppColors.of(context).text),
+          style: style,
         ));
       }
 
@@ -65,10 +83,7 @@ class ClickableCaption extends StatelessWidget {
       final String word = raw.replaceAll(RegExp(r'[._\-]+$'), '');
       if (word.length < 2) {
         // Nothing usable left after stripping — render as plain text.
-        spans.add(TextSpan(
-          text: raw,
-          style: style ?? GoogleFonts.dmSans(fontSize: 14, color: AppColors.of(context).text),
-        ));
+        spans.add(TextSpan(text: raw, style: style));
         lastMatchEnd = match.end;
         continue;
       }
@@ -76,7 +91,7 @@ class ClickableCaption extends StatelessWidget {
 
       spans.add(TextSpan(
         text: word,
-        style: (style ?? GoogleFonts.dmSans(fontSize: 14)).copyWith(
+        style: style.copyWith(
           color: Colors.blueAccent,
           fontWeight: FontWeight.bold,
         ),
@@ -93,20 +108,99 @@ class ClickableCaption extends StatelessWidget {
           }
         },
       ));
-      
+
       lastMatchEnd = match.end;
     }
 
     // Add remaining plain text
     if (lastMatchEnd < text.length) {
-      spans.add(TextSpan(
-        text: text.substring(lastMatchEnd),
-        style: style ?? GoogleFonts.dmSans(fontSize: 14, color: AppColors.of(context).text),
-      ));
+      spans.add(TextSpan(text: text.substring(lastMatchEnd), style: style));
     }
 
-    return RichText(
+    return spans;
+  }
+
+  /// Measures whether the caption overflows [maxLines] with the same span
+  /// tree that gets rendered, at the REAL available width from LayoutBuilder,
+  /// so "more" only appears when it's really needed.
+  bool _measureOverflow(List<TextSpan> spans, int maxLines, double maxWidth) {
+    final tp = TextPainter(
       text: TextSpan(children: spans),
+      maxLines: maxLines,
+      textDirection: TextDirection.ltr,
+      locale: Localizations.maybeLocaleOf(context),
     );
+    tp.layout(maxWidth: maxWidth.isFinite ? maxWidth : 360);
+    final overflow = tp.didExceedMaxLines;
+    tp.dispose();
+    return overflow;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.text.isEmpty && widget.authorName == null) {
+      return const SizedBox.shrink();
+    }
+
+    return LayoutBuilder(builder: (context, constraints) {
+      final spans = _buildSpans(context);
+      final maxLines = widget.collapsedLines;
+      final shouldClamp = maxLines != null && !_expanded;
+      final truncated =
+          shouldClamp && _measureOverflow(spans, maxLines, constraints.maxWidth);
+
+      final effectiveMaxLines = shouldClamp ? maxLines : null;
+
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          GestureDetector(
+            // Tapping the collapsed caption also opens the full description
+            // (links inside keep their own tap handlers).
+            onTap: truncated ? () => setState(() => _expanded = true) : null,
+            child: RichText(
+              text: TextSpan(children: spans),
+              maxLines: effectiveMaxLines,
+              overflow: effectiveMaxLines != null
+                  ? TextOverflow.ellipsis
+                  : TextOverflow.visible,
+            ),
+          ),
+          if (truncated || _expanded) ...[
+            const SizedBox(height: 2),
+            GestureDetector(
+              onTap: () => setState(() => _expanded = !_expanded),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 3),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      _expanded ? 'less' : 'more',
+                      style: GoogleFonts.dmSans(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w800,
+                        color: _expanded
+                            ? AppColors.of(context).muted
+                            : AppConstants.goldColor,
+                      ),
+                    ),
+                    Icon(
+                      _expanded
+                          ? Icons.expand_less_rounded
+                          : Icons.expand_more_rounded,
+                      size: 15,
+                      color: _expanded
+                          ? AppColors.of(context).muted
+                          : AppConstants.goldColor,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ],
+      );
+    });
   }
 }
