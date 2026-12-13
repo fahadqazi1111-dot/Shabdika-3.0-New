@@ -1436,7 +1436,10 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
           },
           child: ListView.builder(
             controller: _scrollController,
-            padding: EdgeInsets.zero,
+            // Shabdika 3.0 — floating glass dock: keep the last card clear
+            // of the bar (body extends behind it via extendBody).
+            padding: EdgeInsets.only(
+                bottom: MediaQuery.of(context).padding.bottom + 24),
             cacheExtent: 1200,
             // Shabdika 3.0 — +1 when the Blue Tick suggestion card is showing
             // (it renders between the stories rail and the first post).

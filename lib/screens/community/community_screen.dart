@@ -54,7 +54,9 @@ class _CommunityScreenState extends State<CommunityScreen> {
           ),
         ],
         body: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 100),
+          // Shabdika 3.0 — floating glass dock clearance
+          padding: EdgeInsets.fromLTRB(
+              20, 0, 20, MediaQuery.of(context).padding.bottom + 100),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [

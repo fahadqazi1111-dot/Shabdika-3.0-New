@@ -136,7 +136,10 @@ class _AudioFeedScreenState extends State<AudioFeedScreen> {
                       childCount: recent.length,
                     ),
                   ),
-                const SliverPadding(padding: EdgeInsets.only(bottom: 100)),
+                // Shabdika 3.0 — floating glass dock clearance
+                SliverPadding(
+                    padding: EdgeInsets.only(
+                        bottom: MediaQuery.of(context).padding.bottom + 100)),
               ],
             );
           },

@@ -2331,7 +2331,9 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
         final canDelete =
             _isOwner || AuthService.instance.currentProfile?.role == 'admin';
         return GridView.builder(
-          padding: const EdgeInsets.fromLTRB(12, 14, 12, 100),
+          // Shabdika 3.0 — floating glass dock clearance
+          padding: EdgeInsets.fromLTRB(
+              12, 14, 12, MediaQuery.of(context).padding.bottom + 100),
           gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: 2,
               mainAxisSpacing: 12,
@@ -2591,7 +2593,9 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
             return false;
           },
           child: GridView.builder(
-                  padding: EdgeInsets.fromLTRB(2, 2, 2, _isSelectionMode ? 80 : 2),
+                  // Shabdika 3.0 — floating glass dock clearance
+                  padding: EdgeInsets.fromLTRB(2, 2, 2,
+                      (_isSelectionMode ? 80 : 2) + MediaQuery.of(context).padding.bottom),
                   gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: 3,
                     mainAxisSpacing: 2,
@@ -2963,7 +2967,9 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
         if (posts.isEmpty) return _buildEmptyState("No reposts yet");
 
         return GridView.builder(
-          padding: const EdgeInsets.all(2),
+          // Shabdika 3.0 — floating glass dock clearance
+          padding: EdgeInsets.fromLTRB(
+              2, 2, 2, 2 + MediaQuery.of(context).padding.bottom),
           gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 3, mainAxisSpacing: 2, crossAxisSpacing: 2),
           itemCount: posts.length,
           itemBuilder: (context, index) => _buildGridCell(
