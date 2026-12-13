@@ -923,6 +923,31 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
     );
   }
 
+  // Revision 8 — compact, evenly-spaced header actions. The old default
+  // IconButtons (48px each, five of them) overflowed the app bar on normal
+  // phones and jammed the search icon against the logo/wordmark. Uniform
+  // 40px slots with 21.5px icons keep every action visible with clean,
+  // consistent spacing.
+  Widget _headerAction({
+    required IconData icon,
+    required Color color,
+    required VoidCallback onTap,
+    String? tooltip,
+  }) {
+    final button = SizedBox(
+      width: 40,
+      height: 40,
+      child: IconButton(
+        onPressed: onTap,
+        padding: EdgeInsets.zero,
+        visualDensity: VisualDensity.compact,
+        iconSize: 21.5,
+        icon: Icon(icon, color: color),
+      ),
+    );
+    return tooltip != null ? Tooltip(message: tooltip, child: button) : button;
+  }
+
   Widget _buildSliverAppBar() {
     // Revision 7 — dark-mode clarity: the purple ink on the deep background
     // read badly, so header icons go WHITE in dark mode and the Hindi
@@ -939,11 +964,12 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
       elevation: 0,
       automaticallyImplyLeading: false,
       centerTitle: false,
+      titleSpacing: 12,
       title: Row(
         children: [
           Container(
-            height: 32,
-            width: 32,
+            height: 30,
+            width: 30,
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(8),
               border: Border.all(color: AppConstants.goldColor.withValues(alpha: 0.5), width: 1),
@@ -953,16 +979,22 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
               ),
             ),
           ),
-          const SizedBox(width: 12),
-          Text(
-            AppConstants.appName,
-            style: GoogleFonts.yatraOne(
-              fontSize: 28,
-              color: titleColor,
-              height: 1.0,
+          const SizedBox(width: 8),
+          // Flexible — the wordmark can never push the action row around
+          // again; on very narrow screens it truncates instead of squeezing.
+          Flexible(
+            child: Text(
+              AppConstants.appName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: GoogleFonts.yatraOne(
+                fontSize: 24,
+                color: titleColor,
+                height: 1.0,
+              ),
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
           // Subtle indicator if we are likely in offline/stale mode
           ValueListenableBuilder<bool>(
             valueListenable: ValueNotifier(false), // TODO: Connect to a real offline notifier if available
@@ -980,9 +1012,11 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
         ],
       ),
       actions: [
-        IconButton(
-          onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const UserSearchScreen())),
-          icon: Icon(Icons.search_rounded, color: headerIcon),
+        _headerAction(
+          icon: Icons.search_rounded,
+          color: headerIcon,
+          tooltip: 'Search',
+          onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const UserSearchScreen())),
         ),
         StreamBuilder<int>(
           stream: _supabaseService.getUnreadNotificationCount(),
@@ -991,14 +1025,16 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
             return Stack(
               clipBehavior: Clip.none,
               children: [
-                IconButton(
-                  onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (context) => NotificationsScreen())),
-                  icon: Icon(Icons.notifications_none_rounded, color: headerIcon),
+                _headerAction(
+                  icon: Icons.notifications_none_rounded,
+                  color: headerIcon,
+                  tooltip: 'Notifications',
+                  onTap: () => Navigator.push(context, MaterialPageRoute(builder: (context) => NotificationsScreen())),
                 ),
                 if (count > 0)
                   Positioned(
-                    top: 8,
-                    right: 8,
+                    top: 5,
+                    right: 5,
                     child: Container(
                       width: 16,
                       height: 16,
@@ -1023,45 +1059,48 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
           builder: (context, snap) {
             final cfg = snap.data;
             if (cfg != null && !cfg.enabled) return const SizedBox.shrink();
-            return IconButton(
+            return _headerAction(
+              icon: Icons.sensors_rounded,
+              color: headerIcon,
               tooltip: 'Shabdika Podcast',
-              onPressed: () => Navigator.push(
+              onTap: () => Navigator.push(
                 context,
                 MaterialPageRoute(builder: (_) => const LiveExploreScreen()),
               ),
-              icon: Icon(Icons.sensors_rounded, color: headerIcon),
             );
           },
         ),
         // Shabdika 2.0: Bytes — Instagram-style vertical video feed,
         // placed right BEFORE the inbox (Messages) bubble.
-        IconButton(
+        _headerAction(
+          icon: Icons.movie_filter_rounded,
+          color: headerIcon,
           tooltip: 'Bytes',
-          onPressed: () => Navigator.push(
+          onTap: () => Navigator.push(
             context,
             MaterialPageRoute(builder: (_) => const ReelsViewerScreen()),
           ),
-          icon: Icon(Icons.movie_filter_rounded, color: headerIcon),
         ),
         // Shabdika 2.0: inbox (Messages) — sits right after the notification bell.
         Stack(
           clipBehavior: Clip.none,
           children: [
-            IconButton(
+            _headerAction(
+              icon: Icons.chat_bubble_outline_rounded,
+              color: headerIcon,
               tooltip: 'Messages',
-              onPressed: () async {
+              onTap: () async {
                 await Navigator.push(
                   context,
                   MaterialPageRoute(builder: (_) => const DmListScreen()),
                 );
                 _loadDmBadge();
               },
-              icon: Icon(Icons.chat_bubble_outline_rounded, color: headerIcon),
             ),
             if (_dmUnread > 0 || _dmRequests > 0)
               Positioned(
-                top: 8,
-                right: 8,
+                top: 5,
+                right: 5,
                 child: Container(
                   padding: const EdgeInsets.all(3),
                   constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
@@ -1080,7 +1119,7 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
               ),
           ],
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: 4),
       ],
     );
   }

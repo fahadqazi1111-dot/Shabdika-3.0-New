@@ -81,8 +81,13 @@ class _AudioFeedScreenState extends State<AudioFeedScreen> {
                   surfaceTintColor: Colors.transparent,
                   title: Row(
                     children: [
+                      // Dark-mode clarity — brand purple reads badly on the
+                      // deep background, so the header glyph goes white.
                       Icon(Icons.graphic_eq_rounded,
-                          color: col.ink, size: 22),
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? Colors.white
+                              : col.ink,
+                          size: 22),
                       const SizedBox(width: 8),
                       Text(
                         "Voice",

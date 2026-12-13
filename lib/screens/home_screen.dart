@@ -1449,6 +1449,11 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
   }
 
   Widget _buildProfileBody(UserModel user, AppColors col) {
+    // Revision 7 — dark-mode clarity: header action buttons go WHITE on the
+    // deep background (brand purple read badly); light mode keeps ink.
+    final headerIcon = Theme.of(context).brightness == Brightness.dark
+        ? Colors.white
+        : col.ink;
     return NestedScrollView(
             headerSliverBuilder: (ctx, _) => [
               SliverAppBar(
@@ -1458,7 +1463,7 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                 pinned: true,
                 automaticallyImplyLeading: !_isOwner,
                 leading: !_isOwner
-                    ? IconButton(icon: Icon(Icons.arrow_back_ios_new_rounded, color: col.ink), onPressed: () => Navigator.pop(context))
+                    ? IconButton(icon: Icon(Icons.arrow_back_ios_new_rounded, color: headerIcon), onPressed: () => Navigator.pop(context))
                     : null,
                 title: Text(user.name, style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 16, color: col.text)),
                 actions: [
@@ -1489,20 +1494,20 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                           ThemeMode.light => Icons.light_mode_outlined,
                           ThemeMode.dark => Icons.dark_mode_outlined,
                         },
-                        color: col.ink,
+                        color: headerIcon,
                       ),
                     ),
                     IconButton(
-                      icon: Icon(Icons.headset_mic_outlined, color: col.ink),
+                      icon: Icon(Icons.headset_mic_outlined, color: headerIcon),
                       tooltip: 'Support',
                       onPressed: _openSupport,
                     ),
                   ],
                   if (_isOwner)
-                    IconButton(icon: Icon(Icons.settings_outlined, color: col.ink), onPressed: _showSettings),
+                    IconButton(icon: Icon(Icons.settings_outlined, color: headerIcon), onPressed: _showSettings),
                   if (!_isOwner)
                     IconButton(
-                      icon: Icon(Icons.more_vert_rounded, color: col.ink),
+                      icon: Icon(Icons.more_vert_rounded, color: headerIcon),
                       onPressed: () => _showUserOptions(user.uid, user.name),
                     ),
                   const SizedBox(width: 4),
