@@ -13,15 +13,17 @@ import '../utils/constants.dart';
 ///  - A capsule detached from the screen edges (floating with margins),
 ///    built from real glassmorphism: 28-level backdrop blur, translucent
 ///    fill, hairline border and a gold gradient hairline on the top edge.
-///  - An ANIMATED GLOWING LINE that travels around the rounded border
-///    forever (gold comet + lavender companion) — drawn with a
+///  - An ANIMATED MULTI-COLOR LINE (white → gold → purple comet) that
+///    travels around the rounded border forever — drawn with a
 ///    PathMetrics-based CustomPainter so it follows the capsule curve.
+///    Tuned to stay clearly visible in BOTH dark and light mode.
 ///  - A glowing pill indicator that SPRINGS between tabs (easeOutBack
-///    overshoot) behind the active icon.
+///    overshoot) behind the active icon. The pill's left math accounts for
+///    the wider Create-orb slot so Community/Profile highlight correctly.
 ///  - Icon micro-bounce + label accent on selection, haptic feedback.
-///  - A raised Create orb (half outside the capsule) with an ink gradient,
-///    gold ring and glow shadow.
-///  - A soft floating colored shadow under the whole capsule.
+///  - A raised Create orb (half outside the capsule) — polished gold coin
+///    with a gloss highlight and a dark ink plus, readable in both modes.
+///  - A soft floating shadow under the whole capsule.
 /// Fully theme-aware (light + dark).
 class FloatingGlassDock extends StatefulWidget {
   final int selectedIndex;
@@ -109,7 +111,7 @@ class _FloatingGlassDockState extends State<FloatingGlassDock>
                         border: Border.all(
                           color: isDark
                               ? Colors.white.withValues(alpha: 0.10)
-                              : col.ink.withValues(alpha: 0.10),
+                              : col.ink.withValues(alpha: 0.14),
                         ),
                       ),
                       child: Stack(
@@ -138,8 +140,9 @@ class _FloatingGlassDockState extends State<FloatingGlassDock>
                               ),
                             ),
                           ),
-                          // ANIMATED BORDER LINE — a glowing comet that
-                          // travels around the rounded capsule forever.
+                          // ANIMATED MULTI-COLOR BORDER LINE — a glowing
+                          // white→gold→purple comet that travels around the
+                          // rounded capsule forever, visible in both modes.
                           Positioned.fill(
                             child: AnimatedBuilder(
                               animation: _borderCtrl,
@@ -152,11 +155,18 @@ class _FloatingGlassDockState extends State<FloatingGlassDock>
                             ),
                           ),
                           // Sliding glow pill — springs between tabs.
+                          // NOTE: slots 2 & 3 sit AFTER the 62px Create-orb
+                          // spacer in the Row, so the pill must skip over it
+                          // — otherwise Community/Profile never highlight
+                          // correctly.
                           if (p != null)
                             AnimatedPositioned(
                               duration: const Duration(milliseconds: 380),
                               curve: Curves.easeOutBack,
-                              left: _rowPad + slotW * p + 6,
+                              left: _rowPad +
+                                  slotW * p +
+                                  (p >= 2 ? _orbSlot : 0.0) +
+                                  6,
                               top: 7,
                               width: slotW - 12,
                               height: 44,
@@ -215,6 +225,9 @@ class _FloatingGlassDockState extends State<FloatingGlassDock>
               ),
 
               // ── Raised Create orb (half outside the capsule) ───────────
+              // Polished gold "coin": warm gold gradient, gloss highlight on
+              // the top half, thin white rim and a deep-ink plus icon so it
+              // pops in both dark and light mode.
               Positioned(
                 left: orbLeft,
                 top: _dockHeight / 2 - 27 - 16,
@@ -232,28 +245,59 @@ class _FloatingGlassDockState extends State<FloatingGlassDock>
                       gradient: const LinearGradient(
                         begin: Alignment.topLeft,
                         end: Alignment.bottomRight,
-                        colors: [AppConstants.ink2Color, AppConstants.inkColor],
+                        colors: [
+                          Color(0xFFF6E08A),
+                          AppConstants.goldColor,
+                          Color(0xFFB8912C),
+                        ],
+                        stops: [0.0, 0.52, 1.0],
                       ),
                       border: Border.all(
-                        color: AppConstants.goldColor.withValues(alpha: 0.9),
-                        width: 1.5,
+                        color: Colors.white
+                            .withValues(alpha: isDark ? 0.85 : 0.95),
+                        width: 1.4,
                       ),
                       boxShadow: [
                         BoxShadow(
-                          color: AppConstants.ink2Color.withValues(alpha: 0.50),
-                          blurRadius: 26,
-                          offset: const Offset(0, 12),
+                          color: AppConstants.goldColor
+                              .withValues(alpha: isDark ? 0.45 : 0.40),
+                          blurRadius: 24,
+                          offset: const Offset(0, 10),
                         ),
                         BoxShadow(
-                          color: AppConstants.inkColor.withValues(alpha: 0.40),
-                          blurRadius: 20,
+                          color: Colors.black
+                              .withValues(alpha: isDark ? 0.35 : 0.18),
+                          blurRadius: 14,
+                          offset: const Offset(0, 6),
                         ),
                       ],
                     ),
-                    child: const Icon(
-                      Icons.add_rounded,
-                      color: Colors.white,
-                      size: 28,
+                    child: Stack(
+                      children: [
+                        // Gloss highlight across the top half of the coin.
+                        Positioned.fill(
+                          child: Container(
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  Colors.white.withValues(alpha: 0.42),
+                                  Colors.white.withValues(alpha: 0.0),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        Center(
+                          child: Icon(
+                            Icons.add_rounded,
+                            color: AppConstants.ink2Color,
+                            size: 28,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -323,17 +367,25 @@ class _FloatingGlassDockState extends State<FloatingGlassDock>
   }
 }
 
-/// Paints the traveling comet on the capsule border.
+/// Paints the traveling MULTI-COLOR comet on the capsule border.
 ///
-/// Two glowing streaks orbit the rounded-rect path forever:
-///  - primary: gold comet (bright warm core + soft gold glow),
-///  - secondary: lavender companion, offset ahead, subtler.
-/// Both follow the capsule curve exactly via PathMetrics.
+/// One comet with three colored segments flies head-first around the
+/// rounded-rect path forever: a purple tail → gold middle → bright white
+/// head, over a shared soft gold halo. A slimmer purple companion streak
+/// runs half a loop ahead. All segments follow the capsule curve exactly
+/// via PathMetrics. Alphas/widths are boosted in LIGHT mode so the line
+/// stays clearly visible on the bright glass.
 class _DockBorderComet extends CustomPainter {
   final double t; // 0..1 loop progress
   final bool isDark;
 
   _DockBorderComet({required this.t, required this.isDark});
+
+  // Palette — yellow (gold), purple and white, per the design request.
+  static const Color _purpleDark = Color(0xFFC4B5FD); // soft violet, dark bg
+  static const Color _purpleLight = Color(0xFF8B5CF6); // saturated violet
+  static const Color _gold = Color(0xFFD4AF37);
+  static const Color _goldLight = Color(0xFFC9992E); // deeper gold on white
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -356,60 +408,83 @@ class _DockBorderComet extends CustomPainter {
       return p;
     }
 
-    // ── Primary gold comet: 11% of the perimeter ──────────────────────
-    final goldHead = (t * len) % len;
-    final goldLen = len * 0.11;
-    final goldPath = seg(goldHead - goldLen, goldHead);
+    // ── Primary multi-color comet: 14% of the perimeter ─────────────────
+    final head = (t * len) % len;
+    final cometLen = len * 0.14;
+    final comet = seg(head - cometLen, head);
 
-    // Soft glow pass.
+    // Shared soft halo under the whole comet (gold) — makes every segment
+    // (including the white head) readable on the bright light-mode glass.
     canvas.drawPath(
-      goldPath,
+      comet,
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 4.0
+        ..strokeWidth = isDark ? 5.0 : 5.5
         ..strokeCap = StrokeCap.round
-        ..color = AppConstants.goldColor.withValues(alpha: isDark ? 0.55 : 0.45)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
-    );
-    // Bright core pass (fades in near the head — comet feel).
-    canvas.drawPath(
-      goldPath,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.8
-        ..strokeCap = StrokeCap.round
-        ..shader = LinearGradient(
-          colors: [
-            AppConstants.goldColor.withValues(alpha: 0.15),
-            const Color(0xFFFFE9A8).withValues(alpha: isDark ? 0.95 : 0.85),
-          ],
-        ).createShader(rect),
+        ..color = (isDark ? _gold : _goldLight)
+            .withValues(alpha: isDark ? 0.55 : 0.50)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 7),
     );
 
-    // ── Secondary lavender companion: 6%, half a loop ahead ───────────
-    final lavHead = ((t + 0.5) * len) % len;
-    final lavLen = len * 0.06;
-    final lavPath = seg(lavHead - lavLen, lavHead);
+    // Purple tail (back 45% of the comet).
     canvas.drawPath(
-      lavPath,
+      seg(head - cometLen, head - cometLen * 0.55),
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.6
+        ..strokeWidth = isDark ? 3.0 : 3.2
         ..strokeCap = StrokeCap.round
-        ..color = _lavenderComet.withValues(alpha: isDark ? 0.50 : 0.30)
+        ..color = (isDark ? _purpleDark : _purpleLight)
+            .withValues(alpha: isDark ? 0.90 : 1.0)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2),
+    );
+
+    // Gold middle (brighter #E6C65A on dark, deep #C9992E on light).
+    canvas.drawPath(
+      seg(head - cometLen * 0.62, head - cometLen * 0.20),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = isDark ? 2.6 : 2.8
+        ..strokeCap = StrokeCap.round
+        ..color = (isDark ? const Color(0xFFE6C65A) : _goldLight)
+            .withValues(alpha: 1.0)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.5),
+    );
+
+    // Bright white head.
+    canvas.drawPath(
+      seg(head - cometLen * 0.26, head),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = isDark ? 2.2 : 2.4
+        ..strokeCap = StrokeCap.round
+        ..color = Colors.white.withValues(alpha: 1.0)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1),
+    );
+
+    // ── Companion purple streak: 5%, half a loop ahead ──────────────────
+    final compHead = ((t + 0.5) * len) % len;
+    final compLen = len * 0.05;
+    final compPath = seg(compHead - compLen, compHead);
+    canvas.drawPath(
+      compPath,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3.0
+        ..strokeCap = StrokeCap.round
+        ..color = (isDark ? _purpleDark : _purpleLight)
+            .withValues(alpha: isDark ? 0.50 : 0.42)
         ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4),
     );
     canvas.drawPath(
-      lavPath,
+      compPath,
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.2
+        ..strokeWidth = 1.3
         ..strokeCap = StrokeCap.round
-        ..color = _lavenderComet.withValues(alpha: isDark ? 0.75 : 0.45),
+        ..color = (isDark ? _purpleDark : _purpleLight)
+            .withValues(alpha: isDark ? 0.85 : 0.68),
     );
   }
-
-  static const Color _lavenderComet = Color(0xFFE9DCFF);
 
   @override
   bool shouldRepaint(_DockBorderComet oldDelegate) =>

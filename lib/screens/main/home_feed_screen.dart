@@ -924,6 +924,14 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
   }
 
   Widget _buildSliverAppBar() {
+    // Revision 7 — dark-mode clarity: the purple ink on the deep background
+    // read badly, so header icons go WHITE in dark mode and the Hindi
+    // "शब्दिका" wordmark turns brand gold. Light mode keeps the original.
+    final isDarkHeader = Theme.of(context).brightness == Brightness.dark;
+    final headerIcon =
+        isDarkHeader ? Colors.white : AppConstants.inkColor;
+    final titleColor =
+        isDarkHeader ? const Color(0xFFE6C65A) : const Color(0xFF4A145C);
     return SliverAppBar(
       floating: true,
       pinned: true,
@@ -950,7 +958,7 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
             AppConstants.appName,
             style: GoogleFonts.yatraOne(
               fontSize: 28,
-              color: const Color(0xFF4A145C),
+              color: titleColor,
               height: 1.0,
             ),
           ),
@@ -974,7 +982,7 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
       actions: [
         IconButton(
           onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const UserSearchScreen())),
-          icon: const Icon(Icons.search_rounded, color: AppConstants.inkColor),
+          icon: Icon(Icons.search_rounded, color: headerIcon),
         ),
         StreamBuilder<int>(
           stream: _supabaseService.getUnreadNotificationCount(),
@@ -985,7 +993,7 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
               children: [
                 IconButton(
                   onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (context) => NotificationsScreen())),
-                  icon: const Icon(Icons.notifications_none_rounded, color: AppConstants.inkColor),
+                  icon: Icon(Icons.notifications_none_rounded, color: headerIcon),
                 ),
                 if (count > 0)
                   Positioned(
@@ -1021,7 +1029,7 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
                 context,
                 MaterialPageRoute(builder: (_) => const LiveExploreScreen()),
               ),
-              icon: const Icon(Icons.sensors_rounded, color: AppConstants.inkColor),
+              icon: Icon(Icons.sensors_rounded, color: headerIcon),
             );
           },
         ),
@@ -1033,7 +1041,7 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
             context,
             MaterialPageRoute(builder: (_) => const ReelsViewerScreen()),
           ),
-          icon: const Icon(Icons.movie_filter_rounded, color: AppConstants.inkColor),
+          icon: Icon(Icons.movie_filter_rounded, color: headerIcon),
         ),
         // Shabdika 2.0: inbox (Messages) — sits right after the notification bell.
         Stack(
@@ -1048,7 +1056,7 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
                 );
                 _loadDmBadge();
               },
-              icon: const Icon(Icons.chat_bubble_outline_rounded, color: AppConstants.inkColor),
+              icon: Icon(Icons.chat_bubble_outline_rounded, color: headerIcon),
             ),
             if (_dmUnread > 0 || _dmRequests > 0)
               Positioned(

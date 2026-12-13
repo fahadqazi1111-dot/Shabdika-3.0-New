@@ -1462,12 +1462,42 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                     : null,
                 title: Text(user.name, style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 16, color: col.text)),
                 actions: [
-                  if (_isOwner)
+                  if (_isOwner) ...[
+                    // Revision 7 — one-circle theme switcher on the profile
+                    // header: sun / moon / auto. Each tap cycles
+                    // System → Light → Dark → System (default = System) and
+                    // persists via ThemeController, so the whole app
+                    // rebuilds instantly in the chosen mode.
+                    IconButton(
+                      tooltip: switch (ThemeController.instance.mode) {
+                        ThemeMode.system => 'Theme: System',
+                        ThemeMode.light => 'Theme: Light',
+                        ThemeMode.dark => 'Theme: Dark',
+                      },
+                      onPressed: () async {
+                        final next = switch (ThemeController.instance.mode) {
+                          ThemeMode.system => ThemeMode.light,
+                          ThemeMode.light => ThemeMode.dark,
+                          ThemeMode.dark => ThemeMode.system,
+                        };
+                        await ThemeController.instance.setMode(next);
+                        if (mounted) setState(() {});
+                      },
+                      icon: Icon(
+                        switch (ThemeController.instance.mode) {
+                          ThemeMode.system => Icons.brightness_auto_outlined,
+                          ThemeMode.light => Icons.light_mode_outlined,
+                          ThemeMode.dark => Icons.dark_mode_outlined,
+                        },
+                        color: col.ink,
+                      ),
+                    ),
                     IconButton(
                       icon: Icon(Icons.headset_mic_outlined, color: col.ink),
                       tooltip: 'Support',
                       onPressed: _openSupport,
                     ),
+                  ],
                   if (_isOwner)
                     IconButton(icon: Icon(Icons.settings_outlined, color: col.ink), onPressed: _showSettings),
                   if (!_isOwner)
