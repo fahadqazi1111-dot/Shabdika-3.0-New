@@ -543,7 +543,7 @@ class _GoldScreenState extends State<GoldScreen> {
       'Special Golden Badge on your profile',
       'Unlimited voice calls to your followers',
       'Unlimited Gold-to-Gold video calls',
-      'Blue Tick verification included',
+      'Go live on Podcasts — host your own show',
       'Priority customer support',
     ];
     return Container(
@@ -610,7 +610,7 @@ class _Footnote extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Text(
-      'Gold carries the Blue Tick for the whole membership. Renew anytime — time always adds up in your favour.',
+      'Gold unlocks the Golden Badge, unlimited everything and Podcast hosting. Renew anytime — time always adds up in your favour.',
       textAlign: TextAlign.center,
       style: GoogleFonts.dmSans(fontSize: 11.5, color: Colors.white38, height: 1.5),
     );

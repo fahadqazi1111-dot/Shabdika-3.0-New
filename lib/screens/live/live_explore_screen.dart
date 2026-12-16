@@ -20,6 +20,7 @@ import 'package:supabase_flutter/supabase_flutter.dart' show RealtimeChannel;
 import '../../models/live_session_models.dart';
 import '../../services/auth_service.dart';
 import '../../services/live_service.dart';
+import '../gifting/gold_screen.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/camera_permission.dart';
 import '../../utils/constants.dart';
@@ -101,6 +102,115 @@ class _LiveExploreScreenState extends State<LiveExploreScreen> {
 
   // ── Go live ───────────────────────────────────────────────────────────────
 
+  /// Podcast hosting gate — REVISION 10: going live on a podcast is a
+  /// Shabdika Gold / staff-admin privilege. Everyone else keeps FULL browsing
+  /// access (live list, join as viewer, recordings); only the START button is
+  /// gated and offers the Gold upgrade.
+  bool get _canHostPodcast {
+    final p = AuthService.instance.currentProfile;
+    if (p == null) return false;
+    if (p.role == 'admin' || p.role == 'superadmin') return true;
+    return p.isGold;
+  }
+
+  /// Premium upgrade sheet shown when a non-Gold user taps Go Live.
+  Future<void> _showGoldGate() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => Container(
+        decoration: const BoxDecoration(
+          color: Color(0xFF1C1810),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        padding: EdgeInsets.fromLTRB(
+            22, 22, 22, 22 + MediaQuery.of(ctx).padding.bottom),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: Container(
+                width: 44,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Colors.white24,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+            ),
+            const SizedBox(height: 18),
+            Center(
+              child: Container(
+                width: 64,
+                height: 64,
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                      colors: [Color(0xFFFF3B5C), Color(0xFF6A0DAD)]),
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                child: const Icon(Icons.podcasts_rounded,
+                    size: 34, color: Colors.white),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text('Podcast hosting is a Gold feature',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.dmSans(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white)),
+            const SizedBox(height: 8),
+            Text(
+              'You can watch every live podcast and replay recordings for free. To start your own podcast and go live, upgrade to Shabdika Gold.',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.dmSans(
+                  fontSize: 12.5,
+                  color: Colors.white70,
+                  height: 1.45),
+            ),
+            const SizedBox(height: 20),
+            Material(
+              color: const Color(0xFFD4AF37),
+              borderRadius: BorderRadius.circular(16),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(16),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  GoldScreen.show(context);
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 15),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Icon(Icons.workspace_premium_rounded,
+                          size: 20, color: Color(0xFF3A2500)),
+                      const SizedBox(width: 8),
+                      Text('Upgrade to Shabdika Gold',
+                          style: GoogleFonts.dmSans(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w800,
+                              color: const Color(0xFF3A2500))),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text('Maybe later',
+                  style: GoogleFonts.dmSans(
+                      fontSize: 13, color: Colors.white38)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _startGoLiveFlow() async {
     if (_starting) return;
     if (!_config.enabled) {
@@ -108,6 +218,11 @@ class _LiveExploreScreenState extends State<LiveExploreScreen> {
         content: Text('Shabdika Podcast is currently disabled by the admin'),
         backgroundColor: Colors.redAccent,
       ));
+      return;
+    }
+    // REVISION 10 — hosting gate: Shabdika Gold / staff admin only.
+    if (!_canHostPodcast) {
+      await _showGoldGate();
       return;
     }
     final title = await _askTitle();
