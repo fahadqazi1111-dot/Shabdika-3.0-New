@@ -256,10 +256,43 @@ class UserModel {
     );
   }
 
+  // ── Shabdika 3.0 restriction semantics — ban vs time-boxed restriction ────
+  //
+  // The server stores BOTH a permanent admin ban and a temporary restriction
+  // in the same columns (is_blocked / block_expires_at / block_reason):
+  //   • is_blocked = true + block_expires_at = null  → PERMANENT ban
+  //     (admin_restrict_user always sets an expiry; suspendUser sets none, so
+  //     an is_blocked WITHOUT expiry is an indefinite moderation suspension)
+  //   • is_blocked = true + block_expires_at = future → TIME-BOXED restriction
+  //     (admin restriction page / automatic daily-limit restriction). The user
+  //     STAYS inside the app — browsing and commenting keep working; only
+  //     publishing, Bytes, likes and shares are gated until the expiry.
+
+  /// PERMANENT ban — the ONLY state that shows the BannedScreen / locks the
+  /// user out of the app entirely.
+  bool get isPermanentlyBanned => isBlockedByAdmin && blockedUntil == null;
+
+  /// TIME-BOXED restriction that is still active. The user keeps full access
+  /// to browsing/commenting; create/like/share entry points show the
+  /// restriction popup until [blockedUntil].
+  bool get hasActiveTimeRestriction {
+    if (!isBlockedByAdmin) return false;
+    final u = blockedUntil;
+    return u != null && u.isAfter(DateTime.now());
+  }
+
+  /// is_blocked whose expiry has already passed. The server sweep
+  /// (sweep_expired_restrictions) clears these rows; the client must never
+  /// treat them as active.
+  bool get hasExpiredBlock {
+    if (!isBlockedByAdmin || blockedUntil == null) return false;
+    return !blockedUntil!.isAfter(DateTime.now());
+  }
+
   bool get isBlocked {
-    if (isBlockedByAdmin) return true;
+    if (isPermanentlyBanned) return true;
     if (status == 'suspended') return true;
-    if (blockedUntil != null && blockedUntil!.isAfter(DateTime.now())) return true;
+    if (hasActiveTimeRestriction) return true;
     return false;
   }
 

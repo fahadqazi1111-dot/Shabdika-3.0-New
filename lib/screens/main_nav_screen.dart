@@ -36,6 +36,8 @@ class _MainNavScreenState extends State<MainNavScreen> {
   StreamSubscription<AuthState>? _authSubscription;
   StreamSubscription<List<NotificationModel>>? _systemAlertSubscription;
   StreamSubscription<UserModel?>? _ownProfileSubscription;
+  RealtimeChannel? _ownProfileRowChannel;
+  AppLifecycleListener? _lifecycleListener;
   String? _lastWatchedUid;
   final Map<int, Widget> _screenCache = {};
   final Set<int> _visitedTabs = {0};
@@ -57,6 +59,15 @@ class _MainNavScreenState extends State<MainNavScreen> {
     _checkOnboarding();
     _initSystemSentinel();
     SupabaseService.tabSwitchNotifier.addListener(_onTabSwitch);
+
+    // Revision 9 — moderation propagation on RESUME: realtime sockets are
+    // usually dead after the app was backgrounded, so an admin unrestrict
+    // that happened meanwhile is force-fetched the moment the user returns.
+    _lifecycleListener = AppLifecycleListener(
+      onResume: () {
+        SupabaseService.instance.refreshOwnProfileNow();
+      },
+    );
 
     // Announcements
     _announcementSubscription = SupabaseService.instance
@@ -105,6 +116,8 @@ class _MainNavScreenState extends State<MainNavScreen> {
         _lastWatchedUid = null;
         _systemAlertSubscription?.cancel();
         _ownProfileSubscription?.cancel();
+        SupabaseService.instance.unsubscribeOwnProfileRow(_ownProfileRowChannel);
+        _ownProfileRowChannel = null;
         _systemAlertSubscription = null;
         _ownProfileSubscription = null;
         if (mounted) setState(() => _ownProfile = null);
@@ -145,6 +158,13 @@ class _MainNavScreenState extends State<MainNavScreen> {
         .listen((profile) {
       if (mounted) setState(() => _ownProfile = profile);
     });
+
+    // Revision 9 — realtime subscription on the own users row: an admin
+    // restrict / unrestrict / suspend lands here within ~1 s of the RPC
+    // commit, so the overlay and all gates update WITHOUT a re-login.
+    SupabaseService.instance.unsubscribeOwnProfileRow(_ownProfileRowChannel);
+    _ownProfileRowChannel =
+        SupabaseService.instance.watchOwnProfileRow(uid);
 
     // Re-trigger sign-in announcement check
     _signinCheckDone = false;
@@ -495,16 +515,21 @@ class _MainNavScreenState extends State<MainNavScreen> {
   }
 
   // ── Account restriction overlay ───────────────────────────────────────────
+  // Revision 9 — ONLY a permanent ban (is_blocked with no expiry) or a
+  // suspended status locks the whole app. A TIME-BOXED restriction (auto
+  // daily-limit / admin restriction with block_expires_at) must NOT show this
+  // overlay: the user keeps browsing and commenting; only publishing, Bytes,
+  // likes and shares are gated at their entry points until the expiry.
   bool _isRestricted(UserModel? p) {
     if (p == null) return false;
-    if (p.isBlockedByAdmin) return true;
+    if (p.isPermanentlyBanned) return true;
     if (p.status == 'suspended') return true;
-    if (p.blockedUntil != null && p.blockedUntil!.isAfter(DateTime.now())) return true;
     return false;
   }
 
   Widget _buildAccountRestrictedOverlay(UserModel profile) {
-    final isSuspended = profile.status == 'suspended';
+    final bool isSuspended =
+        profile.status == 'suspended' || profile.isPermanentlyBanned;
     final reason = profile.blockReason;
     final expiry = profile.blockedUntil;
 
@@ -761,6 +786,9 @@ class _MainNavScreenState extends State<MainNavScreen> {
     _authSubscription?.cancel();
     _systemAlertSubscription?.cancel();
     _ownProfileSubscription?.cancel();
+    SupabaseService.instance.unsubscribeOwnProfileRow(_ownProfileRowChannel);
+    _ownProfileRowChannel = null;
+    _lifecycleListener?.dispose();
     _announcementSubscription?.cancel();
     _announcementTimer?.cancel();
     AuthService.instance.profileNotifier.removeListener(_handleProfileLoaded);

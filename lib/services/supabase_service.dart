@@ -2221,13 +2221,20 @@ class SupabaseService {
     }
   }
 
-  Future<UserModel?> getUserProfile(String uid) async {
+  /// [forceFresh] skips the cache READ (still refreshes the cache after the
+  /// fetch). Callers that MUST observe fresh moderation state — the own
+  /// profile poll stream, admin restrict/unrestrict propagation — pass true,
+  /// otherwise a previously-cached restricted profile would be served forever
+  /// and an admin unrestrict would never reach the user without a re-login.
+  Future<UserModel?> getUserProfile(String uid, {bool forceFresh = false}) async {
     if (uid.isEmpty) return null;
     // Serve from cache when available so callers (e.g. repeated FutureBuilders
     // in fast-rebuilding screens) don't keep showing "Loading..." while a fresh
     // fetch is in-flight.
-    final cached = _cache['user|$uid'];
-    if (cached is UserModel) return cached;
+    if (!forceFresh) {
+      final cached = _cache['user|$uid'];
+      if (cached is UserModel) return cached;
+    }
     try {
       final data = await _sb.from('users').select().eq('uid', uid).maybeSingle();
       if (data == null) return null;
@@ -4291,17 +4298,125 @@ class SupabaseService {
   }
 
   /// Stream of the currently logged-in user's own profile.
-  /// Re-emits instantly whenever the admin suspends / unblocks this user
-  /// because [_refreshUserInStreams] pushes to the same 'user|{uid}' cache key.
+  ///
+  /// Revision 9 — REAL-TIME moderation propagation. Three layers guarantee an
+  /// admin restrict/unrestrict lands on the user's device within seconds:
+  ///   1. Supabase Realtime subscription on the own `users` row
+  ///      ([watchOwnProfileRow]) pushes the fresh profile the moment the admin
+  ///      RPC commits — instant restore, no re-login.
+  ///   2. This poll stream now force-refreshes (bypasses the profile cache)
+  ///      every 20 s — previously it re-read the SAME cached profile forever,
+  ///      so a lifted restriction never reached the app until re-login.
+  ///   3. [refreshOwnProfileNow] on app resume (realtime sockets are often
+  ///      dead after backgrounding).
   Stream<UserModel?> getOwnProfileStream() {
     final uid = currentUid;
     if (uid == null) return const Stream.empty();
     return _pollStream<UserModel?>(
       cacheKey: 'user|$uid',
       defaultValue: null,
-      interval: const Duration(seconds: 60),
-      fetch: () => getUserProfile(uid),
+      interval: const Duration(seconds: 20),
+      fetch: () => getUserProfile(uid, forceFresh: true),
     );
+  }
+
+  // ── Own-profile realtime moderation propagation ───────────────────────────
+
+  /// Subscribes to Supabase Realtime changes on the logged-in user's own
+  /// `users` row. When an admin restricts / unrestricts / suspends / unsuspends
+  /// the account, the fresh row is pushed into every `user|{uid}` poll stream
+  /// and the AuthService profile is re-synced — the restriction overlay and
+  /// all entry gates update within a second, WITHOUT a re-login.
+  ///
+  /// Requires `public.users` to be a member of the `supabase_realtime`
+  /// publication (added server-side). If the subscription fails, the method
+  /// returns null and the 20 s poll + resume refresh still cover propagation.
+  RealtimeChannel? watchOwnProfileRow(String uid) {
+    try {
+      final channel = _sb.channel('ownprofile_$uid')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'users',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'uid',
+            value: uid,
+          ),
+          callback: (payload) {
+            final row = payload.newRecord;
+            if (row.isEmpty) {
+              // REPLICA IDENTITY quirk — pull the row explicitly.
+              _handleOwnProfileRowChange(uid);
+              return;
+            }
+            _applyOwnProfileRow(uid, UserModel.fromSupabase(row));
+          },
+        )
+        ..subscribe();
+      return channel;
+    } catch (e) {
+      debugPrint('watchOwnProfileRow: $e');
+      return null;
+    }
+  }
+
+  /// Teardown for [watchOwnProfileRow].
+  Future<void> unsubscribeOwnProfileRow(RealtimeChannel? channel) async {
+    if (channel == null) return;
+    try {
+      await _sb.removeChannel(channel);
+    } catch (_) {}
+  }
+
+  /// Applies a freshly received own-profile row: refreshes the cache, pushes
+  /// into every `user|{uid}` poll stream, patches users-list caches, and —
+  /// when a restriction-relevant field changed — re-syncs the AuthService
+  /// profile so app-wide gates (create orb, publish flows, login checks)
+  /// immediately observe the new state.
+  Future<void> _applyOwnProfileRow(String uid, UserModel fresh) async {
+    try {
+      final old = _cache['user|$uid'];
+      final bool banRelevant = old is! UserModel ||
+          old.isBlockedByAdmin != fresh.isBlockedByAdmin ||
+          old.status != fresh.status ||
+          old.blockedUntil != fresh.blockedUntil;
+      _cache['user|$uid'] = fresh;
+      _notifyPollStreams('user|$uid', fresh);
+      _patchUserInListCaches(fresh);
+      if (banRelevant) {
+        // Re-read the canonical profile (by email, dedup'd) and fire
+        // profileNotifier so every listener sees the new restriction state.
+        await AuthService.instance.loadProfile();
+      }
+    } catch (e) {
+      debugPrint('_applyOwnProfileRow: $e');
+    }
+  }
+
+  /// Pulls the own row explicitly (fallback path for [watchOwnProfileRow]).
+  Future<void> _handleOwnProfileRowChange(String uid) async {
+    try {
+      final fresh = await getUserProfile(uid, forceFresh: true);
+      if (fresh != null) await _applyOwnProfileRow(uid, fresh);
+    } catch (e) {
+      debugPrint('_handleOwnProfileRowChange: $e');
+    }
+  }
+
+  /// Force-refreshes the own profile NOW and pushes it everywhere. Called on
+  /// app RESUME: realtime sockets are usually dead after backgrounding, so an
+  /// admin unrestrict that happened while the app was in the background must
+  /// be picked up the moment the user returns.
+  Future<void> refreshOwnProfileNow() async {
+    final uid = currentUid;
+    if (uid == null) return;
+    try {
+      final fresh = await getUserProfile(uid, forceFresh: true);
+      if (fresh != null) await _applyOwnProfileRow(uid, fresh);
+    } catch (e) {
+      debugPrint('refreshOwnProfileNow: $e');
+    }
   }
 
   Future<void> sendAdminNotification({
@@ -4555,7 +4670,10 @@ class SupabaseService {
 
   Future<void> _refreshUserInStreams(String uid) async {
     try {
-      final fresh = await getUserProfile(uid);
+      // forceFresh — this helper exists to PUSH fresh state into the streams;
+      // without the bypass it could re-serve the stale cached profile and
+      // silently no-op the very update it was meant to propagate.
+      final fresh = await getUserProfile(uid, forceFresh: true);
       if (fresh != null) {
         _cache['user|$uid'] = fresh;
         _notifyPollStreams('user|$uid', fresh);

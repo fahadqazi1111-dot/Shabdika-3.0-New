@@ -246,10 +246,12 @@ class _AppLoaderState extends State<_AppLoader> {
 
       String initRoute = '/';
       if (session != null || prefsLoggedIn) {
-        // A blocked account never enters the app — it lands on the ban
-        // screen (which also signs the stale session out).
+        // Only a PERMANENT ban (is_blocked with no expiry) lands on the ban
+        // screen. A time-boxed restriction (auto daily-limit / admin
+        // restriction with block_expires_at) enters the app normally — the
+        // user keeps browsing; publishing/sharing is gated inside.
         initRoute = (session != null &&
-                AuthService.instance.currentProfile?.isBlockedByAdmin == true)
+                AuthService.instance.currentProfile?.isPermanentlyBanned == true)
             ? '/banned'
             : '/main';
       } else if (prefs.getBool(AppConstants.onboardingKey) == true) {

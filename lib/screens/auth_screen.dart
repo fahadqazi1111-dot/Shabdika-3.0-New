@@ -107,8 +107,10 @@ class _AuthScreenState extends State<AuthScreen> {
         final user = AuthService.instance.currentProfile;
         if (user == null) throw Exception("Login failed — no user session.");
 
-        if (user.isBlockedByAdmin) {
-          // Admin-blocked: ban screen + sign-out — no app access at all.
+        if (user.isPermanentlyBanned) {
+          // PERMANENT ban only: ban screen + sign-out — no app access at all.
+          // Time-boxed restrictions enter the app normally (browse allowed;
+          // publishing/sharing gated inside until the expiry).
           Navigator.pushReplacement(context,
               MaterialPageRoute(builder: (context) => const BannedScreen()));
           return;
@@ -257,8 +259,9 @@ class _AuthScreenState extends State<AuthScreen> {
       // Use the profile already loaded by loadProfile() — no second DB call needed.
       final user = AuthService.instance.currentProfile;
 
-      if (user?.isBlockedByAdmin == true) {
-        // Admin-blocked: ban screen + sign-out — no app access at all.
+      if (user?.isPermanentlyBanned == true) {
+        // PERMANENT ban only: ban screen + sign-out — no app access at all.
+        // Time-boxed restrictions enter the app normally.
         if (!mounted) return;
         Navigator.pushReplacement(context,
             MaterialPageRoute(builder: (context) => const BannedScreen()));
@@ -314,8 +317,9 @@ class _AuthScreenState extends State<AuthScreen> {
 
       if (!mounted) return;
       final user = AuthService.instance.currentProfile;
-      if (user?.isBlockedByAdmin == true) {
-        // Admin-blocked: ban screen + sign-out — no app access at all.
+      if (user?.isPermanentlyBanned == true) {
+        // PERMANENT ban only: ban screen + sign-out — no app access at all.
+        // Time-boxed restrictions enter the app normally.
         if (!mounted) return;
         Navigator.pushReplacement(context,
             MaterialPageRoute(builder: (context) => const BannedScreen()));
