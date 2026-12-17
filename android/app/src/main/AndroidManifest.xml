@@ -1,5 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Revision 11 — REAL coin purchases: Google Play Billing. The
+         in_app_purchase plugin's billing AAR also merges this permission,
+         but declaring it here guarantees Play Billing works. -->
+    <uses-permission android:name="com.android.vending.BILLING" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Shabdika 3.0 revision 4 — CAMERA runtime permission. Video calls

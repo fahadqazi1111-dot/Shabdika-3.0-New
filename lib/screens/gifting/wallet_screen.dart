@@ -1,10 +1,14 @@
 // ignore_for_file: use_build_context_synchronously
 
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:in_app_purchase/in_app_purchase.dart';
 
 import '../../models/commerce_models.dart';
 import '../../services/coin_service.dart';
+import '../../services/store_iap_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/constants.dart';
 import '../../utils/format_util.dart';
@@ -660,11 +664,49 @@ class _BuyCoinsSheetState extends State<_BuyCoinsSheet> {
   bool _purchasing = false;
   String? _error;
 
+  // Revision 11 — REAL in-app purchases. Live mode queries the actual store
+  // (Google Play Billing / App Store) for every pack; only packs the store
+  // sells are shown, at the store's OWN localized price.
+  final Map<String, ProductDetails> _storeProducts = {};
+  bool _iapLoading = false;
+  bool _iapAvailable = false;
+
+  bool get _demoMode => CoinService.instance.paymentsDemo;
+
+  /// Buy button enabled when: not mid-purchase AND a pack is selected AND
+  /// (demo mode OR the store sells the selected pack).
+  bool get _canPressBuy =>
+      !_purchasing &&
+      _selected != null &&
+      (_demoMode || _storeProducts.containsKey(_selected!.id));
+
   @override
   void initState() {
     super.initState();
     _selected =
         widget.packages.length > 1 ? widget.packages[1] : widget.packages.first;
+    if (!_demoMode) _initStore();
+  }
+
+  Future<void> _initStore() async {
+    setState(() => _iapLoading = true);
+    final ids = widget.packages.map((p) => p.id).toSet();
+    final products = await StoreIapService.instance.loadStoreProducts(ids);
+    if (!mounted) return;
+    setState(() {
+      _storeProducts.addAll(products);
+      _iapAvailable =
+          StoreIapService.instance.available && products.isNotEmpty;
+      _iapLoading = false;
+      // Keep the selection when the store sells it; else fall back to the
+      // first store product (or none when the store is empty).
+      if (_selected != null && !_storeProducts.containsKey(_selected!.id)) {
+        final available = widget.packages
+            .where((p) => _storeProducts.containsKey(p.id))
+            .toList();
+        _selected = available.isNotEmpty ? available.first : null;
+      }
+    });
   }
 
   Future<void> _purchase() async {
@@ -694,13 +736,55 @@ class _BuyCoinsSheetState extends State<_BuyCoinsSheet> {
     ));
   }
 
+  /// Revision 11 — REAL store checkout (Google Play Billing / App Store).
+  /// The token is verified server-side (coin-iap-verify Edge Function) and
+  /// coins are credited only after the store confirms the payment.
+  Future<void> _purchaseStore() async {
+    final pkg = _selected;
+    final product = _storeProducts[pkg?.id];
+    if (pkg == null || product == null || _purchasing) return;
+    setState(() {
+      _purchasing = true;
+      _error = null;
+    });
+    final result = await StoreIapService.instance.buyPack(product, pkg.id);
+    if (!mounted) return;
+    if (result.ok) {
+      Navigator.of(context).pop();
+      widget.onPurchased();
+      final msg = result.pendingVerification
+          ? '${pkg.coins} coins purchased — they will be credited after '
+              'store verification.'
+          : '${pkg.coins} coins added to your wallet${result.balance != null ? ' — balance ${result.balance}' : ''}!';
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(msg),
+        backgroundColor: Colors.green,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ));
+    } else if (result.canceled) {
+      setState(() => _purchasing = false);
+    } else {
+      setState(() {
+        _purchasing = false;
+        _error = result.error ?? 'Purchase failed';
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final col = AppColors.of(context);
     // Shabdika 3.0 revision 1 — the coin store runs in DEMO or LIVE mode.
-    // Demo: instant demo credit, no real money. Live: store billing
-    // (Google Play / App Store) — enabled when the app is published.
-    final demoMode = CoinService.instance.paymentsDemo;
+    // Demo: instant demo credit, no real money. LIVE (revision 11): REAL
+    // Google Play Billing / App Store checkout — the store decides the
+    // localized price and the receipt is verified server-side before coins
+    // are credited.
+    final demoMode = _demoMode;
+    // Live mode shows ONLY packs the store actually sells.
+    final visiblePackages = demoMode
+        ? widget.packages
+        : widget.packages.where((p) => _storeProducts.containsKey(p.id)).toList();
     return Container(
       decoration: BoxDecoration(
         color: col.surface,
@@ -726,17 +810,43 @@ class _BuyCoinsSheetState extends State<_BuyCoinsSheet> {
                     fontWeight: FontWeight.bold,
                     color: col.text)),
             Text(
-                'Choose a pack — coin amounts are fixed, prices shown in USD',
+                demoMode
+                    ? 'Choose a pack — coin amounts are fixed, prices shown in USD'
+                    : 'Real ${Platform.isIOS ? 'App Store' : 'Google Play'} payment — prices from the store',
                 style: GoogleFonts.dmSans(fontSize: 11.5, color: col.muted)),
             const SizedBox(height: 16),
+            if (!demoMode && _iapLoading)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 28),
+                child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+              )
+            else if (!demoMode && !_iapAvailable)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 18),
+                child: Row(children: [
+                  Icon(Icons.storefront_rounded, size: 22, color: col.muted),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      'Store products are being set up — coin packs will '
+                      'appear here as soon as they are live on '
+                      '${Platform.isIOS ? 'the App Store' : 'Google Play'}.',
+                      style: GoogleFonts.dmSans(
+                          fontSize: 12.5, color: col.muted, height: 1.45),
+                    ),
+                  ),
+                ]),
+              )
+            else
             ConstrainedBox(
               constraints: BoxConstraints(
                   maxHeight: MediaQuery.of(context).size.height * 0.42),
               child: ListView(
                 shrinkWrap: true,
                 children: [
-                  ...widget.packages.map((p) {
+                  ...visiblePackages.map((p) {
                     final sel = _selected?.id == p.id;
+                    final storeProduct = _storeProducts[p.id];
                     return GestureDetector(
                       onTap: () => setState(() => _selected = p),
                       child: AnimatedContainer(
@@ -783,7 +893,10 @@ class _BuyCoinsSheetState extends State<_BuyCoinsSheet> {
                                           fontSize: 10.5, color: col.muted)),
                                 ]),
                           ),
-                          Text('\$${p.displayPriceUsd.toStringAsFixed(2)}',
+                          Text(
+                              demoMode
+                                  ? '\$${p.displayPriceUsd.toStringAsFixed(2)}'
+                                  : (storeProduct?.price ?? '—'),
                               style: GoogleFonts.playfairDisplay(
                                   fontSize: 18,
                                   fontWeight: FontWeight.bold,
@@ -814,8 +927,8 @@ class _BuyCoinsSheetState extends State<_BuyCoinsSheet> {
                     style: GoogleFonts.dmSans(
                         fontSize: 12, color: Colors.redAccent)),
               ),
-            if (!demoMode)
-              // LIVE mode — store billing pending app publishing.
+            if (!demoMode && _iapAvailable)
+              // LIVE mode — REAL store billing is wired (revision 11).
               Container(
                 width: double.infinity,
                 margin: const EdgeInsets.only(bottom: 10),
@@ -827,12 +940,14 @@ class _BuyCoinsSheetState extends State<_BuyCoinsSheet> {
                       color: AppConstants.goldColor.withValues(alpha: 0.45)),
                 ),
                 child: Row(children: [
-                  const Icon(Icons.storefront_rounded,
+                  const Icon(Icons.verified_user_rounded,
                       size: 20, color: AppConstants.goldColor),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      'Live mode — coins are purchased with Google Play / App Store in-app billing. Store payments will be available when Shabdika is published.',
+                      'Secure ${Platform.isIOS ? 'App Store' : 'Google Play'} '
+                      'payment — coins are credited automatically after the '
+                      'store confirms your purchase.',
                       style: GoogleFonts.dmSans(
                           fontSize: 11.5,
                           color: col.text,
@@ -863,7 +978,7 @@ class _BuyCoinsSheetState extends State<_BuyCoinsSheet> {
               height: 52,
               child: ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: demoMode
+                  backgroundColor: demoMode || _iapAvailable
                       ? AppConstants.goldColor
                       : AppConstants.goldColor.withValues(alpha: 0.45),
                   foregroundColor: Colors.black,
@@ -871,8 +986,8 @@ class _BuyCoinsSheetState extends State<_BuyCoinsSheet> {
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16)),
                 ),
-                onPressed: (!_purchasing && demoMode && _selected != null)
-                    ? _purchase
+                onPressed: _canPressBuy
+                    ? (demoMode ? _purchase : _purchaseStore)
                     : null,
                 icon: _purchasing
                     ? const SizedBox(
@@ -885,11 +1000,13 @@ class _BuyCoinsSheetState extends State<_BuyCoinsSheet> {
                         : Icons.storefront_rounded,
                         size: 20),
                 label: Text(
-                  !demoMode
-                      ? 'Store payments coming with publishing'
+                  !demoMode && !_iapAvailable
+                      ? 'Store products being set up'
                       : _selected == null
                           ? 'Select a pack'
-                          : 'Pay \$${_selected!.displayPriceUsd.toStringAsFixed(2)} — get ${_selected!.coins} coins',
+                          : demoMode
+                              ? 'Pay \$${_selected!.displayPriceUsd.toStringAsFixed(2)} — get ${_selected!.coins} coins'
+                              : 'Pay ${_storeProducts[_selected!.id]?.price ?? '—'} — get ${_selected!.coins} coins',
                   style: GoogleFonts.dmSans(
                       fontWeight: FontWeight.bold, fontSize: 14),
                 ),
