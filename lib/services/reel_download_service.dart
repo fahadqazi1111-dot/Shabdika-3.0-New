@@ -7,12 +7,14 @@ import 'package:ffmpeg_kit_flutter_new_video/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new_video/ffprobe_kit.dart';
 import 'package:ffmpeg_kit_flutter_new_video/return_code.dart';
 import 'package:ffmpeg_kit_flutter_new_video/statistics.dart';
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/services.dart' show Clipboard, rootBundle;
 import 'package:gal/gal.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../models/post_model.dart';
+import '../utils/share_caption_util.dart';
 
 /// What stage of the save pipeline is running right now (drives the UI).
 enum ReelDownloadPhase { downloading, watermarking, saving }
@@ -44,6 +46,13 @@ class ReelDownloadService {
   static const String albumName = 'Shabdika';
   static const String _wmAsset = 'assets/images/watermark.png';
   static const String _logoAsset = 'assets/images/logo.jpeg';
+
+  /// Shabdika 3.0 — persistent copies of the LAST finished download, kept so
+  /// the "Share to other apps" action can hand the REAL watermarked file to
+  /// the native share sheet (the gallery save + temp cleanup would otherwise
+  /// destroy it). Copies older than a week are cleaned automatically.
+  static const String _shareDirName = 'shabdika_shared';
+  String? _lastShareFile;
 
   /// Downloads [post]'s Byte and saves it watermarked to the gallery.
   /// Reports overall progress (0.0–1.0; a negative value = indeterminate)
@@ -215,6 +224,9 @@ class ReelDownloadService {
         print('ReelDownload: Gal.putVideo failed: $e');
         throw ReelDownloadException('Could not save to your gallery');
       }
+      // Keep a persistent copy for the "Share to other apps" action (the
+      // finally-block below wipes the temp output right after this).
+      await _persistShareCopy(outPath, 'mp4');
       report(1.0, ReelDownloadPhase.saving);
     } on ReelDownloadException {
       rethrow;
@@ -386,6 +398,9 @@ class ReelDownloadService {
         print('AudioVideoDownload: Gal.putVideo failed: $e');
         throw ReelDownloadException('Could not save to your gallery');
       }
+      // Keep a persistent copy for the "Share to other apps" action (the
+      // finally-block below wipes the temp output right after this).
+      await _persistShareCopy(outPath, 'mp4');
       report(1.0, ReelDownloadPhase.saving);
     } on ReelDownloadException {
       rethrow;
@@ -399,6 +414,74 @@ class ReelDownloadService {
           if (f.existsSync()) f.deleteSync();
         } catch (_) {}
       }
+    }
+  }
+
+  /// Keeps a persistent copy of the finished watermarked file for the
+  /// "Share to other apps" action. The gallery save already succeeded at
+  /// this point, so any failure here only disables sharing (never the
+  /// download itself). Returns the persistent path (null on failure).
+  Future<String?> _persistShareCopy(String srcPath, String ext) async {
+    try {
+      final docs = await getApplicationDocumentsDirectory();
+      final dir = Directory('${docs.path}/$_shareDirName');
+      if (!dir.existsSync()) dir.createSync(recursive: true);
+      // Safety valve — drop week-old copies from earlier downloads.
+      final weekAgo = DateTime.now().subtract(const Duration(days: 7));
+      for (final e in dir.listSync()) {
+        try {
+          if (e is File && e.statSync().modified.isBefore(weekAgo)) {
+            e.deleteSync();
+          }
+        } catch (_) {}
+      }
+      final dest =
+          '${dir.path}/shabdika_${DateTime.now().millisecondsSinceEpoch}.$ext';
+      await File(srcPath).copy(dest);
+      _lastShareFile = dest;
+      return dest;
+    } catch (e) {
+      print('ReelDownload: persist share copy failed: $e');
+      return null;
+    }
+  }
+
+  /// Shabdika 3.0 — "Share to other apps": opens the phone's NATIVE share
+  /// sheet with the ACTUAL downloaded file (the watermarked MP4 that just
+  /// went to the gallery — never a link) plus the auto caption:
+  ///   Download Shabdika and follow Shabdika
+  ///   <Play Store link on Android / App Store link on iOS>
+  ///
+  /// Some target apps (Instagram and friends) IGNORE pre-filled captions,
+  /// so the caption is ALWAYS copied to the clipboard first — the user can
+  /// simply long-press → paste inside those apps.
+  /// Returns true when the share sheet was opened.
+  Future<bool> shareLastDownload() async {
+    final path = _lastShareFile;
+    if (path == null || !File(path).existsSync()) {
+      throw ReelDownloadException(
+          'Nothing ready to share yet — download a Byte first');
+    }
+    final caption = await ShareCaptionUtil.build();
+    // Clipboard FIRST — even if the share sheet is cancelled or the target
+    // app drops the caption, the text is already on the clipboard.
+    try {
+      await Clipboard.setData(ClipboardData(text: caption));
+    } catch (e) {
+      print('ReelDownload: clipboard copy failed: $e');
+    }
+    try {
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(path, mimeType: 'video/mp4')],
+          text: caption,
+        ),
+      );
+      return true;
+    } catch (e) {
+      print('ReelDownload: native share failed: $e');
+      throw ReelDownloadException(
+          "Couldn't open the share sheet — please try again");
     }
   }
 

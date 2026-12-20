@@ -30,6 +30,10 @@ class ReelDownloadController extends ChangeNotifier {
   /// labels); a failed audio job retries as an audio job.
   bool isAudio = false;
 
+  /// Shabdika 3.0 — true while the native share sheet opens for the last
+  /// download (drives the "Share to other apps" button's spinner).
+  bool shareBusy = false;
+
   Timer? _hideTimer;
 
   bool get busy =>
@@ -108,6 +112,44 @@ class ReelDownloadController extends ChangeNotifier {
     }
   }
 
+  /// Shabdika 3.0 — "Share to other apps" on the finished pill: hands the
+  /// ACTUAL downloaded file (watermarked MP4) to the native share sheet with
+  /// the auto caption + clipboard copy. Never a link. Errors surface as a
+  /// short hint on the pill instead of a snackbar (the banner has no
+  /// Scaffold context — it floats at the app root).
+  Future<void> shareDownloaded() async {
+    if (shareBusy || uiState == ReelDownloadUiState.running) return;
+    shareBusy = true;
+    notifyListeners();
+    try {
+      await ReelDownloadService.instance.shareLastDownload();
+      // Some apps drop pre-filled captions — tell the user the caption is
+      // already on the clipboard so they can paste it there.
+      _showHintThenHide('Caption copied — long-press to paste in the app');
+    } on ReelDownloadException catch (e) {
+      _showHintThenHide(e.message);
+    } catch (_) {
+      _showHintThenHide("Couldn't open the share sheet — please try again");
+    } finally {
+      shareBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Swaps the pill's message for [hint], then hides the pill shortly after
+  /// (cancelled instantly when a new download starts).
+  void _showHintThenHide(String hint) {
+    _hideTimer?.cancel();
+    message = hint;
+    notifyListeners();
+    _hideTimer = Timer(const Duration(milliseconds: 3200), () {
+      if (uiState != ReelDownloadUiState.running) {
+        uiState = ReelDownloadUiState.hidden;
+        notifyListeners();
+      }
+    });
+  }
+
   void _finish(ReelDownloadUiState s, String msg) {
     uiState = s;
     message = msg;
@@ -118,7 +160,9 @@ class ReelDownloadController extends ChangeNotifier {
       // Task 51: failures stay visible longer (7 s) so the user can read the
       // reason and tap the pill to retry — silent 3.8 s disappearance felt
       // like "nothing happens".
-      Duration(milliseconds: s == ReelDownloadUiState.done ? 2600 : 7000),
+      // Shabdika 3.0: success stays 8 s — the "Share to other apps" option
+      // needs to be noticed (and tappable) right after the download.
+      Duration(milliseconds: s == ReelDownloadUiState.done ? 8000 : 7000),
       () {
         if (uiState == s) {
           uiState = ReelDownloadUiState.hidden;
@@ -160,6 +204,7 @@ class ReelDownloadBanner extends StatelessWidget {
         final c = ReelDownloadController.instance;
         final visible = c.uiState != ReelDownloadUiState.hidden;
         final failed = c.uiState == ReelDownloadUiState.failed;
+        final done = c.uiState == ReelDownloadUiState.done;
         final bottomInset = MediaQuery.of(context).padding.bottom;
 
         // NOTE: the app root (main.dart) already wraps this widget in a
@@ -167,8 +212,10 @@ class ReelDownloadBanner extends StatelessWidget {
         // another Positioned here would crash (ParentDataWidget error).
         // Task 51: the pill stops ignoring pointers ONLY in the failed state
         // so a tap retries the download; while running it never blocks swipes.
+        // Shabdika 3.0: the DONE state also accepts pointers — the
+        // "Share to other apps" button lives on the pill.
         return IgnorePointer(
-          ignoring: !failed,
+          ignoring: !(failed || done),
           child: GestureDetector(
             onTap: failed ? () => c.retry() : null,
             child: SafeArea(
@@ -305,6 +352,59 @@ class ReelDownloadBanner extends StatelessWidget {
                       fontSize: 11.5,
                       fontWeight: FontWeight.w700,
                       color: accent,
+                    ),
+                  ),
+                ],
+                // Shabdika 3.0 — right after a finished download: share the
+                // ACTUAL watermarked file (never a link) to other apps with
+                // the auto caption; the caption is also copied to the
+                // clipboard for apps that ignore pre-filled text.
+                if (done) ...[
+                  const SizedBox(height: 9),
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap:
+                        c.shareBusy ? null : () => c.shareDownloaded(),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: AppConstants.goldColor.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: AppConstants.goldColor
+                              .withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (c.shareBusy)
+                            const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: AppConstants.goldColor,
+                              ),
+                            )
+                          else
+                            const Icon(
+                              Icons.ios_share_rounded,
+                              size: 15,
+                              color: AppConstants.goldColor,
+                            ),
+                          const SizedBox(width: 7),
+                          Text(
+                            'Share to other apps',
+                            style: GoogleFonts.dmSans(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              color: AppConstants.goldColor,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ],

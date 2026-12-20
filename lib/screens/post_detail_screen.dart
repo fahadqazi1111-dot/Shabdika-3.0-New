@@ -26,6 +26,7 @@ import '../services/supabase_service.dart';
 import '../services/auth_service.dart';
 import '../screens/edit_post_screen.dart';
 import 'package:share_plus/share_plus.dart';
+import '../utils/share_caption_util.dart'; // Shabdika 3.0 — download share caption
 import '../models/comment_model.dart';
 import '../models/user_model.dart';
 import '../utils/image_util.dart';
@@ -770,9 +771,19 @@ class _PostDetailBodyState extends State<_PostDetailBody> {
         final dir = await getTemporaryDirectory();
         final file = File('${dir.path}/shabdika_${_post.id}.png');
         await file.writeAsBytes(bytes);
+        // Shabdika 3.0 — the downloaded image is shared as the FILE itself
+        // (never a link) with the auto caption attached; the caption is also
+        // copied to the clipboard because apps like Instagram ignore
+        // pre-filled captions. (The separate Share button still shares the
+        // link only — untouched.)
+        final caption = await ShareCaptionUtil.build();
+        try {
+          await Clipboard.setData(ClipboardData(text: caption));
+        } catch (_) {}
         await SharePlus.instance.share(ShareParams(
           files: [XFile(file.path, mimeType: 'image/png')],
           subject: _post.title ?? 'A soulful piece from शब्दिका',
+          text: caption,
         ));
       }
     } catch (e) {
