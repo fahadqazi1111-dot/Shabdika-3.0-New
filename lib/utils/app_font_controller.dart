@@ -27,6 +27,10 @@ class AppFontController extends ChangeNotifier {
 
   /// Curated font choices shown in the picker. Values are Google Fonts names
   /// (resolved at runtime via [resolveFont] / [_fontBuilders]).
+  ///
+  /// Shabdika 3.0 — the last five entries are Devanagari (Hindi) families:
+  /// they render Hindi/Devanagari text in their own script instead of the
+  /// OS fallback font, exactly like the Latin fonts render English.
   static const List<String> availableFonts = [
     'DM Sans',
     'Poppins',
@@ -36,6 +40,21 @@ class AppFontController extends ChangeNotifier {
     'Merriweather',
     'Oswald',
     'Roboto',
+    'Hind',
+    'Mukta',
+    'Noto Sans Devanagari',
+    'Rozha One',
+    'Kalam',
+  ];
+
+  /// Fonts whose primary script is Devanagari (Hindi). Used by the editors
+  /// and pickers to show a Devanagari preview sample for these entries.
+  static const List<String> devanagariFonts = [
+    'Hind',
+    'Mukta',
+    'Noto Sans Devanagari',
+    'Rozha One',
+    'Kalam',
   ];
 
   /// Font name → google_fonts builder. Verified tear-offs of the generated
@@ -49,6 +68,11 @@ class AppFontController extends ChangeNotifier {
     'Merriweather': GoogleFonts.merriweather,
     'Oswald': GoogleFonts.oswald,
     'Roboto': GoogleFonts.roboto,
+    'Hind': GoogleFonts.hind,
+    'Mukta': GoogleFonts.mukta,
+    'Noto Sans Devanagari': GoogleFonts.notoSansDevanagari,
+    'Rozha One': GoogleFonts.rozhaOne,
+    'Kalam': GoogleFonts.kalam,
   };
 
   /// Resolves a Google Fonts name into a TextStyle. Falls back to DM Sans

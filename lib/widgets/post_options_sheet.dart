@@ -38,6 +38,11 @@ class PostOptionsSheet {
   }) {
     final svc = SupabaseService.instance;
     final isOwn = post.authorUid == AuthService.instance.currentUid;
+    // Moderator powers — admins & moderators can moderate ANY post:
+    // delete it and issue a warning to its author (requirement #3/#5).
+    final profile = AuthService.instance.currentProfile;
+    final canModerate = !isOwn &&
+        (profile?.role == 'admin' || profile?.isModerator == true);
 
     showModalBottomSheet<void>(
       context: context,
@@ -252,6 +257,58 @@ class PostOptionsSheet {
                   },
                 ),
               ] else ...[
+                // ── Moderator: Warn author (requirement #5) ─────────
+                if (canModerate)
+                  ListTile(
+                    leading: Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(color: Colors.orange.withValues(alpha: 0.12), shape: BoxShape.circle),
+                      child: const Icon(Icons.warning_amber_rounded, color: Colors.orange),
+                    ),
+                    title: Text("Warn @${post.authorUsername ?? 'writer'}", style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 15, color: Colors.orange)),
+                    subtitle: Text("Send a moderation warning to this writer", style: GoogleFonts.dmSans(fontSize: 12, color: AppColors.of(context).muted)),
+                    onTap: () {
+                      Navigator.pop(sheetCtx);
+                      _showModeratorWarnDialog(context, post, svc);
+                    },
+                  ),
+
+                // ── Moderator: Delete any post (requirement #3) ─────
+                if (canModerate)
+                  ListTile(
+                    leading: Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(color: Colors.red.withValues(alpha: 0.1), shape: BoxShape.circle),
+                      child: const Icon(Icons.delete_sweep_outlined, color: Colors.red),
+                    ),
+                    title: Text("Delete Post (Moderator)", style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 15, color: Colors.red)),
+                    subtitle: Text("Remove this post as a moderation action", style: GoogleFonts.dmSans(fontSize: 12, color: AppColors.of(context).muted)),
+                    onTap: () async {
+                      Navigator.pop(sheetCtx);
+                      final confirm = await _confirmModeratorDelete(context);
+                      if (confirm != true) return;
+                      try {
+                        await svc.adminDeletePost(post.id);
+                        onDeleted?.call(post.id);
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                            content: Text("Post removed by moderation.", style: GoogleFonts.dmSans()),
+                            backgroundColor: AppConstants.inkColor,
+                            behavior: SnackBarBehavior.floating,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          ));
+                        }
+                      } catch (e) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                            content: Text("Could not remove the post. Please try again.", style: GoogleFonts.dmSans()),
+                            backgroundColor: Colors.red,
+                          ));
+                        }
+                      }
+                    },
+                  ),
+
                 // ── Report ──────────────────────────────────────────
                 ListTile(
                   leading: Container(
@@ -423,6 +480,103 @@ class PostOptionsSheet {
               onBlocked?.call(authorUid);
             },
             child: Text("BLOCK", style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Moderator warning dialog (requirement #5) — sends a warning to the
+  /// post's author via the admin_warn_user RPC.
+  static void _showModeratorWarnDialog(BuildContext context, PostModel post, SupabaseService svc) {
+    final controller = TextEditingController();
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text("Warn @${post.authorUsername ?? 'writer'}", style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 16)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              "The writer will receive this warning in their inbox.",
+              style: GoogleFonts.dmSans(fontSize: 13, height: 1.5),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              maxLines: 3,
+              maxLength: 300,
+              decoration: InputDecoration(
+                hintText: "Reason for warning (optional)",
+                hintStyle: GoogleFonts.dmSans(fontSize: 13),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                isDense: true,
+              ),
+              style: GoogleFonts.dmSans(fontSize: 13),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text("CANCEL", style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, color: AppColors.of(context).muted)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.orange,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            onPressed: () async {
+              final reason = controller.text.trim().isNotEmpty
+                  ? controller.text.trim()
+                  : "Community guidelines warning from the moderation team";
+              Navigator.pop(ctx);
+              try {
+                await svc.adminWarnUser(targetUid: post.authorUid, reason: reason);
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                    content: Text("Warning sent to @${post.authorUsername ?? 'writer'}.", style: GoogleFonts.dmSans()),
+                    backgroundColor: AppConstants.inkColor,
+                    behavior: SnackBarBehavior.floating,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ));
+                }
+              } catch (_) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                    content: Text("Could not send the warning. Please try again.", style: GoogleFonts.dmSans()),
+                    backgroundColor: Colors.red,
+                  ));
+                }
+              }
+            },
+            child: Text("SEND WARNING", style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static Future<bool?> _confirmModeratorDelete(BuildContext context) {
+    return showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text("Remove this post?", style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
+        content: Text(
+          "The post will be removed from Shabdika and the writer will be notified that it was removed by moderation.",
+          style: GoogleFonts.dmSans(fontSize: 13, height: 1.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text("CANCEL", style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, color: AppColors.of(context).muted)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text("REMOVE", style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, color: Colors.red)),
           ),
         ],
       ),

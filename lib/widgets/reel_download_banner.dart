@@ -26,6 +26,10 @@ class ReelDownloadController extends ChangeNotifier {
   /// Task 51 — kept so a failed pill can RETRY the exact same Byte on tap.
   PostModel? _lastPost;
 
+  /// Shabdika 3.0 — true while an audio→video save runs (drives the pill's
+  /// labels); a failed audio job retries as an audio job.
+  bool isAudio = false;
+
   Timer? _hideTimer;
 
   bool get busy =>
@@ -36,6 +40,7 @@ class ReelDownloadController extends ChangeNotifier {
     if (busy) return;
     _lastPost = post;
     _hideTimer?.cancel();
+    isAudio = false;
     uiState = ReelDownloadUiState.running;
     reelId = post.id;
     progress = 0;
@@ -60,10 +65,47 @@ class ReelDownloadController extends ChangeNotifier {
     }
   }
 
-  /// Task 51 — tap-to-retry on the failed pill.
+  /// Shabdika 3.0 — audio posts save as a branded MP4 VIDEO (cover image or
+  /// Shabdika logo background, audio as soundtrack, same watermark as Bytes)
+  /// into the gallery. Same global progress pill, audio-specific labels.
+  Future<void> startAudio(PostModel post) async {
+    if (busy) return;
+    _lastPost = post;
+    _hideTimer?.cancel();
+    isAudio = true;
+    uiState = ReelDownloadUiState.running;
+    reelId = post.id;
+    progress = 0;
+    phase = ReelDownloadPhase.downloading;
+    message = null;
+    notifyListeners();
+    try {
+      await ReelDownloadService.instance.downloadAudioAsVideo(
+        post,
+        onProgress: (p, ph) {
+          if (!busy) return;
+          progress = p;
+          phase = ph;
+          notifyListeners();
+        },
+      );
+      _finish(ReelDownloadUiState.done, 'Audio saved as video to your gallery 🎉');
+    } on ReelDownloadException catch (e) {
+      _finish(ReelDownloadUiState.failed, e.message);
+    } catch (_) {
+      _finish(ReelDownloadUiState.failed, 'Download failed — please try again');
+    }
+  }
+
+  /// Task 51 — tap-to-retry on the failed pill (retries the same job type).
   Future<void> retry() async {
     final post = _lastPost;
-    if (post != null && !busy) await start(post);
+    if (post == null || busy) return;
+    if (isAudio) {
+      await startAudio(post);
+    } else {
+      await start(post);
+    }
   }
 
   void _finish(ReelDownloadUiState s, String msg) {
@@ -99,11 +141,12 @@ class ReelDownloadBanner extends StatelessWidget {
   const ReelDownloadBanner({super.key});
 
   String _phaseLabel(ReelDownloadPhase phase) {
+    final audio = ReelDownloadController.instance.isAudio;
     switch (phase) {
       case ReelDownloadPhase.downloading:
-        return 'Downloading Byte…';
+        return audio ? 'Downloading audio…' : 'Downloading Byte…';
       case ReelDownloadPhase.watermarking:
-        return 'Adding Shabdika watermark…';
+        return audio ? 'Creating Shabdika video…' : 'Adding Shabdika watermark…';
       case ReelDownloadPhase.saving:
         return 'Saving to gallery…';
     }

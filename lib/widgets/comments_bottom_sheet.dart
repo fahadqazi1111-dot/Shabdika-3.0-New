@@ -297,7 +297,9 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
 
   void _showCommentOptions(CommentModel comment) {
     final currentUid = AuthService.instance.currentUid;
-    final isAdmin = AuthService.instance.currentProfile?.role == 'admin';
+    // Moderators get the same comment-moderation actions as admins.
+    final profile = AuthService.instance.currentProfile;
+    final isAdmin = profile?.role == 'admin' || profile?.isModerator == true;
     final isSelf = comment.authorUid == currentUid;
     final isPostOwner = _isPostOwner;
 
@@ -467,7 +469,7 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
                   children: [
                     const Icon(Icons.admin_panel_settings_rounded, size: 14, color: Colors.orange),
                     const SizedBox(width: 6),
-                    Text("Admin Actions", style: GoogleFonts.dmSans(fontSize: 11, color: Colors.orange, fontWeight: FontWeight.bold, letterSpacing: 0.5)),
+                    Text(profile?.role == 'admin' ? "Admin Actions" : "Moderator Actions", style: GoogleFonts.dmSans(fontSize: 11, color: Colors.orange, fontWeight: FontWeight.bold, letterSpacing: 0.5)),
                   ],
                 ),
               ),

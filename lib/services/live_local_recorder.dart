@@ -90,14 +90,21 @@ class LiveChunkRecorder {
 
   File? _existingFile() => _fileAt(_path);
 
-  /// Starts recording the main publish channel. [cameraOn] selects between a
-  /// full A/V capture and an audio-only capture (camera permission denied or
-  /// camera toggled off at record start).
-  /// [offsetSec] is the clip's start on the session timeline — measured by the
-  /// caller against the shared `recording_started_at` anchor.
+  /// Starts recording the main publish channel.
+  ///
+  /// Shabdika 3.0 fix (both participants' video in the recording): the
+  /// record type is chosen from [cameraAllowed] — whether the device was
+  /// GRANTED camera permission — not from whether the camera is toggled on
+  /// at this instant. A host who enables their camera a moment later (or
+  /// toggles it during the session) then still lands in the recording with
+  /// video; previously a clip started as OnlyAudio never gained video.
+  /// When the A/V start fails the recorder automatically retries as
+  /// audio-only so the voice always makes it in.
+  /// [offsetSec] is the clip's start on the session timeline — measured by
+  /// the caller against the shared `recording_started_at` anchor.
   Future<bool> start({
     required String sessionId,
-    required bool cameraOn,
+    required bool cameraAllowed,
     required double offsetSec,
   }) async {
     if (_recording) return true;
@@ -114,35 +121,59 @@ class LiveChunkRecorder {
       _path = path;
       _lastFile = null;
       _stopping = false;
-      final type = cameraOn
-          ? ZegoDataRecordType.AudioAndVideo
-          : ZegoDataRecordType.OnlyAudio;
 
-      final confirm = Completer<bool>();
-      _startConfirm = confirm;
-      await ZegoExpressEngine.instance.startRecordingCapturedData(
-        ZegoDataRecordConfig(path, type),
-        channel: ZegoPublishChannel.Main,
-      );
-      final ok = await confirm.future
-          .timeout(const Duration(seconds: 6), onTimeout: () => false);
-      _recording = ok;
+      // Try full A/V capture whenever the camera is allowed — even if it is
+      // currently toggled off (video appears the moment it comes back on).
+      if (cameraAllowed &&
+          await _startWith(
+            path,
+            ZegoDataRecordType.AudioAndVideo,
+          )) {
+        debugPrint('LiveChunkRecorder.start → ok (av, offset=${offsetSec}s)');
+        return true;
+      }
+      // Fallback: audio-only capture (camera not allowed, or the A/V
+      // recorder refused to start).
+      final ok = await _startWith(path, ZegoDataRecordType.OnlyAudio);
       if (!ok) {
         lastError ??= 'The device recorder did not start in time';
-        // Clean up the pending request so the engine is not left recording.
-        try {
-          await ZegoExpressEngine.instance
-              .stopRecordingCapturedData(channel: ZegoPublishChannel.Main);
-        } catch (_) {}
       }
       debugPrint('LiveChunkRecorder.start → $ok '
-          '(camera=${cameraOn ? "av" : "audio"}, offset=${offsetSec}s)');
+          '(audio-only fallback, offset=${offsetSec}s)');
       return ok;
     } catch (e) {
       lastError = '$e';
       _recording = false;
       return false;
     }
+  }
+
+  /// Starts the captured-data recorder with [type] at [_path] and waits for
+  /// the engine's Recording state (6 s). Returns false when it did not start.
+  Future<bool> _startWith(String path, ZegoDataRecordType type) async {
+    final confirm = Completer<bool>();
+    _startConfirm = confirm;
+    try {
+      await ZegoExpressEngine.instance.startRecordingCapturedData(
+        ZegoDataRecordConfig(path, type),
+        channel: ZegoPublishChannel.Main,
+      );
+    } catch (e) {
+      debugPrint('LiveChunkRecorder: start($type) threw $e');
+      _startConfirm = null;
+      return false;
+    }
+    final ok = await confirm.future
+        .timeout(const Duration(seconds: 6), onTimeout: () => false);
+    _recording = ok;
+    if (!ok) {
+      // Clean up the pending request so the engine is not left recording.
+      try {
+        await ZegoExpressEngine.instance
+            .stopRecordingCapturedData(channel: ZegoPublishChannel.Main);
+      } catch (_) {}
+    }
+    return ok;
   }
 
   /// Stops the recorder (idempotent, safe to call from teardown AND from the

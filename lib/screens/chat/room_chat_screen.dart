@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart'; // Shabdika 2.0: room voice messages
 import '../../utils/mic_permission.dart'; // Shabdika 2.0: iOS-safe mic gate
 import '../../services/chat_service.dart';
+import '../../services/auth_service.dart';
 import '../../services/supabase_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/constants.dart';
@@ -667,7 +668,12 @@ class _RoomChatScreenState extends State<RoomChatScreen> {
   @override
   Widget build(BuildContext context) {
     final col = AppColors.of(context);
-    final canDeleteRoom = _room.createdBy == _chat.currentUid;
+    // Requirement: admins can DELETE any public chat room (owner OR admin).
+    // Moderators deliberately excluded — spec grants room deletion to admins.
+    // The server-side delete_chat_room RPC already allows is_shabdika_admin().
+    final profile = AuthService.instance.currentProfile;
+    final isAdmin = profile?.role == 'admin';
+    final canDeleteRoom = _room.createdBy == _chat.currentUid || isAdmin;
     return Scaffold(
         backgroundColor: col.bg,
         appBar: AppBar(

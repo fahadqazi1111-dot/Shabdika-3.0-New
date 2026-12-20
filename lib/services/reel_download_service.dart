@@ -43,6 +43,7 @@ class ReelDownloadService {
 
   static const String albumName = 'Shabdika';
   static const String _wmAsset = 'assets/images/watermark.png';
+  static const String _logoAsset = 'assets/images/logo.jpeg';
 
   /// Downloads [post]'s Byte and saves it watermarked to the gallery.
   /// Reports overall progress (0.0–1.0; a negative value = indeterminate)
@@ -228,6 +229,301 @@ class ReelDownloadService {
         } catch (_) {}
       }
     }
+  }
+
+  /// Shabdika 3.0 — audio posts download as a branded MP4 VIDEO so they
+  /// share anywhere exactly like a Byte:
+  ///   - post has a cover image → it becomes the static video background
+  ///   - no cover image        → the Shabdika logo fills the frame
+  ///   - the audio becomes the video's soundtrack
+  ///   - the SAME animated Shabdika watermark + @username branding used on
+  ///     Byte downloads is burned in (watermark bottom-left, @user bottom-right)
+  /// The MP4 lands in the device gallery ("Shabdika" album) like every Byte.
+  Future<void> downloadAudioAsVideo(
+    PostModel post, {
+    void Function(double progress, ReelDownloadPhase phase)? onProgress,
+  }) async {
+    void report(double p, ReelDownloadPhase ph) {
+      if (onProgress != null) onProgress(p, ph);
+    }
+
+    final url = post.audioUrl;
+    if (url == null || url.isEmpty) {
+      throw ReelDownloadException('This audio post has no audio link');
+    }
+
+    final tmp = await getTemporaryDirectory();
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    final ext = url.toLowerCase().contains('.m4a') ? 'm4a' : 'mp3';
+    final audioPath = '${tmp.path}/aud_raw_$stamp.$ext';
+    final bgPath = '${tmp.path}/aud_bg_$stamp.img';
+    final wmPath = '${tmp.path}/shabdika_wm_$stamp.png';
+    final outPath = '${tmp.path}/aud_vid_$stamp.mp4';
+
+    try {
+      // ── 0. Make sure we may write into the gallery before doing any work ──
+      report(0.0, ReelDownloadPhase.downloading);
+      try {
+        if (!await Gal.hasAccess(toAlbum: true)) {
+          await Gal.requestAccess(toAlbum: true);
+        }
+      } catch (_) {/* putVideo will surface a real error if it still fails */}
+
+      // ── 1. Stream the audio file (0–60 %) ──
+      await _downloadToFile(url, audioPath,
+          onProgress: (frac) =>
+              report(0.60 * frac, ReelDownloadPhase.downloading));
+      final audio = File(audioPath);
+      if (!audio.existsSync() || audio.lengthSync() < 2048) {
+        throw ReelDownloadException(
+            'Audio download failed — please check your internet');
+      }
+
+      // ── 2. Cover image, or the Shabdika logo as the background (60–70 %) ──
+      final cover = post.coverImageUrl;
+      var hasBg = false;
+      if (cover != null && cover.isNotEmpty) {
+        try {
+          await _downloadToFile(cover, bgPath, onProgress: (frac) {
+            if (frac > 0) {
+              report(0.60 + 0.10 * frac, ReelDownloadPhase.downloading);
+            }
+          });
+          hasBg = File(bgPath).existsSync() && File(bgPath).lengthSync() > 128;
+        } catch (_) {
+          hasBg = false; // fall back to the logo below
+        }
+      }
+      if (!hasBg) {
+        await _materializeAsset(_logoAsset, bgPath);
+        hasBg = File(bgPath).existsSync();
+      }
+      if (!hasBg) {
+        throw ReelDownloadException('Could not prepare the video background');
+      }
+      report(0.70, ReelDownloadPhase.watermarking);
+
+      // ── 3. Materialise the watermark asset ──
+      await _materializeAsset(_wmAsset, wmPath);
+
+      // ── 4. Compose the MP4 — MANDATORY watermark, encoder fallback chain ──
+      double? durationSec;
+      try {
+        final session = await FFprobeKit.getMediaInformation(audioPath);
+        final d = session.getMediaInformation()?.getDuration();
+        if (d != null) durationSec = double.tryParse(d);
+      } catch (_) {
+        durationSec = null; // fall back to indeterminate compose progress
+      }
+
+      final username = _sanitizeUsername(post.authorUsername ?? post.authorName);
+      bool burned = false;
+      Object? lastError;
+      for (final encoder in const ['libopenh264', 'libx264', 'mpeg4']) {
+        try {
+          if (await _composeAudioVideo(
+            bgPath: bgPath,
+            audioPath: audioPath,
+            wmPath: wmPath,
+            outPath: outPath,
+            encoder: encoder,
+            durationSec: durationSec,
+            username: username,
+            onProgress: (p) => report(p, ReelDownloadPhase.watermarking),
+          )) {
+            burned = true;
+            break;
+          }
+          print('AudioVideoDownload: encoder $encoder failed, trying next…');
+        } catch (e) {
+          lastError = e;
+          print('AudioVideoDownload: encoder $encoder threw $e');
+        }
+        final partial = File(outPath);
+        if (partial.existsSync()) partial.deleteSync();
+      }
+      if (!burned && username != null) {
+        // One retry WITHOUT the username text (drawtext/fonts can fail on
+        // some devices) — the Shabdika watermark alone still burns in.
+        print('AudioVideoDownload: retrying compose without username');
+        for (final encoder in const ['libopenh264', 'libx264', 'mpeg4']) {
+          try {
+            if (await _composeAudioVideo(
+              bgPath: bgPath,
+              audioPath: audioPath,
+              wmPath: wmPath,
+              outPath: outPath,
+              encoder: encoder,
+              durationSec: durationSec,
+              username: null,
+              onProgress: (p) => report(p, ReelDownloadPhase.watermarking),
+            )) {
+              burned = true;
+              break;
+            }
+          } catch (e) {
+            lastError = e;
+          }
+          final partial = File(outPath);
+          if (partial.existsSync()) partial.deleteSync();
+        }
+      }
+      if (!burned) {
+        final detail = lastError?.toString() ?? 'all encoders failed';
+        final short = detail.length > 90 ? detail.substring(0, 90) : detail;
+        throw ReelDownloadException(
+            "Couldn't create the video from this audio — please try again ($short)");
+      }
+      report(0.92, ReelDownloadPhase.watermarking);
+
+      // ── 5. Save to the device gallery ──
+      report(0.94, ReelDownloadPhase.saving);
+      try {
+        await Gal.putVideo(outPath, album: albumName);
+      } on GalException catch (e) {
+        throw ReelDownloadException(_galMessage(e));
+      } catch (e) {
+        print('AudioVideoDownload: Gal.putVideo failed: $e');
+        throw ReelDownloadException('Could not save to your gallery');
+      }
+      report(1.0, ReelDownloadPhase.saving);
+    } on ReelDownloadException {
+      rethrow;
+    } catch (e) {
+      print('AudioVideoDownload: failed: $e');
+      throw ReelDownloadException('Download failed — please try again');
+    } finally {
+      for (final p in [audioPath, bgPath, wmPath, outPath]) {
+        try {
+          final f = File(p);
+          if (f.existsSync()) f.deleteSync();
+        } catch (_) {}
+      }
+    }
+  }
+
+  /// Streams [url] to [path] with optional byte-accurate progress.
+  Future<void> _downloadToFile(
+    String url,
+    String path, {
+    void Function(double fraction)? onProgress,
+  }) async {
+    final client = http.Client();
+    try {
+      final req = http.Request('GET', Uri.parse(url));
+      final resp =
+          await client.send(req).timeout(const Duration(minutes: 5));
+      if (resp.statusCode != 200) {
+        throw ReelDownloadException('Download failed (HTTP ${resp.statusCode})');
+      }
+      final total = resp.contentLength ?? -1;
+      final sink = File(path).openWrite();
+      int received = 0;
+      var lastEmit = DateTime.now();
+      try {
+        await for (final chunk in resp.stream) {
+          sink.add(chunk);
+          received += chunk.length;
+          if (onProgress != null) {
+            final now = DateTime.now();
+            if (total > 0) {
+              if (now.isAfter(lastEmit.add(const Duration(milliseconds: 150)))) {
+                lastEmit = now;
+                onProgress(received / total);
+              }
+            } else if (now
+                .isAfter(lastEmit.add(const Duration(milliseconds: 400)))) {
+              lastEmit = now;
+              onProgress(-1);
+            }
+          }
+        }
+        await sink.flush();
+        await sink.close();
+      } catch (e) {
+        try {
+          await sink.close();
+        } catch (_) {}
+        rethrow;
+      }
+    } finally {
+      client.close();
+    }
+  }
+
+  /// Copies a bundled asset to a real file on disk.
+  Future<void> _materializeAsset(String asset, String destPath) async {
+    final data = await rootBundle.load(asset);
+    await File(destPath).writeAsBytes(
+      data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+      flush: true,
+    );
+  }
+
+  /// Composes the audio-post MP4 with [encoder]; true when the output file
+  /// is valid. The background image (cover or Shabdika logo) is the static
+  /// video, the audio is the soundtrack, and the watermark/username branding
+  /// is IDENTICAL to the Byte download burn (same filter expressions).
+  Future<bool> _composeAudioVideo({
+    required String bgPath,
+    required String audioPath,
+    required String wmPath,
+    required String outPath,
+    required String encoder,
+    required double? durationSec,
+    required String? username,
+    required void Function(double progress) onProgress,
+  }) async {
+    final usernameFilter = username != null && username.isNotEmpty
+        ? ";[v1]drawtext=fontfile=/system/fonts/Roboto-Regular.ttf:"
+            "text='@$username':fontcolor=white@0.88:fontsize=h/32:"
+            "x=w-tw-28:y=H-th-40:shadowx=2:shadowy=2:"
+            "shadowcolor=black@0.45[vout]"
+        : ';[v1]null[vout]';
+
+    final cmd = '-y -loop 1 -i "$bgPath" -i "$audioPath" -i "$wmPath" '
+        '-filter_complex '
+        '"[0:v]scale=720:1280:force_original_aspect_ratio=decrease:'
+        'force_divisible_by=2,pad=720:1280:(ow-iw)/2:(oh-ih)/2:color=0x1D1026,'
+        'setsar=1,fps=30[bg];'
+        '[2:v]scale=iw*0.26:-1[wm];'
+        '[bg][wm]overlay=x=28+6*sin(t*2*PI/4.4):'
+        'y=H-h-44-12*abs(sin(t*2*PI/3.4)):format=auto[v1]$usernameFilter" '
+        '-map "[vout]" -map 1:a '
+        '-c:v $encoder -b:v 2500k -pix_fmt yuv420p '
+        '-c:a aac -b:a 160k -ar 44100 '
+        '-movflags +faststart -shortest "$outPath"';
+
+    final done = Completer<bool>();
+    await FFmpegKit.executeAsync(
+      cmd,
+      (session) async {
+        if (done.isCompleted) return;
+        try {
+          final rc = await session.getReturnCode();
+          final ok = ReturnCode.isSuccess(rc);
+          if (ok) {
+            final out = File(outPath);
+            done.complete(out.existsSync() && out.lengthSync() > 2048);
+          } else {
+            done.complete(false);
+          }
+        } catch (e) {
+          done.complete(false);
+        }
+      },
+      null,
+      (Statistics stats) {
+        if (durationSec == null || durationSec <= 0) return;
+        final processed = stats.getTime() / 1000.0;
+        final frac = (processed / durationSec).clamp(0.0, 1.0);
+        onProgress(0.70 + 0.22 * frac);
+      },
+    );
+    return done.future.timeout(
+      const Duration(minutes: 8),
+      onTimeout: () => false,
+    );
   }
 
   /// Burns the watermark with [encoder]; true when the output file is valid.

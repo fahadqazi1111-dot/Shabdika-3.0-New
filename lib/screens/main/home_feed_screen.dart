@@ -2070,7 +2070,8 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
                                   if (post.title != null && post.title!.isNotEmpty) ...[
                                     Text(
                                       post.title!.toUpperCase(),
-                                      textAlign: TextAlign.center,
+                                      textAlign: _postTextAlign(post),
+                                      textDirection: _postTextDirection(post),
                                       style: _getPostStyle(post).copyWith(
                                         fontSize: 18,
                                         fontWeight: FontWeight.bold,
@@ -2087,7 +2088,8 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
                                       child: (post.content?.length ?? 0) > 200
                                           ? Text(
                                               "${post.content!.substring(0, 200)}...",
-                                              textAlign: TextAlign.center,
+                                              textAlign: _postTextAlign(post),
+                                              textDirection: _postTextDirection(post),
                                               style: _getPostStyle(post).copyWith(
                                                 color: _resolvePostTextColor(post, hasImage),
                                                 fontSize: 16,
@@ -2096,7 +2098,8 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
                                             )
                                           : Text(
                                               post.content ?? "",
-                                              textAlign: TextAlign.center,
+                                              textAlign: _postTextAlign(post),
+                                              textDirection: _postTextDirection(post),
                                               style: _getPostStyle(post).copyWith(
                                                 color: _resolvePostTextColor(post, hasImage),
                                                 fontSize: 16,
@@ -2539,8 +2542,54 @@ Key? key, List<PostModel> reposters = const [], bool showSuggestedBadge = false}
       case 'Roboto': return GoogleFonts.roboto(fontSize: 16, color: AppConstants.inkColor, height: 1.6);
       case 'Lora': return GoogleFonts.lora(fontSize: 17, color: AppConstants.inkColor, height: height);
       case 'Oswald': return GoogleFonts.oswald(fontSize: 16, color: AppConstants.inkColor, height: 1.5);
+      // Shabdika 3.0 — Hindi (Devanagari) fonts.
+      case 'Hind': return GoogleFonts.hind(fontSize: 16, color: AppConstants.inkColor, height: height);
+      case 'Mukta': return GoogleFonts.mukta(fontSize: 16, color: AppConstants.inkColor, height: height);
+      case 'Noto Sans Devanagari': return GoogleFonts.notoSansDevanagari(fontSize: 16, color: AppConstants.inkColor, height: height);
+      case 'Rozha One': return GoogleFonts.rozhaOne(fontSize: 18+2, color: AppConstants.inkColor, height: height);
+      case 'Kalam': return GoogleFonts.kalam(fontSize: 16, color: AppConstants.inkColor, height: height);
       default: return GoogleFonts.dmSans(fontSize: 16, color: AppConstants.inkColor, height: height);
     }
+  }
+
+  // ── Shabdika 3.0 — alignment + RTL rendering (feed cards) ─────────────
+
+  /// Posts render with the alignment saved in the writing editor;
+  /// posts without a value keep the original centered look.
+  TextAlign _postTextAlign(PostModel post) {
+    switch (post.textAlign) {
+      case 'left':
+        return TextAlign.left;
+      case 'right':
+        return TextAlign.right;
+      default:
+        return TextAlign.center;
+    }
+  }
+
+  /// Urdu (Arabic-script) posts render right-to-left.
+  TextDirection? _postTextDirection(PostModel post) {
+    if (post.textAlign == 'right' && _isArabicScript(post.content ?? '')) {
+      return TextDirection.rtl;
+    }
+    return null;
+  }
+
+  static bool _isArabicScript(String text) {
+    var arabic = 0;
+    var total = 0;
+    for (final rune in text.runes) {
+      if (rune == 0x20 || rune == 0x0A || rune == 0x09 || rune == 0x0D) continue;
+      if (rune >= 0x30 && rune <= 0x39) continue;
+      total++;
+      if ((rune >= 0x0600 && rune <= 0x06FF) ||
+          (rune >= 0x0750 && rune <= 0x077F) ||
+          (rune >= 0xFB50 && rune <= 0xFDFF) ||
+          (rune >= 0xFE70 && rune <= 0xFEFF)) {
+        arabic++;
+      }
+    }
+    return total > 0 && arabic * 2 >= total;
   }
 
   Color _parsePostBgColor(String? value) {

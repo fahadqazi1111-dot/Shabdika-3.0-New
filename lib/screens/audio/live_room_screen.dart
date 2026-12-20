@@ -81,6 +81,9 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
 
   // Drives all admin-privilege checks in this screen.
   bool _isAppAdmin = false;
+  // Moderator support: 'admin' | 'moderator' | 'writer' — used to word the
+  // host notice correctly when an admin OR moderator ends a live room.
+  String _myRole = 'writer';
 
   // PRD §12 — an app admin entering a room they did not create picks where
   // they sit before the join is finalized: true = Speaker Stage (hot seat),
@@ -289,7 +292,10 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     final user = await _supabaseService.getUserProfile(widget.userId);
     if (!mounted) return;
     setState(() {
-      _isAppAdmin = user?.role == 'admin';
+      _myRole = user?.role ?? 'writer';
+      // Moderators get every in-room admin power (stage management,
+      // force-end flow, host moderation panel).
+      _isAppAdmin = user?.role == 'admin' || user?.isModerator == true;
     });
     // Details-visibility fix (revision 5): an app admin entering someone
     // else's room via NORMAL entry must appear in the room's Details list
@@ -2062,7 +2068,8 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     final hostUid = cachedRoom?.hostUid;
 
     // 1) Delete the room permanently and notify the host of the end + reason.
-    final hostNotice = "An admin ended your live room. Reason: $reason";
+    final actorLabel = _myRole == 'admin' ? 'An admin' : 'A moderator';
+    final hostNotice = "$actorLabel ended your live room. Reason: $reason";
     if (mounted) setState(() => _isEndingRoom = true);
     if (mounted) {
       Navigator.pushNamedAndRemoveUntil(context, '/main', (route) => false);

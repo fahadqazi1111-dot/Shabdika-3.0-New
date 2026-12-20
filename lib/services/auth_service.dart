@@ -40,6 +40,14 @@ class AuthService {
   /// Fetches the lightweight profile from public.users by email.
   /// Called automatically after every sign-in.
   Future<void> loadProfile() async {
+    // Shabdika 3.0 — WRONG-USER COMMENT FIX: drop the previous identity
+    // BEFORE fetching the new one. A failed/throwing fetch used to leave the
+    // PREVIOUS user's profile in place, so after an account switch every
+    // comment written on the device was saved (and shown to everyone) under
+    // that stale user's name + avatar. From here on a failed load means
+    // "unknown identity" (currentUid falls back to the Supabase auth uid).
+    _profile = null;
+    profileNotifier.value = null;
     final email = _sb.auth.currentUser?.email;
     if (email == null) { _profile = null; return; }
     try {

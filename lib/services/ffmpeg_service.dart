@@ -95,6 +95,29 @@ class FFmpegService {
     }
   }
 
+  /// Shabdika 3.0 — TRUE when [path] really contains a video stream,
+  /// FALSE when it does not, NULL when the probe itself failed (callers then
+  /// fall back to the camera flag they already have).
+  ///
+  /// The recording merge used to trust each host's "camera was on" flag.
+  /// A clip recorded while the camera was off (or that Zego wrote without
+  /// usable video) was still treated as a video input — the grid merge then
+  /// failed and the recording fell back to a single host, so one
+  /// participant's video silently vanished. Probing the FILE makes the
+  /// merge layout always match reality, in both directions.
+  Future<bool?> hasVideoStream(String path) async {
+    try {
+      final session = await FFprobeKit.getMediaInformation(path);
+      final info = await session.getMediaInformation();
+      final streams = info?.getStreams();
+      if (streams == null) return null;
+      return streams.any((s) => s.getType() == 'video');
+    } catch (e) {
+      print('FFmpeg: hasVideoStream probe failed: $e');
+      return null;
+    }
+  }
+
   /// Merges the per-host clips of one live session into the final grid video.
   ///
   /// Layout mirrors the live room exactly:
@@ -158,9 +181,17 @@ class FFmpegService {
         final c = chunks[i];
         final off = c.offsetSec < 0 ? 0.0 : c.offsetSec;
         if (!c.audioOnly) {
+          // Shabdika 3.0 green-line fix: `force_divisible_by=2` guarantees
+          // EVEN intermediate dimensions (a source like 1280x720 scaled into
+          // a 720x640 cell lands at 720x405 — an odd height that yuv420p
+          // cannot represent cleanly; the broken chroma shows up as the
+          // infamous green line on many decoders while others tolerate it).
+          // `format=yuv420p` also normalizes full-range yuvj420p captures
+          // before the heavy filters run.
           chains.add(
-              '[$i:v]scale=$cellW:$cellH:force_original_aspect_ratio=decrease,'
-              'pad=$cellW:$cellH:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=15,'
+              '[$i:v]scale=$cellW:$cellH:force_original_aspect_ratio=decrease:force_divisible_by=2,'
+              'pad=$cellW:$cellH:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,'
+              'fps=15,'
               'tpad=start_mode=add:start_duration=$off,'
               'tpad=stop_mode=clone:stop_duration=7200,'
               'setpts=PTS-STARTPTS[v$vIdx]');
@@ -307,7 +338,11 @@ class FFmpegService {
         '-c:v mpeg4 -b:v 1400k',
       ];
       for (final enc in attempts) {
+        // Shabdika 3.0 green-line fix — even dimensions + yuv420p on the
+        // re-encode path: a re-encode is the only chance to normalize a raw
+        // capture whose stride/geometry confuses decoders.
         final command = '-y -ss 0 -i "$inputPath" -t $seconds '
+            '-vf "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p" '
             '$enc -c:a aac -b:a 96k '
             '-movflags +faststart "$outputPath"';
         if (await _runSession(command, const Duration(minutes: 6)) &&

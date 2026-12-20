@@ -189,7 +189,8 @@ class SocialPostContent extends StatelessWidget {
                 if (post.title != null && post.title!.isNotEmpty) ...[
                   Text(
                     post.title!.toUpperCase(),
-                    textAlign: TextAlign.center,
+                    textAlign: _postTextAlign,
+                    textDirection: _postTextDirection,
                     style: _getPostStyle(post.fontStyle, isDetailView, textColor).copyWith(
                       fontSize: isDetailView ? 22 : 18,
                       fontWeight: FontWeight.bold,
@@ -205,7 +206,8 @@ class SocialPostContent extends StatelessWidget {
                 if (isDetailView)
                   Text(
                     post.content ?? "",
-                    textAlign: TextAlign.center,
+                    textAlign: _postTextAlign,
+                    textDirection: _postTextDirection,
                     style: _getPostStyle(post.fontStyle, isDetailView, textColor),
                   )
                 else
@@ -214,13 +216,15 @@ class SocialPostContent extends StatelessWidget {
                       child: isFeed && (post.content?.length ?? 0) > 200
                           ? Text(
                               "${post.content!.substring(0, 200)}...",
-                              textAlign: TextAlign.center,
+                              textAlign: _postTextAlign,
+                              textDirection: _postTextDirection,
                               style: _getPostStyle(post.fontStyle, isDetailView, textColor),
                             )
                           : SingleChildScrollView(
                               child: Text(
                                 post.content ?? "",
-                                textAlign: TextAlign.center,
+                                textAlign: _postTextAlign,
+                                textDirection: _postTextDirection,
                                 style: _getPostStyle(post.fontStyle, isDetailView, textColor),
                               ),
                             ),
@@ -301,8 +305,56 @@ class SocialPostContent extends StatelessWidget {
       case 'Roboto': return GoogleFonts.roboto(fontSize: baseSize, color: color, height: height);
       case 'Lora': return GoogleFonts.lora(fontSize: baseSize + 1, color: color, height: height);
       case 'Oswald': return GoogleFonts.oswald(fontSize: baseSize, color: color, height: height);
+      // Shabdika 3.0 — Hindi (Devanagari) fonts.
+      case 'Hind': return GoogleFonts.hind(fontSize: baseSize, color: color, height: height);
+      case 'Mukta': return GoogleFonts.mukta(fontSize: baseSize, color: color, height: height);
+      case 'Noto Sans Devanagari': return GoogleFonts.notoSansDevanagari(fontSize: baseSize, color: color, height: height);
+      case 'Rozha One': return GoogleFonts.rozhaOne(fontSize: baseSize + 2, color: color, height: height);
+      case 'Kalam': return GoogleFonts.kalam(fontSize: baseSize, color: color, height: height);
       default: return GoogleFonts.dmSans(fontSize: baseSize, color: color, height: height);
     }
+  }
+
+  // ── Shabdika 3.0 — alignment + RTL rendering ──────────────────────────
+
+  /// Renders the post with the alignment saved in the writing editor
+  /// (posts.text_align). Posts without a saved value keep the original
+  /// centered look.
+  TextAlign get _postTextAlign {
+    switch (post.textAlign) {
+      case 'left':
+        return TextAlign.left;
+      case 'right':
+        return TextAlign.right;
+      default:
+        return TextAlign.center;
+    }
+  }
+
+  /// Urdu (Arabic-script) posts render right-to-left so bidi text shapes
+  /// correctly; everything else keeps the inherited direction.
+  TextDirection? get _postTextDirection {
+    if (post.textAlign == 'right' && _isArabicScript(post.content ?? '')) {
+      return TextDirection.rtl;
+    }
+    return null;
+  }
+
+  static bool _isArabicScript(String text) {
+    var arabic = 0;
+    var total = 0;
+    for (final rune in text.runes) {
+      if (rune == 0x20 || rune == 0x0A || rune == 0x09 || rune == 0x0D) continue;
+      if (rune >= 0x30 && rune <= 0x39) continue;
+      total++;
+      if ((rune >= 0x0600 && rune <= 0x06FF) ||
+          (rune >= 0x0750 && rune <= 0x077F) ||
+          (rune >= 0xFB50 && rune <= 0xFDFF) ||
+          (rune >= 0xFE70 && rune <= 0xFEFF)) {
+        arabic++;
+      }
+    }
+    return total > 0 && arabic * 2 >= total;
   }
 
 }

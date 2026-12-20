@@ -22,6 +22,12 @@ class PostModel {
   final bool isPublic;
   final String? coverImageUrl;
   final String? fontStyle;
+
+  /// Shabdika 3.0 — text alignment chosen in the writing editor
+  /// ('left' | 'center' | 'right'), stored as posts.text_align. Urdu
+  /// (Arabic-script) posts auto-select 'right' in the editor; existing posts
+  /// without a value keep rendering centered, exactly as before.
+  final String? textAlign;
   final String? backgroundMusicUrl;
   final bool isFeatured;
   final bool isEvergreen;
@@ -105,6 +111,7 @@ class PostModel {
     this.isPublic = true,
     this.coverImageUrl,
     this.fontStyle,
+    this.textAlign,
     this.backgroundMusicUrl,
     this.isFeatured = false,
     this.isEvergreen = false,
@@ -167,6 +174,7 @@ class PostModel {
     bool? isPublic,
     String? coverImageUrl,
     String? fontStyle,
+    String? textAlign,
     String? backgroundMusicUrl,
     bool? isFeatured,
     bool? isEvergreen,
@@ -225,6 +233,7 @@ class PostModel {
       isPublic: isPublic ?? this.isPublic,
       coverImageUrl: coverImageUrl ?? this.coverImageUrl,
       fontStyle: fontStyle ?? this.fontStyle,
+      textAlign: textAlign ?? this.textAlign,
       backgroundMusicUrl: backgroundMusicUrl ?? this.backgroundMusicUrl,
       isFeatured: isFeatured ?? this.isFeatured,
       isEvergreen: isEvergreen ?? this.isEvergreen,
@@ -286,6 +295,7 @@ class PostModel {
       isPublic: data['is_public'] ?? true,
       coverImageUrl: data['cover_image_url'] ?? data['image_url'],
       fontStyle: data['font_style'],
+      textAlign: data['text_align'],
       backgroundMusicUrl: data['background_music_url'],
       isFeatured: data['is_featured'] ?? false,
       isEvergreen: data['is_evergreen'] ?? false,
@@ -343,6 +353,7 @@ class PostModel {
       'is_public': isPublic,
       'cover_image_url': coverImageUrl,
       'font_style': fontStyle,
+      'text_align': textAlign,
       'background_music_url': backgroundMusicUrl,
       'is_featured': isFeatured,
       'is_evergreen': isEvergreen,
@@ -393,6 +404,7 @@ class PostModel {
       'is_public': isPublic,
       'cover_image_url': coverImageUrl,
       'font_style': fontStyle,
+      'text_align': textAlign,
       'background_music_url': backgroundMusicUrl,
       'is_featured': isFeatured,
       'is_evergreen': isEvergreen,

@@ -52,6 +52,14 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
   bool _isListening = false;
   bool _isHindiMode = false;
   String _selectedFont = 'DM Sans';
+  // Shabdika 3.0 — text alignment for the piece ('left' | 'center' | 'right'),
+  // picked in the toolbar next to the font dropdown and saved with the post
+  // (posts.text_align). Defaults to center — existing posts render centered.
+  String _selectedAlign = 'center';
+  // Urdu keyboard input auto-switches to right alignment (RTL). Once the
+  // writer manually picks an alignment, the manual choice wins until the
+  // text is cleared again.
+  bool _alignManuallySet = false;
   late String _selectedCategory;
   bool _isPublic = true;
   Timer? _debounceTimer;
@@ -122,7 +130,20 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
     Color(0xFF4A4A4A), // Graphite
   ];
 
-  final List<String> _fonts = ['DM Sans', 'Playfair Display', 'Roboto', 'Lora', 'Oswald'];
+  final List<String> _fonts = [
+    'DM Sans',
+    'Playfair Display',
+    'Roboto',
+    'Lora',
+    'Oswald',
+    // Shabdika 3.0 — Hindi (Devanagari) fonts, rendered in their own script
+    // instead of the OS fallback (same picker pattern as the Latin fonts).
+    'Hind',
+    'Mukta',
+    'Noto Sans Devanagari',
+    'Rozha One',
+    'Kalam',
+  ];
   final List<String> _categories = AppConstants.categories.where((c) => c != 'Audio').toList();
 
   @override
@@ -135,6 +156,8 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
       _contentController.text = widget.draft!.content ?? '';
       _selectedCategory = widget.draft!.category;
       _selectedFont = widget.draft!.fontStyle ?? 'DM Sans';
+      _selectedAlign = widget.draft!.textAlign ?? 'center';
+      if (_selectedAlign != 'center') _alignManuallySet = true;
       _isPublic = widget.draft!.isPublic;
       // Task 68 — restore the saved text color on draft edit.
       if (widget.draft!.textColor != null && widget.draft!.textColor!.isNotEmpty) {
@@ -408,6 +431,10 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
     if (_isHindiMode) {
       _transliterateActiveWord(_contentController);
     }
+    // Shabdika 3.0 — Urdu keyboard support: Arabic-script (Urdu) input
+    // automatically switches the editor to right alignment (RTL). A manual
+    // alignment pick always wins until the text is cleared again.
+    _autoAlignForScript(val);
     // Task 64 — mention picker check for the body (same lag-free contract:
     // only rebuilds when the suggestion strip opens/closes).
     _checkMention(_contentController);
@@ -417,6 +444,121 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
 
     // Removed auto-draft saving timer to prevent spam and ensure 
     // only user-submitted drafts are saved.
+  }
+
+  // ── Shabdika 3.0 — text alignment + Urdu RTL ────────────────────────────
+
+  /// The alignment currently applied to the editor body and the preview.
+  TextAlign get _editorTextAlign {
+    switch (_selectedAlign) {
+      case 'left':
+        return TextAlign.left;
+      case 'right':
+        return TextAlign.right;
+      default:
+        return TextAlign.center;
+    }
+  }
+
+  /// RTL direction for Urdu (Arabic-script) content that is right-aligned.
+  /// Left/center-aligned text keeps the inherited direction.
+  TextDirection? get _editorTextDirection {
+    if (_selectedAlign == 'right' && _isArabicScript(_contentController.text)) {
+      return TextDirection.rtl;
+    }
+    return null;
+  }
+
+  /// Auto-switches to right alignment when the writer types Urdu
+  /// (Arabic-script) characters — [manual changes always win] until the
+  /// text is cleared, exactly per the requirement.
+  void _autoAlignForScript(String text) {
+    if (_alignManuallySet) return;
+    if (text.trim().isEmpty) {
+      if (_selectedAlign != 'center') {
+        setState(() {
+          _selectedAlign = 'center';
+          _alignManuallySet = false;
+        });
+      }
+      return;
+    }
+    if (_isArabicScript(text) && _selectedAlign != 'right') {
+      setState(() => _selectedAlign = 'right');
+    }
+  }
+
+  /// True when at least half of the meaningful characters are from the
+  /// Arabic script (Urdu/Arabic/Persian, incl. presentation forms).
+  static bool _isArabicScript(String text) {
+    var arabic = 0;
+    var total = 0;
+    for (final rune in text.runes) {
+      // Skip whitespace, digits and line breaks — they say nothing about
+      // the script and would dilute the ratio on short lines.
+      if (rune == 0x20 || rune == 0x0A || rune == 0x09 || rune == 0x0D) continue;
+      if (rune >= 0x30 && rune <= 0x39) continue;
+      total++;
+      if ((rune >= 0x0600 && rune <= 0x06FF) ||
+          (rune >= 0x0750 && rune <= 0x077F) ||
+          (rune >= 0xFB50 && rune <= 0xFDFF) ||
+          (rune >= 0xFE70 && rune <= 0xFEFF)) {
+        arabic++;
+      }
+    }
+    return total > 0 && arabic * 2 >= total;
+  }
+
+  /// Left / Center / Right alignment picker — sits next to the font dropdown
+  /// in the toolbar. Tapping any option is a MANUAL choice (auto-RTL stops
+  /// overriding it until the text is cleared).
+  Widget _buildAlignPicker(AppColors col) {
+    Widget opt(String value, IconData icon) {
+      final selected = _selectedAlign == value;
+      return GestureDetector(
+        onTap: () => setState(() {
+          _selectedAlign = value;
+          _alignManuallySet = true;
+        }),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 7),
+          decoration: BoxDecoration(
+            color: selected
+                ? AppConstants.goldColor.withOpacity(0.16)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: selected
+                  ? AppConstants.goldColor.withOpacity(0.55)
+                  : Colors.transparent,
+            ),
+          ),
+          child: Icon(
+            icon,
+            size: 18,
+            color: selected ? AppConstants.goldColor : col.muted,
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      decoration: BoxDecoration(
+        border: Border.all(color: col.border),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          opt('left', Icons.format_align_left_rounded),
+          const SizedBox(width: 2),
+          opt('center', Icons.format_align_center_rounded),
+          const SizedBox(width: 2),
+          opt('right', Icons.format_align_right_rounded),
+        ],
+      ),
+    );
   }
 
   void _transliterateActiveWord(TextEditingController controller) {
@@ -514,6 +656,7 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
       content: content,
       category: _selectedCategory,
       fontStyle: _selectedFont,
+      textAlign: _selectedAlign,
       backgroundColor: _backgroundColor,
       textColor: _textColorHex(),
       coverImageUrl: bgImageUrl,
@@ -694,7 +837,8 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
                               if (finalPost.title != null && finalPost.title!.isNotEmpty) ...[
                                 Text(
                                   finalPost.title!.toUpperCase(),
-                                  textAlign: TextAlign.center,
+                                  textAlign: _editorTextAlign,
+                                  textDirection: _editorTextDirection,
                                   style: _getPostStyle(finalPost.fontStyle, true, textColor).copyWith(
                                     fontSize: 22,
                                     fontWeight: FontWeight.bold,
@@ -707,7 +851,8 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
                                 child: Center(
                                   child: Text(
                                     finalPost.content ?? "",
-                                    textAlign: TextAlign.center,
+                                    textAlign: _editorTextAlign,
+                                    textDirection: _editorTextDirection,
                                     style: _getPostStyle(finalPost.fontStyle, false, textColor).copyWith(fontSize: 16, height: 1.8),
                                   ),
                                 ),
@@ -835,6 +980,7 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
       content: content,
       category: _selectedCategory,
       fontStyle: _selectedFont,
+      textAlign: _selectedAlign,
       status: status,
       isPublic: isPublic,
       createdAt: DateTime.now(),
@@ -871,6 +1017,12 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
       case 'Roboto': return GoogleFonts.roboto(fontSize: _fontSize, color: textColor, height: 1.6);
       case 'Lora': return GoogleFonts.lora(fontSize: _fontSize, color: textColor, height: 1.8);
       case 'Oswald': return GoogleFonts.oswald(fontSize: _fontSize, color: textColor, height: 1.5);
+      // Shabdika 3.0 — Hindi (Devanagari) fonts.
+      case 'Hind': return GoogleFonts.hind(fontSize: _fontSize, color: textColor, height: 1.8);
+      case 'Mukta': return GoogleFonts.mukta(fontSize: _fontSize, color: textColor, height: 1.8);
+      case 'Noto Sans Devanagari': return GoogleFonts.notoSansDevanagari(fontSize: _fontSize, color: textColor, height: 1.8);
+      case 'Rozha One': return GoogleFonts.rozhaOne(fontSize: _fontSize, color: textColor, height: 1.8);
+      case 'Kalam': return GoogleFonts.kalam(fontSize: _fontSize, color: textColor, height: 1.8);
       default: return GoogleFonts.dmSans(fontSize: _fontSize, color: textColor, height: 1.8);
     }
   }
@@ -923,6 +1075,8 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
                     _buildToolbarDropdown(_categories, _selectedCategory, (val) => setState(() => _selectedCategory = val!)),
                     const SizedBox(width: 12),
                     _buildToolbarDropdown(_fonts, _selectedFont, (val) => setState(() => _selectedFont = val!)),
+                    const SizedBox(width: 12),
+                    _buildAlignPicker(col),
                     const SizedBox(width: 16),
                     _buildFontSizePicker(),
                   ],
@@ -1179,6 +1333,10 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
                       maxLines: null,
                       onChanged: _onContentChanged,
                       keyboardType: TextInputType.multiline,
+                      // Shabdika 3.0 — writer-chosen alignment (and RTL
+                      // direction for Urdu keyboard input) applied live.
+                      textAlign: _editorTextAlign,
+                      textDirection: _editorTextDirection,
                       style: _getEditorStyle(),
                       decoration: InputDecoration(
                         hintText: "Let the words flow like ink on paper...",
@@ -1401,6 +1559,17 @@ class _PoetryEditorScreenState extends State<PoetryEditorScreen> {
             fontSize: baseSize + 1, color: color, height: height);
       case 'Oswald':
         return GoogleFonts.oswald(fontSize: baseSize, color: color, height: height);
+      // Shabdika 3.0 — Hindi (Devanagari) fonts.
+      case 'Hind':
+        return GoogleFonts.hind(fontSize: baseSize, color: color, height: height);
+      case 'Mukta':
+        return GoogleFonts.mukta(fontSize: baseSize, color: color, height: height);
+      case 'Noto Sans Devanagari':
+        return GoogleFonts.notoSansDevanagari(fontSize: baseSize, color: color, height: height);
+      case 'Rozha One':
+        return GoogleFonts.rozhaOne(fontSize: baseSize + 2, color: color, height: height);
+      case 'Kalam':
+        return GoogleFonts.kalam(fontSize: baseSize, color: color, height: height);
       default:
         return GoogleFonts.dmSans(fontSize: baseSize, color: color, height: height);
     }

@@ -1313,9 +1313,14 @@ class _CaptionFontPickerSheet extends StatelessWidget {
   final String previewText;
   const _CaptionFontPickerSheet({required this.current, required this.previewText});
 
-  String get _sample {
+  /// Per-font preview text: Hindi (Devanagari) fonts preview in their own
+  /// script; when the writer already typed something it is shown as-is.
+  String sampleFor(String fontName) {
     final t = previewText.trim();
     if (t.isNotEmpty) return t.length > 48 ? '${t.substring(0, 48)}…' : t;
+    if (AppFontController.devanagariFonts.contains(fontName)) {
+      return 'अपने दिल से लिखें…';
+    }
     return 'Likhein apna dil se…';
   }
 
@@ -1400,7 +1405,7 @@ class _CaptionFontPickerSheet extends StatelessWidget {
                               ),
                               const SizedBox(height: 3),
                               Text(
-                                _sample,
+                                sampleFor(fontName),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: AppFontController.resolveFont(

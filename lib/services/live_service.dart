@@ -936,6 +936,12 @@ class LiveService {
         debugPrint('submitMyChunk: no usable clip on this device');
         return storagePaths;
       }
+      // Shabdika 3.0 — probe the FILE for a real video stream instead of
+      // trusting the camera toggle. A clip captured with the camera toggled
+      // on mid-recording (or off) registers with the truth so the grid merge
+      // always includes every host's video correctly.
+      final probeHasVideo = await FFmpegService().hasVideoStream(file.path);
+      final audioOnly = probeHasVideo == null ? !cameraOn : !probeHasVideo;
       final cfg = await loadConfig();
       final fullSeconds =
           await FFmpegService().probeDurationSeconds(file.path);
@@ -988,9 +994,10 @@ class LiveService {
             durationSeconds: keepSeconds,
             fileUrl: keepUrl,
             fileSize: keepSize,
-            audioOnly: !cameraOn,
+            audioOnly: audioOnly,
           );
-          debugPrint('submitMyChunk: in-app clip registered ($keepSeconds s)');
+          debugPrint('submitMyChunk: in-app clip registered ($keepSeconds s, '
+              'video=${!audioOnly})');
         } catch (e) {
           debugPrint('submitMyChunk: in-app clip upload failed: $e');
         }
@@ -1008,7 +1015,7 @@ class LiveService {
             durationSeconds: keepSeconds > 0 ? keepSeconds : fullSeconds,
             fileUrl: keepUrl ?? '',
             fileSize: keepSize,
-            audioOnly: !cameraOn,
+            audioOnly: audioOnly,
             fullFileUrl: fullUrl,
             fullDurationSeconds: fullSeconds,
           );
@@ -1185,6 +1192,22 @@ class LiveService {
       }
       if (maxSpan > 0 && maxSpan < keepSeconds) keepSeconds = maxSpan;
 
+      // Shabdika 3.0 — probe every downloaded clip for a REAL video stream so
+      // the merge layout matches the files, not the registration flags. A
+      // host whose camera came on mid-recording used to be dropped from the
+      // grid (flag said audio-only), and a video-less "video" clip could
+      // break the whole grid merge — both fixed by trusting the file.
+      final clipHasVideo = <bool>[];
+      for (var i = 0; i < usable.length; i++) {
+        final probe = await FFmpegService().hasVideoStream(localPaths[i]);
+        final truth = probe ?? !usable[i].audioOnly;
+        clipHasVideo.add(truth);
+        if (truth == usable[i].audioOnly) {
+          debugPrint('processRecording: clip ${usable[i].name} audioOnly flag '
+              'corrected to ${!truth}');
+        }
+      }
+
       // 3) Produce the final video (40 → 65). One A/V clip → fast stream-copy
       //    trim (no merge) — a single-host session always finishes. Several
       //    clips → grid merge; if that fails, fall back to the main host's
@@ -1196,11 +1219,11 @@ class LiveService {
       // camera's raw bitrate (often 10–20 Mbps), so the file is re-encoded
       // below before upload (see the optimization step after the merge).
       bool mergedIsRawCopy = false;
-      final avIdx = usable.indexWhere((c) => !c.audioOnly);
+      final avIdx = clipHasVideo.indexWhere((hasVideo) => hasVideo);
       LiveRecordingChunk fallbackClip =
           avIdx >= 0 ? usable[avIdx] : usable.first;
 
-      if (usable.length == 1 && !usable.first.audioOnly) {
+      if (usable.length == 1 && clipHasVideo.first) {
         onProgress?.call(40, 'Building your recording…');
         final copied =
             await FFmpegService()
@@ -1217,7 +1240,7 @@ class LiveService {
           inputs.add(LiveChunkInput(
             path: localPaths[i],
             offsetSec: usable[i].offsetMs / 1000.0,
-            audioOnly: usable[i].audioOnly,
+            audioOnly: !clipHasVideo[i],
           ));
         }
         final mergedOk = await FFmpegService().mergeLiveGrid(

@@ -2,9 +2,11 @@
 
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:video_compress/video_compress.dart';
 
 import '../../models/post_model.dart';
@@ -97,9 +99,43 @@ Future<String?> pickReelVideoFromGallery(BuildContext navContext) async {
   );
   if (picked == null) return null;
 
+  // Shabdika 3.0 — iOS fix for "Upload failed after 4 attempts. Path not
+  // found. Cannot open file, path = '/private/var/mobile/…/MED…' (OS Error:
+  // No such file or directory, errno = 2)": the picker hands back a file in
+  // the SYSTEM temp folder which iOS purges as soon as the picker view
+  // controller is torn down (or between sessions) — every later read
+  // (compression, upload, finalize re-mix) then crashes with errno = 2.
+  // Copy the video into the app's DOCUMENTS folder first and run the whole
+  // upload flow against that persistent copy.
+  String sourcePath = picked.path;
+  try {
+    final docs = await getApplicationDocumentsDirectory();
+    final uploadsDir = Directory('${docs.path}/reel_uploads');
+    if (!uploadsDir.existsSync()) uploadsDir.createSync(recursive: true);
+    // Safety valve: remove week-old persistent copies from earlier uploads.
+    final weekAgo = DateTime.now().subtract(const Duration(days: 7));
+    for (final f in uploadsDir.listSync()) {
+      try {
+        if (f is File && f.statSync().modified.isBefore(weekAgo)) {
+          f.deleteSync();
+        }
+      } catch (_) {}
+    }
+    final ext = sourcePath.contains('.')
+        ? sourcePath.substring(sourcePath.lastIndexOf('.'))
+        : '.mp4';
+    final persistentPath =
+        '${uploadsDir.path}/reel_src_${DateTime.now().millisecondsSinceEpoch}$ext';
+    await File(sourcePath).copy(persistentPath);
+    sourcePath = persistentPath;
+  } catch (e) {
+    // Copy failed — keep the original picker path (previous behavior).
+    debugPrint('pickReelVideoFromGallery: persistent copy failed: $e');
+  }
+
   int durationMs = 0;
   try {
-    final info = await VideoCompress.getMediaInfo(picked.path);
+    final info = await VideoCompress.getMediaInfo(sourcePath);
     durationMs = info.duration?.round() ?? 0;
   } catch (_) {
     // Metadata unreadable — fall through; ReelUploadScreen re-validates
@@ -109,7 +145,7 @@ Future<String?> pickReelVideoFromGallery(BuildContext navContext) async {
     if (navContext.mounted) _showReelDurationLimitDialog(navContext);
     return null;
   }
-  return picked.path;
+  return sourcePath;
 }
 
 /// The friendly 120-second-limit message (revision 5).

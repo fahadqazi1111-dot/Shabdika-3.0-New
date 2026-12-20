@@ -134,6 +134,12 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   bool _processingRecording = false;
   int _myOffsetMs = 0;
   bool _myChunkStarted = false;
+
+  // Shabdika 3.0 — whether camera PERMISSION was granted on this device for
+  // this session (independent of the on/off toggle). Drives the local chunk
+  // recorder: an A/V recording keeps gaining video even when the camera is
+  // switched on mid-session, so both hosts always land in the recording.
+  bool _cameraAllowed = true;
   final List<String> _myChunkStoragePaths = [];
 
   bool _ended = false;
@@ -319,7 +325,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     }
     final ok = await LiveChunkRecorder.instance.start(
       sessionId: _session.id,
-      cameraOn: _cameraOn,
+      cameraAllowed: _cameraAllowed,
       offsetSec: _myOffsetMs / 1000.0,
     );
     if (!ok && mounted && _isMainHost) {
@@ -416,10 +422,12 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     setState(() {
       if (cam == CameraPermissionResult.granted) {
         _cameraOn = true;
+        _cameraAllowed = true;
         _cameraHint = null;
       } else {
         // Audio-only hosting: the live continues, video degrades gracefully.
         _cameraOn = false;
+        _cameraAllowed = false;
         _cameraHint =
             'Camera permission is off — your video will be unavailable.';
       }
@@ -457,11 +465,13 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     setState(() {
       if (cam == CameraPermissionResult.granted) {
         _cameraOn = true;
+        _cameraAllowed = true;
         _cameraHint = null;
       } else {
         // Audio-only co-hosting: voice reaches everyone, video degrades to
         // the avatar + camera-off badge (synced to the roster).
         _cameraOn = false;
+        _cameraAllowed = false;
         _cameraHint =
             'Camera permission is off — you are on the stage with audio only.';
       }
@@ -783,6 +793,34 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
         _playingStreams.remove(streamID);
       }
     };
+  }
+
+  // Shabdika 3.0 — front/back camera selection (Zego defaults to front).
+  bool _useFrontCamera = true;
+
+  /// Flips the podcast camera between front and back. Works while publishing
+  /// and while the camera is toggled off — the choice applies to the next
+  /// preview/publish too. The Admin/Gold start gate is untouched (this only
+  /// changes which lens an already-hosting host uses).
+  Future<void> _switchCamera() async {
+    final next = !_useFrontCamera;
+    try {
+      await ZegoExpressEngine.instance.useFrontCamera(next,
+          channel: ZegoPublishChannel.Main);
+      _useFrontCamera = next;
+      // Restart the local preview so the flip is visible immediately.
+      if (_publishing && _cameraOn && _localViewId != null) {
+        try {
+          await ZegoExpressEngine.instance.stopPreview();
+        } catch (_) {}
+        await ZegoExpressEngine.instance.startPreview(
+            canvas: ZegoCanvas(_localViewId!, viewMode: ZegoViewMode.AspectFill));
+        _previewStarted = true;
+      }
+      if (mounted) setState(() {});
+    } catch (e) {
+      debugPrint('switchCamera failed: $e');
+    }
   }
 
   Future<void> _toggleCamera() async {
@@ -1745,6 +1783,26 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
                 ),
               // Camera/mic toggles (publishing hosts).
               if (_publishing) ...[
+                Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: Material(
+                    color: Colors.white.withValues(alpha: 0.16),
+                    shape: const CircleBorder(),
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: _switchCamera,
+                      child: Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: Icon(
+                            _useFrontCamera
+                                ? Icons.flip_camera_ios_outlined
+                                : Icons.flip_camera_android_outlined,
+                            size: 20,
+                            color: Colors.white),
+                      ),
+                    ),
+                  ),
+                ),
                 Padding(
                   padding: const EdgeInsets.only(left: 6),
                   child: Material(

@@ -7,7 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:http/http.dart' as http;
+import '../widgets/reel_download_banner.dart'; // Shabdika 3.0: audio → branded MP4 video download
 import 'package:path_provider/path_provider.dart';
 import '../utils/sound_util.dart';
 import '../utils/constants.dart';
@@ -757,14 +757,13 @@ class _PostDetailBodyState extends State<_PostDetailBody> {
     setState(() => _isDownloading = true);
     try {
       if (_post.type == 'audio' && _post.audioUrl != null) {
-        final response = await http.get(Uri.parse(_post.audioUrl!));
-        final dir = await getTemporaryDirectory();
-        final file = File('${dir.path}/shabdika_${_post.id}.mp3');
-        await file.writeAsBytes(response.bodyBytes);
-        await SharePlus.instance.share(ShareParams(
-          files: [XFile(file.path, mimeType: 'audio/mpeg')],
-          subject: _post.title ?? 'Audio from शब्दिका',
-        ));
+        // Shabdika 3.0 — audio posts download as a branded MP4 VIDEO:
+        // the cover image (or the Shabdika logo when there is none) becomes
+        // the static background, the audio is the soundtrack, and the same
+        // watermark as Byte downloads is burned in. The MP4 is saved into
+        // the gallery so it can be shared to any platform; live progress
+        // shows in the global download pill.
+        ReelDownloadController.instance.startAudio(_post);
       } else {
         final bytes = await _captureWithLogo();
         if (bytes == null) return;
