@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -28,7 +29,16 @@ class ReelDownloadController extends ChangeNotifier {
 
   /// Shabdika 3.0 — true while an audio→video save runs (drives the pill's
   /// labels); a failed audio job retries as an audio job.
+  ///
+  /// Rev 14 — generalised: [jobKind] says WHICH download the pill is
+  /// running ('video' Byte · 'audio' audio→video · 'image' photo post ·
+  /// 'post' rendered post PNG) and drives the labels + the retry type.
   bool isAudio = false;
+  String jobKind = 'video';
+
+  /// Rev 14 — the captured post PNG is kept so a failed 'post' job can
+  /// retry without re-rendering the post detail view.
+  Uint8List? _lastPostPng;
 
   /// Shabdika 3.0 — true while the native share sheet opens for the last
   /// download (drives the "Share to other apps" button's spinner).
@@ -43,8 +53,10 @@ class ReelDownloadController extends ChangeNotifier {
   Future<void> start(PostModel post) async {
     if (busy) return;
     _lastPost = post;
+    _lastPostPng = null;
     _hideTimer?.cancel();
     isAudio = false;
+    jobKind = 'video';
     uiState = ReelDownloadUiState.running;
     reelId = post.id;
     progress = 0;
@@ -75,8 +87,10 @@ class ReelDownloadController extends ChangeNotifier {
   Future<void> startAudio(PostModel post) async {
     if (busy) return;
     _lastPost = post;
+    _lastPostPng = null;
     _hideTimer?.cancel();
     isAudio = true;
+    jobKind = 'audio';
     uiState = ReelDownloadUiState.running;
     reelId = post.id;
     progress = 0;
@@ -101,14 +115,86 @@ class ReelDownloadController extends ChangeNotifier {
     }
   }
 
+  /// Rev 14 — photo posts: fetches the ORIGINAL image, saves it to the
+  /// Shabdika gallery album and keeps the persistent share copy — the SAME
+  /// global pill and "Share to other apps" button as Byte downloads.
+  Future<void> startImage(PostModel post) async {
+    if (busy) return;
+    _lastPost = post;
+    _lastPostPng = null;
+    _hideTimer?.cancel();
+    isAudio = false;
+    jobKind = 'image';
+    uiState = ReelDownloadUiState.running;
+    reelId = post.id;
+    progress = 0;
+    phase = ReelDownloadPhase.downloading;
+    message = null;
+    notifyListeners();
+    try {
+      await ReelDownloadService.instance.downloadImageFile(
+        post,
+        onProgress: (p, ph) {
+          if (!busy) return;
+          progress = p;
+          phase = ph;
+          notifyListeners();
+        },
+      );
+      _finish(ReelDownloadUiState.done, 'Photo saved to your gallery 🎉');
+    } on ReelDownloadException catch (e) {
+      _finish(ReelDownloadUiState.failed, e.message);
+    } catch (_) {
+      _finish(ReelDownloadUiState.failed, 'Download failed — please try again');
+    }
+  }
+
+  /// Rev 14 — text/poetry posts: the post detail screen renders the branded
+  /// PNG ([png], gold logo badge burned in) and hands it here; it goes to
+  /// the gallery AND the persistent share copy. A fast job — indeterminate
+  /// pill progress, then the usual done state with the share button.
+  Future<void> startPostPng(PostModel post, Uint8List png) async {
+    if (busy) return;
+    _lastPost = post;
+    _lastPostPng = png;
+    _hideTimer?.cancel();
+    isAudio = false;
+    jobKind = 'post';
+    uiState = ReelDownloadUiState.running;
+    reelId = post.id;
+    progress = -1; // indeterminate
+    phase = ReelDownloadPhase.saving;
+    message = null;
+    notifyListeners();
+    try {
+      await ReelDownloadService.instance.saveImageToGallery(png,
+          name: 'shabdika_${post.id}.png');
+      await ReelDownloadService.instance.persistShareBytes(png, 'png');
+      _finish(ReelDownloadUiState.done, 'Post saved to your gallery 🎉');
+    } on ReelDownloadException catch (e) {
+      _finish(ReelDownloadUiState.failed, e.message);
+    } catch (_) {
+      _finish(ReelDownloadUiState.failed, 'Download failed — please try again');
+    }
+  }
+
   /// Task 51 — tap-to-retry on the failed pill (retries the same job type).
   Future<void> retry() async {
     final post = _lastPost;
     if (post == null || busy) return;
-    if (isAudio) {
-      await startAudio(post);
-    } else {
-      await start(post);
+    switch (jobKind) {
+      case 'audio':
+        await startAudio(post);
+        break;
+      case 'image':
+        await startImage(post);
+        break;
+      case 'post':
+        final png = _lastPostPng;
+        if (png != null) await startPostPng(post, png);
+        break;
+      default:
+        await start(post);
     }
   }
 
@@ -185,12 +271,30 @@ class ReelDownloadBanner extends StatelessWidget {
   const ReelDownloadBanner({super.key});
 
   String _phaseLabel(ReelDownloadPhase phase) {
-    final audio = ReelDownloadController.instance.isAudio;
+    final kind = ReelDownloadController.instance.jobKind;
     switch (phase) {
       case ReelDownloadPhase.downloading:
-        return audio ? 'Downloading audio…' : 'Downloading Byte…';
+        switch (kind) {
+          case 'audio':
+            return 'Downloading audio…';
+          case 'image':
+            return 'Downloading photo…';
+          case 'post':
+            return 'Creating post image…';
+          default:
+            return 'Downloading Byte…';
+        }
       case ReelDownloadPhase.watermarking:
-        return audio ? 'Creating Shabdika video…' : 'Adding Shabdika watermark…';
+        switch (kind) {
+          case 'audio':
+            return 'Creating Shabdika video…';
+          case 'image':
+            return 'Preparing photo…';
+          case 'post':
+            return 'Creating post image…';
+          default:
+            return 'Adding Shabdika watermark…';
+        }
       case ReelDownloadPhase.saving:
         return 'Saving to gallery…';
     }

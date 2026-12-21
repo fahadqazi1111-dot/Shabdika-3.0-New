@@ -2,6 +2,7 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:ffmpeg_kit_flutter_new_video/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new_video/ffprobe_kit.dart';
@@ -423,6 +424,32 @@ class ReelDownloadService {
   /// download itself). Returns the persistent path (null on failure).
   Future<String?> _persistShareCopy(String srcPath, String ext) async {
     try {
+      return await persistShareBytes(await File(srcPath).readAsBytes(), ext);
+    } catch (e) {
+      print('ReelDownload: persist share copy failed: $e');
+      return null;
+    }
+  }
+
+  /// Shabdika 3.0 rev 14 — mime type of the last persisted share file
+  /// ('video/mp4' for Byte/audio saves, 'image/png' for photo/post saves).
+  String? _lastShareMime;
+
+  String _mimeForExt(String ext) => switch (ext.toLowerCase()) {
+        'png' => 'image/png',
+        'jpg' || 'jpeg' => 'image/jpeg',
+        'm4a' => 'audio/mp4',
+        'aac' => 'audio/aac',
+        'mp3' => 'audio/mpeg',
+        _ => 'video/mp4',
+      };
+
+  /// Rev 14 — byte-based persistent share copy used by the photo/post-PNG
+  /// download flows. Same folder, week-pruning and "last share file"
+  /// wiring as the file-based copy, so the pill's "Share to other apps"
+  /// button works for EVERY download type.
+  Future<String?> persistShareBytes(Uint8List bytes, String ext) async {
+    try {
       final docs = await getApplicationDocumentsDirectory();
       final dir = Directory('${docs.path}/$_shareDirName');
       if (!dir.existsSync()) dir.createSync(recursive: true);
@@ -437,13 +464,70 @@ class ReelDownloadService {
       }
       final dest =
           '${dir.path}/shabdika_${DateTime.now().millisecondsSinceEpoch}.$ext';
-      await File(srcPath).copy(dest);
+      await File(dest).writeAsBytes(bytes, flush: true);
       _lastShareFile = dest;
+      _lastShareMime = _mimeForExt(ext);
       return dest;
     } catch (e) {
-      print('ReelDownload: persist share copy failed: $e');
+      print('ReelDownload: persist share bytes failed: $e');
       return null;
     }
+  }
+
+  /// Rev 14 — saves [bytes] (PNG/JPEG) into the Shabdika gallery album.
+  /// Throws [ReelDownloadException] with the friendly permission message
+  /// when photo access is denied.
+  Future<void> saveImageToGallery(Uint8List bytes,
+      {String name = 'shabdika.png'}) async {
+    try {
+      if (!await Gal.hasAccess(toAlbum: true)) {
+        await Gal.requestAccess(toAlbum: true);
+      }
+      await Gal.putImageBytes(bytes, album: albumName, name: name);
+    } on GalException catch (e) {
+      throw ReelDownloadException(_galMessage(e));
+    } catch (e) {
+      print('ReelDownload: Gal.putImageBytes failed: $e');
+      throw ReelDownloadException('Could not save to your gallery');
+    }
+  }
+
+  /// Shabdika 3.0 rev 14 — photo-post download: fetches the ORIGINAL image
+  /// (no re-render), saves it to the Shabdika gallery album AND keeps the
+  /// persistent share copy — the exact same flow as Byte downloads, so the
+  /// global pill's "Share to other apps" button works for photos too.
+  Future<void> downloadImageFile(
+    PostModel post, {
+    void Function(double fraction, ReelDownloadPhase phase)? onProgress,
+  }) async {
+    final url = post.coverImageUrl;
+    if (url == null || url.isEmpty) {
+      throw ReelDownloadException('This photo has no image to download');
+    }
+    onProgress?.call(0.02, ReelDownloadPhase.downloading);
+    final Uint8List bytes;
+    try {
+      final resp =
+          await http.get(Uri.parse(url)).timeout(const Duration(minutes: 3));
+      if (resp.statusCode != 200 || resp.bodyBytes.isEmpty) {
+        throw ReelDownloadException(
+            'Download failed (HTTP ${resp.statusCode})');
+      }
+      bytes = resp.bodyBytes;
+    } on ReelDownloadException {
+      rethrow;
+    } catch (e) {
+      print('ReelDownload: image fetch failed: $e');
+      throw ReelDownloadException('Download failed — please try again');
+    }
+    // Storage URLs often carry no extension — sniff the magic bytes.
+    final isJpeg = bytes.length > 2 && bytes[0] == 0xFF && bytes[1] == 0xD8;
+    final ext = isJpeg ? 'jpg' : 'png';
+    onProgress?.call(0.5, ReelDownloadPhase.saving);
+    await saveImageToGallery(bytes, name: 'shabdika_${post.id}.$ext');
+    onProgress?.call(0.92, ReelDownloadPhase.saving);
+    await persistShareBytes(bytes, ext);
+    onProgress?.call(1.0, ReelDownloadPhase.saving);
   }
 
   /// Shabdika 3.0 — "Share to other apps": opens the phone's NATIVE share
@@ -460,7 +544,7 @@ class ReelDownloadService {
     final path = _lastShareFile;
     if (path == null || !File(path).existsSync()) {
       throw ReelDownloadException(
-          'Nothing ready to share yet — download a Byte first');
+          'Nothing ready to share yet — download something first');
     }
     final caption = await ShareCaptionUtil.build();
     // Clipboard FIRST — even if the share sheet is cancelled or the target
@@ -473,7 +557,10 @@ class ReelDownloadService {
     try {
       await SharePlus.instance.share(
         ShareParams(
-          files: [XFile(path, mimeType: 'video/mp4')],
+          // Rev 14 — the last download can be a Byte (video/mp4), a saved
+          // audio-video (video/mp4) or a photo/post PNG (image/png) — hand
+          // the share sheet the mime the file actually has.
+          files: [XFile(path, mimeType: _lastShareMime ?? 'video/mp4')],
           text: caption,
         ),
       );

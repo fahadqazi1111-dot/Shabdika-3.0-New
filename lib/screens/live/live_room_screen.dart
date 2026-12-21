@@ -505,6 +505,21 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       // Engine is a singleton — if a call/room created it, reuse it.
       debugPrint('createEngine (continuing on existing engine): $e');
     }
+    // Shabdika 3.0 rev 14 (green-line fix, layer 1) — force SOFTWARE
+    // encoding for everything this engine encodes. The saved podcast
+    // recording is written by Zego's native record module from the encode
+    // pipeline, and a class of device hardware encoders (confirmed on
+    // Samsung Galaxy A52s 5G / Android 14) produces damaged GOPs that
+    // render as green horizontal bands in the saved MP4. Zego's own docs
+    // name hardware encoding as the model-specific culprit ("hard-coded
+    // support is not particularly good for a few models"); at 720p/15fps
+    // the software encoder is comfortably fast and its output decodes
+    // cleanly on every device. Explicitly OFF — never trust model defaults.
+    try {
+      await ZegoExpressEngine.instance.enableHardwareEncoder(false);
+    } catch (e) {
+      debugPrint('enableHardwareEncoder(false) skipped: $e');
+    }
     if (!mounted || _ended) return;
 
     _assignZegoHandlers();

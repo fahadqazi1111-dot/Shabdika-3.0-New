@@ -765,26 +765,30 @@ class _PostDetailBodyState extends State<_PostDetailBody> {
         // the gallery so it can be shared to any platform; live progress
         // shows in the global download pill.
         ReelDownloadController.instance.startAudio(_post);
+      } else if (_post.type == 'photo' &&
+          (_post.coverImageUrl ?? '').isNotEmpty) {
+        // Rev 14 — photo posts: the ORIGINAL image goes to the Shabdika
+        // gallery album and the persistent share copy — same global pill,
+        // same gold "Share to other apps" button as Byte downloads.
+        ReelDownloadController.instance.startImage(_post);
       } else {
+        // Poetry / text posts — render the branded PNG (logo badge burned
+        // in) and hand it to the global pill: it saves to the gallery AND
+        // the share copy, then the pill's "Share to other apps" button
+        // shares the FILE with the auto caption + clipboard copy. (The
+        // separate Share button still shares the link only — untouched.)
         final bytes = await _captureWithLogo();
-        if (bytes == null) return;
-        final dir = await getTemporaryDirectory();
-        final file = File('${dir.path}/shabdika_${_post.id}.png');
-        await file.writeAsBytes(bytes);
-        // Shabdika 3.0 — the downloaded image is shared as the FILE itself
-        // (never a link) with the auto caption attached; the caption is also
-        // copied to the clipboard because apps like Instagram ignore
-        // pre-filled captions. (The separate Share button still shares the
-        // link only — untouched.)
-        final caption = await ShareCaptionUtil.build();
-        try {
-          await Clipboard.setData(ClipboardData(text: caption));
-        } catch (_) {}
-        await SharePlus.instance.share(ShareParams(
-          files: [XFile(file.path, mimeType: 'image/png')],
-          subject: _post.title ?? 'A soulful piece from शब्दिका',
-          text: caption,
-        ));
+        if (bytes == null) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                  content:
+                      Text('Could not create the post image — please try again')),
+            );
+          }
+          return;
+        }
+        ReelDownloadController.instance.startPostPng(_post, bytes);
       }
     } catch (e) {
       if (mounted) {

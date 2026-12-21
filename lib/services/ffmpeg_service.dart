@@ -118,6 +118,39 @@ class FFmpegService {
     }
   }
 
+  /// Shabdika 3.0 rev 14 (green-line fix, layer 2) — FULL DECODE TEST.
+  ///
+  /// Decodes every frame of [path] into a null sink with `-v error` and
+  /// reports whether the bitstream is CLEAN. This catches the corruption
+  /// class that a plain container probe misses: broken/truncated GOPs,
+  /// missing reference frames and packet-level damage — exactly the
+  /// artifacts that turn into green/grey bands when the clip is later
+  /// stream-copied (`-c copy`) or re-encoded (the decoder renders the
+  /// damaged GOPs and the encoder bakes them into the output).
+  ///
+  /// Returns TRUE when the file decodes without errors, FALSE when decode
+  /// errors were found, NULL when the test itself could not run (callers
+  /// then keep their existing fallback order).
+  ///
+  /// Bounded at 60 s — a 720p15 chunk decodes in a few seconds on-device.
+  Future<bool?> validateVideo(String path) async {
+    try {
+      final session =
+          await FFmpegKit.execute('-v error -i "$path" -f null -')
+              .timeout(const Duration(seconds: 60), onTimeout: () {
+        throw TimeoutException('validateVideo exceeded 60 s');
+      });
+      final code = await session.getReturnCode();
+      if (!ReturnCode.isSuccess(code)) return false;
+      final output = (await session.getAllLogsAsString()) ?? '';
+      // `-v error` prints ONLY decode problems — any output means damage.
+      return output.trim().isEmpty;
+    } catch (e) {
+      print('FFmpeg: validateVideo failed: $e');
+      return null;
+    }
+  }
+
   /// Merges the per-host clips of one live session into the final grid video.
   ///
   /// Layout mirrors the live room exactly:
@@ -238,8 +271,15 @@ class FFmpegService {
       // 1200k cap keeps talking-heads content visually identical at 15 fps
       // while roughly HALVING the merged file — and the recording is what
       // every viewer downloads, so this is the biggest in-app egress lever.
+      // Green-line fix (rev 14): the libx264 entry is pinned to H.264
+      // BASELINE profile — baseline forbids B-frames, which is the flavor
+      // every Android hardware decoder (including the buggy Samsung A52s
+      // class of chipsets) decodes cleanly. High-profile B-frame streams
+      // are what certain gallery players / device decoders render with
+      // green horizontal corruption bands.
       final encoders = [
-        '-c:v libx264 -preset superfast -crf 27 -maxrate 1200k -bufsize 2400k',
+        '-c:v libx264 -preset superfast -profile:v baseline -level 3.1 '
+            '-g 30 -crf 27 -maxrate 1200k -bufsize 2400k',
         '-c:v libopenh264 -b:v 1200k',
         '-c:v mpeg4 -b:v 1400k',
       ];
@@ -333,7 +373,8 @@ class FFmpegService {
       // the saved recording directly (single-host fallback) or a merge
       // input; both end up smaller than the old fixed 1200k ultrafast.
       final attempts = [
-        '-c:v libx264 -preset superfast -crf 26 -maxrate 1200k -bufsize 2400k',
+        '-c:v libx264 -preset superfast -profile:v baseline -level 3.1 '
+            '-g 30 -crf 26 -maxrate 1200k -bufsize 2400k',
         '-c:v libopenh264 -b:v 1200k',
         '-c:v mpeg4 -b:v 1400k',
       ];
@@ -374,7 +415,8 @@ class FFmpegService {
     _isProcessing = true;
     try {
       final attempts = [
-        '-c:v libx264 -preset veryfast -crf 24 -maxrate 2500k -bufsize 5000k',
+        '-c:v libx264 -preset veryfast -profile:v baseline -level 3.1 '
+            '-g 30 -crf 24 -maxrate 2500k -bufsize 5000k',
         '-c:v libopenh264 -b:v 2200k',
         '-c:v mpeg4 -b:v 2500k',
       ];

@@ -66,15 +66,48 @@ class PostOptionsSheet {
               ),
               const SizedBox(height: 20),
 
-              // ── Shabdika 3.0 — Download Bite (reels only, owner + viewers) ──
-              // Lives in the three-dot menu; burns the Shabdika watermark
-              // (bottom-left) and the creator's @username (bottom-right).
-              if (post.type == 'reel' && (post.videoUrl ?? '').isNotEmpty)
+              // ── Shabdika 3.0 — Download (Byte / Audio / Photo) ──────────
+              // Lives in the three-dot menu. Rev 14: the global pill + gold
+              // "Share to other apps" flow now covers EVERY downloadable
+              // post type — reels burn watermark + @username, audio saves
+              // as the branded MP4, photos keep the original file.
+              // Poetry PNG download stays on the post-detail screen (it
+              // needs the rendered view).
+              if ((post.type == 'reel' && (post.videoUrl ?? '').isNotEmpty) ||
+                  (post.type == 'audio' && (post.audioUrl ?? '').isNotEmpty) ||
+                  (post.type == 'photo' &&
+                      (post.coverImageUrl ?? '').isNotEmpty))
                 ListenableBuilder(
                   listenable: ReelDownloadController.instance,
                   builder: (context, _) {
                     final c = ReelDownloadController.instance;
                     final busy = c.busy && c.reelId == post.id;
+                    String title;
+                    String subtitle;
+                    VoidCallback onTap;
+                    if (post.type == 'audio') {
+                      title = "Download Audio";
+                      subtitle =
+                          "Saved as branded video — watermark + @username";
+                      onTap = () {
+                        Navigator.pop(sheetCtx);
+                        ReelDownloadController.instance.startAudio(post);
+                      };
+                    } else if (post.type == 'photo') {
+                      title = "Download Photo";
+                      subtitle = "Original photo saved to your Shabdika album";
+                      onTap = () {
+                        Navigator.pop(sheetCtx);
+                        ReelDownloadController.instance.startImage(post);
+                      };
+                    } else {
+                      title = busy ? "Saving Byte..." : "Download Byte";
+                      subtitle = "Watermark + @username burned in";
+                      onTap = () {
+                        Navigator.pop(sheetCtx);
+                        ReelDownloadController.instance.start(post);
+                      };
+                    }
                     return ListTile(
                       leading: Container(
                         padding: const EdgeInsets.all(8),
@@ -92,23 +125,18 @@ class PostOptionsSheet {
                                 color: AppConstants.goldColor),
                       ),
                       title: Text(
-                        busy ? "Saving Byte..." : "Download Byte",
+                        title,
                         style: GoogleFonts.dmSans(
                             fontWeight: FontWeight.bold,
                             fontSize: 15,
                             color: col.text),
                       ),
                       subtitle: Text(
-                        "Watermark + @username burned in",
+                        subtitle,
                         style: GoogleFonts.dmSans(
                             fontSize: 12, color: AppColors.of(context).muted),
                       ),
-                      onTap: busy
-                          ? () {}
-                          : () {
-                              Navigator.pop(sheetCtx);
-                              ReelDownloadController.instance.start(post);
-                            },
+                      onTap: busy ? () {} : onTap,
                     );
                   },
                 ),

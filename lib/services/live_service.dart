@@ -948,6 +948,33 @@ class LiveService {
       debugPrint('submitMyChunk: clip ${fullSeconds}s, offset ${offsetMs}ms');
 
       final tmp = await getTemporaryDirectory();
+
+      // Shabdika 3.0 rev 14 (green-line fix, layer 2) — FULL DECODE GATE.
+      // Zego's chunk writer encodes inside its native layer and a class of
+      // device hardware encoders (confirmed: Samsung Galaxy A52s 5G /
+      // Android 14, One UI 6.1) produces damaged GOPs that later render as
+      // green horizontal bands. A full decode test catches bitstream damage
+      // BEFORE the chunk leaves this device; a damaged clip is re-encoded
+      // with the software libx264 ladder so every byte that reaches the
+      // merge — and every viewer's download — is a clean, decodable stream.
+      // Audio-only chunks carry no video, so they skip the video gate.
+      File source = file;
+      if (!audioOnly) {
+        final clean = await FFmpegService().validateVideo(file.path);
+        if (clean == false) {
+          debugPrint('submitMyChunk: chunk has decode errors — software '
+              're-encode before upload');
+          final cleaned =
+              File('${tmp.path}/live_clean_${sessionId}_$offsetMs.mp4');
+          // `-t` far beyond the clip length → re-encode the WHOLE chunk.
+          final ok = await FFmpegService()
+              .trimVideoReencode(file.path, cleaned.path, 0x100000);
+          if (ok && await cleaned.exists() && await cleaned.length() > 0) {
+            debugPrint('submitMyChunk: damaged chunk re-encoded clean');
+            source = cleaned;
+          }
+        }
+      }
       // How much of this clip falls inside the admin-configured in-app window.
       int keepSeconds = 0;
       if (fullSeconds > 0) {
@@ -969,15 +996,15 @@ class LiveService {
       String? keepUrl;
       int keepSize = 0;
       if (keepSeconds > 0) {
-        File keep = file;
+        File keep = source;
         if (keepSeconds < fullSeconds) {
           final trimmed =
               File('${tmp.path}/live_keep_${sessionId}_$offsetMs.mp4');
           var ok = await FFmpegService()
-              .trimVideoCopy(file.path, trimmed.path, keepSeconds);
+              .trimVideoCopy(source.path, trimmed.path, keepSeconds);
           if (!ok) {
             ok = await FFmpegService()
-                .trimVideoReencode(file.path, trimmed.path, keepSeconds);
+                .trimVideoReencode(source.path, trimmed.path, keepSeconds);
           }
           if (ok && await trimmed.exists() && await trimmed.length() > 0) {
             keep = trimmed;
@@ -1007,7 +1034,7 @@ class LiveService {
       if (cfg.youtubeEnabled && keepSeconds != fullSeconds) {
         try {
           final fullUrl =
-              await _uploadToStorage(file, 'live_recordings/full/$sessionId');
+              await _uploadToStorage(source, 'live_recordings/full/$sessionId');
           storagePaths.add(_storagePathOf(fullUrl));
           await recordingChunkSubmit(
             sessionId,
