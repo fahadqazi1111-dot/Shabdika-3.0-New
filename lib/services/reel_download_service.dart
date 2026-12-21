@@ -651,6 +651,12 @@ class ReelDownloadService {
             "shadowcolor=black@0.45[vout]"
         : ';[v1]null[vout]';
 
+    // Rev 15 (green-line fix) — the burn path is THE file the user saves.
+    // The source reel can carry macroblock-unaligned dimensions (e.g. a
+    // 720×404 compress side-effect): several Samsung/ MediaTek gallery
+    // decoders show a thin green strip for any height not divisible by 16.
+    // trunc(iw/16)*16 is a NO-OP for aligned sources and shaves at most 15px
+    // off unaligned ones — invisible, and it removes the artifact class.
     final cmd = '-y -loop 1 -i "$bgPath" -i "$audioPath" -i "$wmPath" '
         '-filter_complex '
         '"[0:v]scale=720:1280:force_original_aspect_ratio=decrease:'
@@ -660,7 +666,7 @@ class ReelDownloadService {
         '[bg][wm]overlay=x=28+6*sin(t*2*PI/4.4):'
         'y=H-h-44-12*abs(sin(t*2*PI/3.4)):format=auto[v1]$usernameFilter" '
         '-map "[vout]" -map 1:a '
-        '-c:v $encoder -b:v 2500k -pix_fmt yuv420p '
+        '${_codecArgs(encoder, 2500)} -pix_fmt yuv420p '
         '-c:a aac -b:a 160k -ar 44100 '
         '-movflags +faststart -shortest "$outPath"';
 
@@ -727,10 +733,11 @@ class ReelDownloadService {
 
     final cmd = '-y -i "$rawPath" -i "$wmPath" '
         '-filter_complex '
-        '"[1:v]scale=iw*0.26:-1[wm];[0:v][wm]overlay=x=28+6*sin(t*2*PI/4.4):'
+        '"[0:v]scale=trunc(iw/16)*16:trunc(ih/16)*16,setsar=1[v0];'
+        '[1:v]scale=iw*0.26:-1[wm];[v0][wm]overlay=x=28+6*sin(t*2*PI/4.4):'
         'y=H-h-44-12*abs(sin(t*2*PI/3.4)):format=auto[v1]$usernameFilter" '
         '-map "[vout]" -map 0:a? '
-        '-c:v $encoder -b:v 3500k -pix_fmt yuv420p -c:a copy '
+        '${_codecArgs(encoder, 3500)} -pix_fmt yuv420p -c:a copy '
         '-movflags +faststart "$outPath"';
 
     final done = Completer<bool>();
@@ -763,6 +770,26 @@ class ReelDownloadService {
       const Duration(minutes: 6),
       onTimeout: () => false,
     );
+  }
+
+  /// Keeps only safe drawtext characters (letters, digits, dot, underscore)
+  /// and strips '@' prefixes / whitespace — usernames render as @<safe>.
+  ///
+  /// Rev 15 (green-line fix) — THE codec-args helper for every downloaded
+  /// file this service encodes. libx264 is pinned to H.264 BASELINE
+  /// (baseline forbids B-frames): the buggy Samsung-class hardware decoders
+  /// (confirmed: Galaxy A52s 5G / Android 14) render high-profile B-frame
+  /// streams with green horizontal bands. openh264 is baseline by design and
+  /// mpeg4 (MPEG-4 Part 2) has no B-frame profile issues, so they stay as-is.
+  /// The level is left AUTO so every output resolution (720×1280 audio posts
+  /// up to 1080p reels) stays spec-valid — a wrong fixed level is itself a
+  /// decode-corruption risk on strict decoders.
+  String _codecArgs(String encoder, int bitrateK) {
+    if (encoder == 'libx264') {
+      return '-c:v libx264 -preset veryfast -profile:v baseline '
+          '-g 30 -b:v ${bitrate}k';
+    }
+    return '-c:v $encoder -b:v ${bitrate}k';
   }
 
   /// Keeps only safe drawtext characters (letters, digits, dot, underscore)

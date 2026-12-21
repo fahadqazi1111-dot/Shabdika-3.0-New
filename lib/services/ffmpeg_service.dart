@@ -132,13 +132,16 @@ class FFmpegService {
   /// errors were found, NULL when the test itself could not run (callers
   /// then keep their existing fallback order).
   ///
-  /// Bounded at 60 s — a 720p15 chunk decodes in a few seconds on-device.
-  Future<bool?> validateVideo(String path) async {
+  /// [timeout] bounds the decode test — the default 60 s is fine for short
+  /// clips; long recordings (a 60-min single-host chunk) need a longer bound
+  /// or the gate would silently time out and skip, exactly the recordings
+  /// where a damaged bitstream matters the most.
+  Future<bool?> validateVideo(String path,
+      {Duration timeout = const Duration(seconds: 60)}) async {
     try {
-      final session =
-          await FFmpegKit.execute('-v error -i "$path" -f null -')
-              .timeout(const Duration(seconds: 60), onTimeout: () {
-        throw TimeoutException('validateVideo exceeded 60 s');
+      final session = await FFmpegKit.execute('-v error -i "$path" -f null -')
+          .timeout(timeout, onTimeout: () {
+        throw TimeoutException('validateVideo exceeded $timeout');
       });
       final code = await session.getReturnCode();
       if (!ReturnCode.isSuccess(code)) return false;
@@ -208,6 +211,28 @@ class FFmpegService {
       final chains = <String>[];
       final videoLabels = <String>[];
       final audioLabels = <String>[];
+
+      // Shabdika 3.0 rev 15 (green-line fix) — MERGE INPUT GATE. The chunk
+      // that reaches this merge may have been encoded by ANY app version,
+      // including builds that ran device hardware encoders (the Samsung
+      // Galaxy A52s 5G / Android 14 class produces damaged GOPs there — the
+      // green horizontal bands). submitMyChunk already gates the host's own
+      // upload; THIS gate covers every other path (legacy chunks, restored
+      // sessions, co-host clips uploaded before the upgrade): any video
+      // input that fails the full decode test is re-encoded clean BEFORE the
+      // filter graph, so damaged frames can never be baked into the final
+      // recording. Audio-only inputs are pure containers for the soundtrack.
+      final tmpDir = (await getTemporaryDirectory()).path;
+      final effectivePaths = <String>[];
+      for (var i = 0; i < chunks.length; i++) {
+        var path = chunks[i].path;
+        if (!chunks[i].audioOnly) {
+          final cleaned = await _sanitizeMergeInput(
+              chunks[i].path, '$tmpDir/live_merge_clean_${i}_${DateTime.now().millisecondsSinceEpoch}.mp4');
+          if (cleaned != null) path = cleaned;
+        }
+        effectivePaths.add(path);
+      }
       int vIdx = 0;
       int aIdx = 0;
       for (var i = 0; i < chunks.length; i++) {
@@ -284,7 +309,7 @@ class FFmpegService {
         '-c:v mpeg4 -b:v 1400k',
       ];
       for (final enc in encoders) {
-        final command = '-y ${chunks.map((c) => '-i "${c.path}"').join(' ')} '
+        final command = '-y ${effectivePaths.map((p) => '-i "$p"').join(' ')} '
             '-filter_complex "$filter" '
             '-map "[vout]" -map "[aout]" -r 15 $enc -pix_fmt yuv420p '
             '-c:a aac -b:a 96k -ar 44100 '
@@ -324,7 +349,18 @@ class FFmpegService {
           if (ReturnCode.isSuccess(code) &&
               await File(outputPath).exists() &&
               await File(outputPath).length() > 0) {
-            return true;
+            // Rev 15 (green-line fix) — OUTPUT DECODE GATE: the merged file
+            // is the thing every viewer downloads; never accept an output
+            // that does not decode perfectly clean. A failure here means the
+            // encoder attempt itself produced a damaged stream — fall through
+            // to the next encoder in the ladder instead of shipping it.
+            final outClean = await validateVideo(outputPath,
+                timeout: const Duration(minutes: 5));
+            if (outClean != false) {
+              return true;
+            }
+            print('FFmpeg: merged output failed the decode gate — '
+                'trying the next encoder');
           }
         } catch (e) {
           print('FFmpeg: merge session failed/timed out: $e');
@@ -342,6 +378,44 @@ class FFmpegService {
     } finally {
       _isProcessing = false;
     }
+  }
+
+  /// Rev 15 (green-line fix) — merge-input sanitizer. Runs the full decode
+  /// gate on [srcPath]; a chunk with decode damage is re-encoded through the
+  /// SAME clean ladder the merge itself uses (baseline H.264 / openh264 /
+  /// mpeg4, macroblock-aligned dimensions, yuv420p) and the clean copy's
+  /// path is returned. Returns NULL when the source is already clean (or the
+  /// test could not run) — the caller then keeps the original file.
+  Future<String?> _sanitizeMergeInput(String srcPath, String cleanedPath) async {
+    try {
+      // 300 s — merge inputs can be full-session chunks; the gate must not
+      // give up on exactly the long recordings where damage matters most.
+      final clean = await validateVideo(srcPath,
+          timeout: const Duration(minutes: 5));
+      if (clean != false) return null;
+      print('FFmpeg: merge input has decode errors — re-encoding clean: '
+          '$srcPath');
+      final attempts = [
+        '-c:v libx264 -preset superfast -profile:v baseline -g 30 '
+            '-crf 26 -maxrate 1200k -bufsize 2400k',
+        '-c:v libopenh264 -b:v 1200k',
+        '-c:v mpeg4 -b:v 1400k',
+      ];
+      for (final enc in attempts) {
+        final command = '-y -i "$srcPath" '
+            '-vf "scale=trunc(iw/16)*16:trunc(ih/16)*16,format=yuv420p" '
+            '$enc -c:a aac -b:a 96k '
+            '-movflags +faststart "$cleanedPath"';
+        if (await _runSession(command, const Duration(minutes: 6)) &&
+            await File(cleanedPath).exists() &&
+            await File(cleanedPath).length() > 0) {
+          return cleanedPath;
+        }
+      }
+    } catch (e) {
+      print('FFmpeg: _sanitizeMergeInput failed: $e');
+    }
+    return null;
   }
 
   /// Fast container-level trim of the first [seconds] of a video (stream copy,
@@ -379,11 +453,15 @@ class FFmpegService {
         '-c:v mpeg4 -b:v 1400k',
       ];
       for (final enc in attempts) {
-        // Shabdika 3.0 green-line fix — even dimensions + yuv420p on the
-        // re-encode path: a re-encode is the only chance to normalize a raw
-        // capture whose stride/geometry confuses decoders.
+        // Shabdika 3.0 green-line fix — MACROBLOCK-ALIGNED dimensions +
+        // yuv420p on the re-encode path: a re-encode is the only chance to
+        // normalize a raw capture whose stride/geometry confuses decoders.
+        // rev 15: trunc-to-16 (from trunc-to-2) — Samsung/MediaTek gallery
+        // decoders show a thin green bottom strip for any dimension that is
+        // not a multiple of 16, and this output can become the FINAL saved
+        // recording on the single-host fallback path.
         final command = '-y -ss 0 -i "$inputPath" -t $seconds '
-            '-vf "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p" '
+            '-vf "scale=trunc(iw/16)*16:trunc(ih/16)*16,format=yuv420p" '
             '$enc -c:a aac -b:a 96k '
             '-movflags +faststart "$outputPath"';
         if (await _runSession(command, const Duration(minutes: 6)) &&
@@ -424,7 +502,7 @@ class FFmpegService {
         final command = '-y -i "$inputPath" '
             '-map 0:v:0 -map 0:a:0? '
             '-vf "scale=720:720:force_original_aspect_ratio=decrease:'
-            'force_divisible_by=2" '
+            'force_divisible_by=16" '
             '$enc -pix_fmt yuv420p '
             '-c:a aac -b:a 128k -ar 44100 '
             '-movflags +faststart "$outputPath"';

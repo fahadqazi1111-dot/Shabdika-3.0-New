@@ -960,7 +960,10 @@ class LiveService {
       // Audio-only chunks carry no video, so they skip the video gate.
       File source = file;
       if (!audioOnly) {
-        final clean = await FFmpegService().validateVideo(file.path);
+        // rev 15: 300 s bound — full-session chunks (up to an hour) must
+        // still get the decode gate, not silently time out of it.
+        final clean = await FFmpegService().validateVideo(file.path,
+            timeout: const Duration(minutes: 5));
         if (clean == false) {
           debugPrint('submitMyChunk: chunk has decode errors — software '
               're-encode before upload');
