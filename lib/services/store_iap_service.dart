@@ -148,7 +148,7 @@ class StoreIapService {
     //    the same pack can be bought again immediately)
     try {
       final started = await _iap.buyConsumable(
-        PurchaseParam(productDetails: product),
+        purchaseParam: PurchaseParam(productDetails: product),
         autoConsume: true,
       );
       if (!started) {
@@ -213,7 +213,7 @@ class StoreIapService {
         case PurchaseStatus.restored:
           // Consumables are never restored; settle defensively.
           try {
-            await p.completePurchase();
+            await _iap.completePurchase(p);
           } catch (_) {}
           break;
       }
@@ -231,7 +231,7 @@ class StoreIapService {
     // Always settle the store transaction first (finish/consume) so nothing
     // is stuck in a pending state — crediting is server-side and idempotent.
     try {
-      await p.completePurchase();
+      await _iap.completePurchase(p);
     } catch (e) {
       debugPrint('StoreIapService.completePurchase: $e');
     }
