@@ -1,12 +1,15 @@
 // ignore_for_file: deprecated_member_use, use_build_context_synchronously
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Shabdika 3.0 — LIVE recording viewer (Bytes-style full-screen player)
+// Shabdika 3.0 — LIVE recording viewer (Bytes-style full-screen pager)
 //
-// Vertical snap pager over saved live recordings: full-screen video, tap to
-// play/pause, like + comment rails (live_recording_likes / live_comments),
-// and the "Watch the full episode on YouTube" action whenever the admin's
-// YouTube integration uploaded the complete recording.
+// Vertical snap pager over saved live recordings. Rev 16 (client's YouTube
+// plan): a recording that has its full episode on YouTube shows a THUMBNAIL
+// ONLY — the video player never even initialises (zero in-app video
+// bandwidth) — with the prominent "To Watch Full Podcast, Visit YouTube."
+// button that opens the episode directly. Like + comment rails keep
+// working. Recordings WITHOUT a YouTube URL keep the full in-app player
+// (the fallback when an upload did not land).
 // ═══════════════════════════════════════════════════════════════════════════
 
 import 'dart:async';
@@ -21,6 +24,7 @@ import '../../models/live_session_models.dart';
 import '../../services/auth_service.dart';
 import '../../services/live_service.dart';
 import '../../utils/constants.dart';
+import '../../utils/image_util.dart';
 import '../../widgets/user_avatar.dart';
 
 class LiveRecordingViewerScreen extends StatefulWidget {
@@ -123,11 +127,16 @@ class _RecordingPageState extends State<_RecordingPage> {
 
   LiveSession get _session => widget.session;
 
+  /// Rev 16 — YouTube mode: the full episode lives on YouTube, so this page
+  /// shows the thumbnail + the "Visit YouTube" button instead of a player.
+  bool get _youtubeMode =>
+      _session.hasFullEpisode && (_session.youtubeUrl?.isNotEmpty ?? false);
+
   @override
   void initState() {
     super.initState();
     _likes = _session.likesCount;
-    _initPlayer();
+    if (!_youtubeMode) _initPlayer();
     _loadLike();
   }
 
@@ -141,6 +150,7 @@ class _RecordingPageState extends State<_RecordingPage> {
   }
 
   Future<void> _initPlayer() async {
+    if (_youtubeMode) return; // Thumbnail + YouTube button — no player.
     final url = _session.videoUrl;
     if (url == null || url.isEmpty) return;
     final c = VideoPlayerController.networkUrl(Uri.parse(url));
@@ -232,8 +242,11 @@ class _RecordingPageState extends State<_RecordingPage> {
     return Stack(
       fit: StackFit.expand,
       children: [
-        // Video layer.
-        if (c != null && c.value.isInitialized)
+        // Rev 16 — YouTube mode: the THUMBNAIL only (no player, no video
+        // bandwidth). Tapping the button below opens the full episode.
+        if (_youtubeMode)
+          _thumbnailLayer()
+        else if (c != null && c.value.isInitialized)
           GestureDetector(
             onTap: _togglePlay,
             child: Center(
@@ -304,29 +317,34 @@ class _RecordingPageState extends State<_RecordingPage> {
                             fontSize: 14,
                             fontWeight: FontWeight.w800,
                             color: Colors.white)),
-                    Text('Live recording · ${_session.hostName}',
+                    Text(
+                        _youtubeMode
+                            ? 'Full podcast · ${_session.hostName}'
+                            : 'Live recording · ${_session.hostName}',
                         style: GoogleFonts.dmSans(
                             fontSize: 11, color: Colors.white70)),
                   ],
                 ),
               ),
-              Material(
-                color: Colors.black.withValues(alpha: 0.4),
-                shape: const CircleBorder(),
-                child: InkWell(
-                  customBorder: const CircleBorder(),
-                  onTap: widget.onToggleMute,
-                  child: Padding(
-                    padding: const EdgeInsets.all(8),
-                    child: Icon(
-                        widget.muted
-                            ? Icons.volume_off_rounded
-                            : Icons.volume_up_rounded,
-                        color: Colors.white,
-                        size: 20),
+              // Mute only exists with the in-app player.
+              if (!_youtubeMode)
+                Material(
+                  color: Colors.black.withValues(alpha: 0.4),
+                  shape: const CircleBorder(),
+                  child: InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: widget.onToggleMute,
+                    child: Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: Icon(
+                          widget.muted
+                              ? Icons.volume_off_rounded
+                              : Icons.volume_up_rounded,
+                          color: Colors.white,
+                          size: 20),
+                    ),
                   ),
                 ),
-              ),
             ],
           ),
         ),
@@ -389,7 +407,51 @@ class _RecordingPageState extends State<_RecordingPage> {
                   ),
                 ],
               ),
-              if (_session.hasFullEpisode &&
+              if (_youtubeMode) ...[
+                // THE client-requested CTA — exactly the agreed wording.
+                const SizedBox(height: 12),
+                GestureDetector(
+                  onTap: () => widget.onOpenYouTube(_session.youtubeUrl!),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 13),
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                        colors: [Color(0xFFE52D27), Color(0xFFB31217)],
+                      ),
+                      borderRadius: BorderRadius.circular(14),
+                      boxShadow: [
+                        BoxShadow(
+                          color: const Color(0xFFE52D27)
+                              .withValues(alpha: 0.35),
+                          blurRadius: 18,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.smart_display_rounded,
+                            color: Colors.white, size: 21),
+                        const SizedBox(width: 9),
+                        Flexible(
+                          child: Text(
+                            'To Watch Full Podcast, Visit YouTube.',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.dmSans(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w800,
+                                color: Colors.white),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ] else if (_session.hasFullEpisode &&
                   (_session.youtubeUrl?.isNotEmpty ?? false)) ...[
                 const SizedBox(height: 10),
                 GestureDetector(
@@ -431,6 +493,62 @@ class _RecordingPageState extends State<_RecordingPage> {
       _controller != null && _controller!.value.isPlaying
           ? Icons.play_arrow_rounded
           : Icons.pause_rounded;
+
+  /// Rev 16 — the YouTube-mode visual: the podcast's captured thumbnail,
+  /// centered and aspect-fit over the dark stage (exactly one preview —
+  /// never the video itself). Falls back to a branded gradient when the
+  /// recording has no stored thumbnail.
+  Widget _thumbnailLayer() {
+    final hasThumb =
+        _session.thumbnailUrl != null && _session.thumbnailUrl!.isNotEmpty;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 76, 76, 150),
+      child: Center(
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(20),
+          child: AspectRatio(
+            aspectRatio: 0.5625,
+            child: hasThumb
+                ? SoulfulImage(
+                    imageUrl: _session.thumbnailUrl,
+                    fit: BoxFit.cover,
+                    width: double.infinity,
+                    height: double.infinity,
+                  )
+                : _brandedPlaceholder(),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Branded fallback while the thumbnail loads or was never captured.
+  Widget _brandedPlaceholder() {
+    return Container(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF3B1D5E), Color(0xFF8B5CF6)],
+        ),
+      ),
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.podcasts_rounded,
+                size: 54, color: Colors.white.withValues(alpha: 0.85)),
+            const SizedBox(height: 10),
+            Text('Shabdika Podcast',
+                style: GoogleFonts.dmSans(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white.withValues(alpha: 0.85))),
+          ],
+        ),
+      ),
+    );
+  }
 
   Widget _railButton({
     required IconData icon,

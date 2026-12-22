@@ -1033,11 +1033,24 @@ class LiveService {
         }
       }
 
-      // Full clip — only needed for the YouTube episode.
-      if (cfg.youtubeEnabled && keepSeconds != fullSeconds) {
+      // Full clip — the source of the YouTube episode.
+      // Shabdika 3.0 rev 16 (YouTube >1-min fix): the FULL clip is now
+      // registered for EVERY duration whenever YouTube uploads are enabled.
+      // The old gate `keepSeconds != fullSeconds` skipped the registration
+      // whenever the clip fit inside the admin's in-app window — recordings
+      // at or under that window (300 s by default) then had NO full-file URL,
+      // so the YouTube merge silently had nothing to upload for exactly the
+      // clips that were "not longer than expected". When the in-app file is
+      // already the full clip (keepSeconds == fullSeconds) its URL is reused
+      // — no second upload of the same bytes.
+      if (cfg.youtubeEnabled) {
         try {
-          final fullUrl =
-              await _uploadToStorage(source, 'live_recordings/full/$sessionId');
+          final isAlreadyFull =
+              keepSeconds > 0 && keepSeconds == fullSeconds && keepUrl != null;
+          final fullUrl = isAlreadyFull
+              ? keepUrl!
+              : await _uploadToStorage(
+                  source, 'live_recordings/full/$sessionId');
           storagePaths.add(_storagePathOf(fullUrl));
           await recordingChunkSubmit(
             sessionId,
@@ -1323,11 +1336,18 @@ class LiveService {
       }
 
       // 4) Thumbnail + upload (65 → 92).
+      // Shabdika 3.0 rev 16: the thumbnail is captured from the MIDDLE of
+      // the recording (duration / 2), not second 1 — the client explicitly
+      // wants a representative frame of the discussion, and the middle of
+      // the episode is where the conversation is in full flow.
       onProgress?.call(65, 'Saving recording…');
       String? thumbUrl;
       try {
+        final dur = await FFmpegService().probeDurationSeconds(merged.path);
+        final midSec = dur > 2 ? (dur ~/ 2) : 1;
         final thumb = await FFmpegService().videoSnapshot(
-            merged.path, '${tmp.path}/live_thumb_$sessionId.jpg');
+            merged.path, '${tmp.path}/live_thumb_$sessionId.jpg',
+            atSecond: midSec);
         if (thumb != null) {
           thumbUrl = await _uploadToStorage(File(thumb), 'covers');
         }
@@ -1466,7 +1486,26 @@ class LiveService {
     } catch (_) {}
   }
 
-  /// Resumable upload to the YouTube Data API v3. Returns the video id.
+  /// Resumable CHUNKED upload to the YouTube Data API v3. Returns the video
+  /// id, or throws when the upload could not be completed.
+  ///
+  /// Shabdika 3.0 rev 16 (the ">1 minute" fix): the old implementation sent
+  /// the whole file as ONE PUT with one 30-minute timeout — long podcast
+  /// episodes (bigger files, slower mobile uplinks) failed outright, and
+  /// any transient network error killed the entire episode upload. This
+  /// implementation follows Google's resumable-upload protocol exactly:
+  ///
+  ///   1. initiate the resumable session (metadata only) → upload URL
+  ///   2. PUT the file in 8 MB chunks, each with a Content-Range header
+  ///   3. 308 Resume Incomplete → next chunk (honor the server's Range)
+  ///   4. 200/201 on the final chunk → upload complete, video id returned
+  ///   5. 401 → the access token expired mid-upload → refresh, retry the
+  ///      SAME chunk (works for uploads of any length)
+  ///   6. 5xx / network error → retry the SAME chunk with backoff — an
+  ///      interrupted hour-long episode resumes instead of restarting
+  ///
+  /// A 1-minute clip and a 1-hour episode take the exact same path; there
+  /// is no code path that treats long videos differently.
   Future<String?> uploadToYouTube({
     required File file,
     required String title,
@@ -1474,8 +1513,12 @@ class LiveService {
     required String privacy,
     void Function(double progress)? onProgress,
   }) async {
-    final token = await youtubeAccessToken();
+    var token = await youtubeAccessToken();
     if (token == null) throw Exception('Could not get a YouTube access token');
+
+    const chunkSize = 8 * 1024 * 1024; // 8 MB per PUT — memory-bounded.
+    final total = file.lengthSync();
+    if (total <= 0) throw Exception('The recording file is empty');
 
     final client = http.Client();
     try {
@@ -1501,7 +1544,7 @@ class LiveService {
       )
         ..headers['Authorization'] = 'Bearer $token'
         ..headers['Content-Type'] = 'application/json; charset=UTF-8'
-        ..headers['X-Upload-Content-Length'] = '${file.lengthSync()}'
+        ..headers['X-Upload-Content-Length'] = '$total'
         ..headers['X-Upload-Content-Type'] = 'video/mp4'
         ..body = jsonEncode(metadata);
 
@@ -1513,38 +1556,166 @@ class LiveService {
         throw Exception('YouTube init failed (${initRes.statusCode}): ${body.body.substring(0, body.body.length.clamp(0, 300))}');
       }
 
-      // 2) Stream the file through a StreamedRequest (constant memory).
-      final length = file.lengthSync();
-      final req = http.StreamedRequest('PUT', Uri.parse(uploadUri))
-        ..headers['Authorization'] = 'Bearer $token'
-        ..headers['Content-Type'] = 'video/mp4'
-        ..headers['Content-Length'] = '$length'
-        ..contentLength = length;
-
-      int sent = 0;
-      // Fire-and-forget piping: the sink feeds the request as the client
-      // drains it (StreamedRequest).
-      file.openRead().listen(
-        (chunk) {
-          sent += chunk.length;
-          onProgress?.call(length > 0 ? sent / length : 0);
-          req.sink.add(chunk);
-        },
-        onDone: () => req.sink.close(),
-        onError: (e) => req.sink.addError(e),
-        cancelOnError: true,
-      );
-
-      final res = await client.send(req).timeout(const Duration(minutes: 30));
-      final body = await http.Response.fromStream(res);
-      if (res.statusCode < 200 || res.statusCode >= 300) {
-        throw Exception('YouTube upload failed (${res.statusCode})');
+      // 2) Stream the file chunk by chunk.
+      final raf = await file.open();
+      try {
+        var pos = 0;
+        while (pos < total) {
+          final remaining = total - pos;
+          final len = remaining < chunkSize ? remaining : chunkSize;
+          await raf.setPosition(pos);
+          final data = await raf.read(len);
+          if (data.isEmpty) {
+            throw Exception('Recording file ended early at byte $pos');
+          }
+          final r = await _uploadYouTubeChunk(
+            client: client,
+            uploadUri: uploadUri,
+            token: () => token,
+            onToken: (t) => token = t,
+            refresh: youtubeAccessToken,
+            data: data,
+            start: pos,
+            total: total,
+            onProgress: onProgress,
+          );
+          if (r.id != null) return r.id;
+          pos = r.next;
+        }
+        // Every byte acknowledged without a 2xx (rare 308-on-final-chunk) —
+        // an empty PUT asks the server to process what it holds.
+        for (var i = 0; i < 3; i++) {
+          final id = await _finalizeYouTubeUpload(
+            client: client,
+            uploadUri: uploadUri,
+            token: () => token,
+            total: total,
+          );
+          if (id != null) return id;
+          await Future<void>.delayed(const Duration(seconds: 3));
+        }
+        throw Exception('YouTube upload did not finalize');
+      } finally {
+        await raf.close();
       }
-      final decoded = jsonDecode(body.body) as Map<String, dynamic>;
-      return decoded['id']?.toString();
     } finally {
       client.close();
     }
+  }
+
+  /// PUTs one 8 MB chunk of the resumable session and returns the NEXT
+  /// confirmed byte position (plus the video id when the 2xx completion
+  /// response carried it). Handles 308 (continue), 401/403 (token refresh),
+  /// 5xx and network drops (same-chunk retry with backoff).
+  Future<({int next, String? id})> _uploadYouTubeChunk({
+    required http.Client client,
+    required String uploadUri,
+    required String Function() token,
+    required void Function(String) onToken,
+    required Future<String?> Function() refresh,
+    required Uint8List data,
+    required int start,
+    required int total,
+    required void Function(double)? onProgress,
+  }) async {
+    var pos = start;
+    var attempt = 0;
+    while (true) {
+      try {
+        final req = http.Request('PUT', Uri.parse(uploadUri))
+          ..headers['Authorization'] = 'Bearer ${token()}'
+          ..headers['Content-Type'] = 'application/octet-stream'
+          ..headers['Content-Length'] = '${data.length}'
+          ..headers['Content-Range'] =
+              'bytes $pos-${pos + data.length - 1}/$total'
+          ..bodyBytes = data;
+
+        final res = await client
+            .send(req)
+            .timeout(const Duration(minutes: 10));
+
+        if (res.statusCode == 308) {
+          // Resume Incomplete — the server acknowledges this range. Honor
+          // the confirmed byte from the Range header (normally the whole
+          // chunk; a partial accept resumes from exactly there).
+          final range = res.headers['range'] ?? res.headers['Range'];
+          var confirmed = pos + data.length - 1;
+          final m = RegExp(r'bytes=0-(\d+)').firstMatch(range ?? '');
+          if (m != null) {
+            confirmed = int.tryParse(m.group(1)!) ?? confirmed;
+          }
+          final next = confirmed + 1;
+          onProgress?.call((next / total).clamp(0.0, 1.0));
+          return (next: next, id: null);
+        } else if (res.statusCode == 401 || res.statusCode == 403) {
+          // The access token expired mid-upload (long episodes). Refresh
+          // and retry the SAME chunk.
+          attempt++;
+          final t = await refresh();
+          if (t == null) throw Exception('YouTube token expired mid-upload');
+          onToken(t);
+        } else if (res.statusCode >= 500) {
+          // Transient server error — retry the same chunk.
+          attempt++;
+          await _ytBackoff(attempt);
+        } else if (res.statusCode >= 200 && res.statusCode < 300) {
+          // Upload complete — the body carries the video resource.
+          final body = await http.Response.fromStream(res);
+          final id =
+              (jsonDecode(body.body) as Map<String, dynamic>)['id']?.toString();
+          onProgress?.call(1.0);
+          // No further chunks — signal completion.
+          return (next: total, id: id);
+        } else {
+          final body = await http.Response.fromStream(res);
+          throw Exception('YouTube upload failed (${res.statusCode}): '
+              '${body.body.length > 200 ? body.body.substring(0, 200) : body.body}');
+        }
+      } on TimeoutException {
+        attempt++;
+        await _ytBackoff(attempt);
+      } on http.ClientException {
+        // Network dropped mid-chunk — the resumable session keeps the
+        // already-uploaded bytes; retry the SAME chunk.
+        attempt++;
+        await _ytBackoff(attempt);
+      }
+      if (attempt > 5) {
+        throw Exception('YouTube upload failed after repeated network '
+            'errors');
+      }
+    }
+  }
+
+  /// Empty-PUT finalize probe for the rare case where every byte was
+  /// acknowledged (308) but no 2xx arrived. Returns the video id, or null
+  /// when the server still reports the upload incomplete.
+  Future<String?> _finalizeYouTubeUpload({
+    required http.Client client,
+    required String uploadUri,
+    required String Function() token,
+    required int total,
+  }) async {
+    final req = http.Request('PUT', Uri.parse(uploadUri))
+      ..headers['Authorization'] = 'Bearer ${token()}'
+      ..headers['Content-Type'] = 'application/octet-stream'
+      ..headers['Content-Length'] = '0'
+      ..headers['Content-Range'] = 'bytes */$total';
+    final res = await client.send(req).timeout(const Duration(minutes: 2));
+    final body = await http.Response.fromStream(res);
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      return (jsonDecode(body.body) as Map<String, dynamic>)['id']
+          ?.toString();
+    }
+    return null;
+  }
+
+  /// Backoff between chunk retries: 2, 4, 8, 16, 30 s (capped).
+  Future<void> _ytBackoff(int attempt) async {
+    final secs = const [2, 4, 8, 16, 30];
+    final s = attempt <= secs.length ? secs[attempt - 1] : 30;
+    debugPrint('YouTube upload: retrying chunk in ${s}s (attempt $attempt)');
+    await Future<void>.delayed(Duration(seconds: s));
   }
 
   // ── Search (invite sheet) ─────────────────────────────────────────────────

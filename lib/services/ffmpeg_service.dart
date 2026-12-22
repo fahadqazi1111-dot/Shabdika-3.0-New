@@ -568,18 +568,18 @@ class FFmpegService {
     try {
       const scale =
           '-vf "scale=720:720:force_original_aspect_ratio=decrease:force_divisible_by=2"';
-      final command =
-          '-y -ss $atSecond -i "$videoPath" -frames:v 1 $scale -q:v 5 "$outputPath"';
-      if (await _runSession(command, const Duration(minutes: 1)) &&
-          await File(outputPath).exists()) {
-        return outputPath;
-      }
-      // Retry at 0s in case the video is shorter than 1s.
-      if (await _runSession(
-              '-y -ss 0 -i "$videoPath" -frames:v 1 $scale -q:v 5 "$outputPath"',
-              const Duration(minutes: 1)) &&
-          await File(outputPath).exists()) {
-        return outputPath;
+      // Rev 16: ladder [atSecond, 1, 0] — the caller passes the MIDDLE of the
+      // recording; if the probe over-reported the duration, 1 s and then the
+      // first frame still produce a usable thumbnail.
+      for (final t in [atSecond, 1, 0]) {
+        if (t < 0) continue;
+        if (await _runSession(
+                '-y -ss $t -i "$videoPath" -frames:v 1 $scale -q:v 5 "$outputPath"',
+                const Duration(minutes: 1)) &&
+            await File(outputPath).exists() &&
+            await File(outputPath).length() > 0) {
+          return outputPath;
+        }
       }
       return null;
     } catch (e) {
