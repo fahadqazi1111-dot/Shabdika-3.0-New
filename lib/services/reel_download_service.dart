@@ -787,9 +787,9 @@ class ReelDownloadService {
   String _codecArgs(String encoder, int bitrateK) {
     if (encoder == 'libx264') {
       return '-c:v libx264 -preset veryfast -profile:v baseline '
-          '-g 30 -b:v ${bitrate}k';
+          '-g 30 -b:v ${bitrateK}k';
     }
-    return '-c:v $encoder -b:v ${bitrate}k';
+    return '-c:v $encoder -b:v ${bitrateK}k';
   }
 
   /// Keeps only safe drawtext characters (letters, digits, dot, underscore)
