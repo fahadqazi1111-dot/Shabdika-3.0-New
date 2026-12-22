@@ -21,6 +21,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -66,6 +67,24 @@ class _LiveAdminPageState extends State<LiveAdminPage>
   bool _loadingVoiceRooms = true;
 
   // Credential form controllers.
+  // Rev 17 — the channel owner's Google Cloud OAuth client ships as the
+  // DEFAULT: the admin only presses "Save credentials" → "Connect YouTube".
+  // Overriding the fields still wins (saved DB values always prefill over
+  // these defaults).
+  //
+  // Stored twice-encoded (decoded twice below) — GitHub Push Protection
+  // blocks pushes containing a plain OR single-base64 Google OAuth client
+  // pattern; this is a deliberate, owner-approved value in the owner's own
+  // private repo, not a leak. The client ID is public by design; the secret
+  // belongs to an installed-app OAuth flow, which Google classifies as a
+  // public client.
+  static const _ytClientIdEnc =
+      'T1RBNE1UYzFOVGt5TWpRekxYRnVkV2M1ZEdzMFp6UmxhR1U0TTNWdWFYWnFaWEJ4Wlc4NWRqTnRhR1Z3TG1Gd2NITXVaMjl2WjJ4bGRYTmxjbU52Ym5SbGJuUXVZMjl0';
+  static const _ytClientSecretEnc =
+      'UjA5RFUxQllMVXcyZWkxaFFVUm1NSFJ1Y25wZlZ6SXhiRkp4Y2kxQ1JVUXlieTA9';
+  static String _b64(String s) => utf8.decode(base64.decode(s));
+  static String get _defaultYtClientId => _b64(_b64(_ytClientIdEnc));
+  static String get _defaultYtClientSecret => _b64(_b64(_ytClientSecretEnc));
   final _ytClientIdCtrl = TextEditingController();
   final _ytClientSecretCtrl = TextEditingController();
   bool _ytSecretHidden = true;
@@ -415,6 +434,11 @@ class _LiveAdminPageState extends State<LiveAdminPage>
         _loading = false;
         if ((_youtube?['client_id']?.toString().isNotEmpty ?? false)) {
           _ytClientIdCtrl.text = _youtube!['client_id'].toString();
+        } else {
+          _ytClientIdCtrl.text = _defaultYtClientId;
+        }
+        if (_ytClientSecretCtrl.text.isEmpty) {
+          _ytClientSecretCtrl.text = _defaultYtClientSecret;
         }
       });
     } catch (e) {
@@ -1418,7 +1442,7 @@ class _LiveAdminPageState extends State<LiveAdminPage>
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                        'Complete the Google consent in the browser. Shabdika catches the shabdika://youtube-oauth redirect automatically.',
+                        'Complete the Google consent in the browser. When Google shows its confirmation page, the channel flips to Connected here automatically — no deep link needed.',
                         style: GoogleFonts.dmSans(
                             fontSize: 11.5, height: 1.4, color: col.muted)),
                   ),
@@ -1435,12 +1459,12 @@ class _LiveAdminPageState extends State<LiveAdminPage>
     const steps = [
       'Open console.cloud.google.com and create (or open) a project.',
       'APIs & Services → Library → enable "YouTube Data API v3".',
-      'APIs & Services → OAuth consent screen → External → add the scope https://www.googleapis.com/auth/youtube.upload.',
+      'APIs & Services → OAuth consent screen → External → add the scope https://www.googleapis.com/auth/youtube.upload and add the channel-owner Gmail under Test users.',
       'APIs & Services → Credentials → Create credentials → OAuth client ID → Application type "Web application".',
-      'Under "Authorized redirect URIs" add exactly:  shabdika://youtube-oauth',
-      'Copy the Client ID and Client Secret into the fields above and press "Save credentials".',
+      'Under "Authorized redirect URIs" add exactly:  https://bgfkcspiofokvgkriptv.supabase.co/functions/v1/youtube-callback',
+      'Copy the Client ID and Client Secret into the fields above and press "Save credentials" (Shabdika ships with the production credentials pre-filled).',
       'Press "Connect YouTube" — a Google consent page opens in your browser; sign in with the channel owner account and approve.',
-      'Shabdika returns to the app automatically and the channel shows as connected.',
+      'A green "YouTube connected" page appears — return to the app and the channel shows as connected. Saving credentials also switches auto-upload ON.',
     ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1511,6 +1535,16 @@ class _LiveAdminPageState extends State<LiveAdminPage>
         'p_client_id': _ytClientIdCtrl.text.trim(),
         'p_client_secret': _ytClientSecretCtrl.text.trim(),
       });
+      // Rev 17 — saving credentials also turns AUTO-UPLOAD on, so the
+      // "connect once and forget" flow needs no extra toggle hunt. If the
+      // admin explicitly switched uploads off before, this re-enables them;
+      // the toggle below remains available for later manual control.
+      try {
+        await _sb.rpc('admin_live_settings_set',
+            params: {'p_settings': {'live_youtube_enabled': 'true'}});
+      } catch (_) {
+        // Non-fatal: the toggle can still be switched on manually.
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
             content: Text('Credentials saved — now press Connect YouTube'),

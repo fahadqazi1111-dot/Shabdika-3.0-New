@@ -827,7 +827,21 @@ class LiveService {
   // ── YouTube OAuth ─────────────────────────────────────────────────────────
 
   /// Hosts the OAuth consent URL the admin browser flow opens.
-  static const youtubeRedirectUri = 'shabdika://youtube-oauth';
+  ///
+  /// Rev 17 — the redirect now lands on the `youtube-callback` Edge Function
+  /// instead of the custom `shabdika://` scheme. A "Web application" OAuth
+  /// client (the type every setup guide tells the admin to create) rejects
+  /// custom URI schemes at the consent page with redirect_uri_mismatch, so
+  /// the deep-link flow could never complete. An https redirect is always
+  /// accepted; the function exchanges the code server-side and flips
+  /// `youtube_connected`, which the admin panel's status poll picks up.
+  static const youtubeRedirectUri =
+      'https://bgfkcspiofokvgkriptv.supabase.co/functions/v1/youtube-callback';
+
+  /// Legacy custom-scheme redirect — kept only for OAuth clients that are
+  /// explicitly created as iOS/Android types (unused by the default flow).
+  static const youtubeLegacyRedirectUri = 'shabdika://youtube-oauth';
+
   static const youtubeScope = 'https://www.googleapis.com/auth/youtube.upload';
 
   String youtubeConsentUrl(String clientId) =>
@@ -839,9 +853,10 @@ class LiveService {
       '&access_type=offline'
       '&prompt=consent';
 
-  /// Called from the app deep-link handler when Google redirects back with
-  /// ?code=... — exchanges the code server-side (client secret never leaves
-  /// the database) and returns whether it is still pending.
+  /// LEGACY deep-link path — only used when the redirect was
+  /// `shabdika://youtube-oauth` (iOS/Android-type OAuth clients). The default
+  /// flow never calls this anymore: the Edge Function performs the exchange
+  /// itself. Kept so an alternate client type keeps working without changes.
   Future<String?> exchangeYouTubeCode(String code) async {
     try {
       final res = await _sb.rpc('youtube_oauth_exchange', params: {'p_code': code});
@@ -1396,6 +1411,7 @@ class LiveService {
                 title: '${claim.hostName} — ${claim.title} (Shabdika Podcast)',
                 description: 'Recorded live on Shabdika Podcast.',
                 privacy: claim.youtubePrivacy,
+                thumbnailFile: File('${tmp.path}/live_thumb_$sessionId.jpg'),
                 onProgress: (p) => onProgress?.call(
                     90 + (p * 0.08).round(), 'Uploading full episode to YouTube…'),
               );
@@ -1511,6 +1527,7 @@ class LiveService {
     required String title,
     required String description,
     required String privacy,
+    File? thumbnailFile,
     void Function(double progress)? onProgress,
   }) async {
     var token = await youtubeAccessToken();
@@ -1579,7 +1596,19 @@ class LiveService {
             total: total,
             onProgress: onProgress,
           );
-          if (r.id != null) return r.id;
+          if (r.id != null) {
+            // Rev 17 — brand the episode with its own middle-frame thumbnail
+            // so YouTube's grid shows the real recording, not an auto frame.
+            await _setYouTubeThumbnail(
+              client: client,
+              videoId: r.id!,
+              token: () => token,
+              onToken: (t) => token = t,
+              refresh: youtubeAccessToken,
+              thumb: thumbnailFile,
+            );
+            return r.id;
+          }
           pos = r.next;
         }
         // Every byte acknowledged without a 2xx (rare 308-on-final-chunk) —
@@ -1591,7 +1620,17 @@ class LiveService {
             token: () => token,
             total: total,
           );
-          if (id != null) return id;
+          if (id != null) {
+            await _setYouTubeThumbnail(
+              client: client,
+              videoId: id,
+              token: () => token,
+              onToken: (t) => token = t,
+              refresh: youtubeAccessToken,
+              thumb: thumbnailFile,
+            );
+            return id;
+          }
           await Future<void>.delayed(const Duration(seconds: 3));
         }
         throw Exception('YouTube upload did not finalize');
@@ -1708,6 +1747,47 @@ class LiveService {
           ?.toString();
     }
     return null;
+  }
+
+  /// Rev 17 — pushes the episode's own middle-frame thumbnail onto the
+  /// uploaded YouTube video via `thumbnails.set` (allowed by the
+  /// youtube.upload scope). NON-FATAL by design: a failed thumbnail push
+  /// never fails the upload — YouTube's auto frame stays in that case.
+  Future<void> _setYouTubeThumbnail({
+    required http.Client client,
+    required String videoId,
+    required String Function() token,
+    required void Function(String) onToken,
+    required Future<String?> Function() refresh,
+    File? thumb,
+  }) async {
+    if (thumb == null) return;
+    try {
+      if (!await thumb.exists()) return;
+      final bytes = await thumb.readAsBytes();
+      if (bytes.isEmpty || bytes.lengthInBytes > 2 * 1024 * 1024) return;
+      for (var attempt = 0; attempt < 2; attempt++) {
+        final req = http.Request(
+          'POST',
+          Uri.parse('https://www.googleapis.com/upload/youtube/v3/thumbnails/'
+              'set?videoId=$videoId'),
+        )
+          ..headers['Authorization'] = 'Bearer ${token()}'
+          ..headers['Content-Type'] = 'image/jpeg'
+          ..bodyBytes = bytes;
+        final res = await client.send(req).timeout(const Duration(seconds: 60));
+        if (res.statusCode >= 200 && res.statusCode < 300) return;
+        if (res.statusCode == 401 || res.statusCode == 403) {
+          final t = await refresh();
+          if (t == null) return;
+          onToken(t);
+          continue;
+        }
+        return; // Other errors — keep YouTube's auto thumbnail.
+      }
+    } catch (e) {
+      debugPrint('YouTube thumbnail set (non-fatal): $e');
+    }
   }
 
   /// Backoff between chunk retries: 2, 4, 8, 16, 30 s (capped).
