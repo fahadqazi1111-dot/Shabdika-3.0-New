@@ -1530,8 +1530,12 @@ class LiveService {
     File? thumbnailFile,
     void Function(double progress)? onProgress,
   }) async {
-    var token = await youtubeAccessToken();
-    if (token == null) throw Exception('Could not get a YouTube access token');
+    // `token` is assigned inside the onToken closure below, and Dart's flow
+    // analysis refuses to promote a closure-assigned variable — so declare it
+    // non-nullable up front (the fetch result is null-checked into it).
+    final fetched = await youtubeAccessToken();
+    if (fetched == null) throw Exception('Could not get a YouTube access token');
+    String token = fetched;
 
     const chunkSize = 8 * 1024 * 1024; // 8 MB per PUT — memory-bounded.
     final total = file.lengthSync();
