@@ -641,7 +641,7 @@ packages:
     source: hosted
     version: "10.12.0"
   functions_client:
-    dependency: transitive
+    dependency: "direct main"
     description:
       name: functions_client
       sha256: "94074d62167ae634127ef6095f536835063a7dc80f2b1aa306d2346ff9023996"

@@ -19,6 +19,7 @@ import 'dart:io';
 import 'dart:math' show max, min;
 
 import 'package:flutter/foundation.dart';
+import 'package:functions_client/functions_client.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -934,10 +935,17 @@ class LiveService {
   /// Returns (broadcastId, ingestUrl) where ingestUrl is
   /// `ingestionAddress/streamName` — the RTMP URL the Zego relay pushes to.
   /// Privacy is decided server-side (the admin's live_youtube_privacy).
-  Future<(String broadcastId, String ingestUrl)?> youtubeLiveCreate(
+  ///
+  /// rev 19 — THROWS with the real, actionable reason. The edge function
+  /// answers failures with HTTP 400 + {error, description}; supabase turns
+  /// that into a FunctionException whose details used to be swallowed into
+  /// a generic "broadcast could not be created", leaving the host blind to
+  /// causes like `liveStreamingNotEnabled`.
+  Future<(String broadcastId, String ingestUrl)> youtubeLiveCreate(
       String sessionId, {
         required String title,
       }) async {
+    Object? err;
     try {
       final res = await _sb.functions.invoke('youtube-live', body: {
         'action': 'create',
@@ -945,20 +953,74 @@ class LiveService {
         'title': title,
       });
       final m = Map<String, dynamic>.from(res.data as Map);
-      if (m['ok'] != true) {
-        debugPrint('youtubeLiveCreate: ${m['error']} ${m['description']}');
-        return null;
+      if (m['ok'] == true) {
+        final addr = (m['ingestAddress'] ?? '').toString();
+        final name = (m['streamName'] ?? '').toString();
+        final broadcastId = (m['broadcastId'] ?? '').toString();
+        if (broadcastId.isNotEmpty && addr.isNotEmpty && name.isNotEmpty) {
+          final url = addr.endsWith('/') ? '$addr$name' : '$addr/$name';
+          return (broadcastId, url);
+        }
+        err = 'incomplete live setup from YouTube '
+            '(missing ${broadcastId.isEmpty ? 'broadcast id' : 'RTMP ingest'})';
+      } else {
+        err = '${m['error'] ?? ''} ${m['description'] ?? ''}';
       }
-      final addr = (m['ingestAddress'] ?? '').toString();
-      final name = (m['streamName'] ?? '').toString();
-      final broadcastId = (m['broadcastId'] ?? '').toString();
-      if (broadcastId.isEmpty || addr.isEmpty || name.isEmpty) return null;
-      final url = addr.endsWith('/') ? '$addr$name' : '$addr/$name';
-      return (broadcastId, url);
     } catch (e) {
-      debugPrint('youtubeLiveCreate: $e');
-      return null;
+      err = e;
     }
+    debugPrint('youtubeLiveCreate: $err');
+    throw Exception(_friendlyLiveError(err));
+  }
+
+  /// rev 19 — maps a failed youtube-live `create` to a sentence the host
+  /// can act on: the channel's LIVE switch (youtube.com/features), a missing
+  /// OAuth scope (re-connect), or YouTube's own message. The edge function
+  /// answers with JSON; functions_client hands that over either already
+  /// decoded (details is a Map) or as a raw body string.
+  String _friendlyLiveError(Object? e) {
+    String raw = '';
+    if (e is FunctionException) {
+      final d = e.details;
+      if (d is Map) {
+        raw = (d['description'] ?? d['error'] ?? '').toString();
+      } else {
+        raw = d?.toString() ?? '';
+        try {
+          final m = jsonDecode(raw);
+          if (m is Map) {
+            raw = (m['description'] ?? m['error'] ?? '').toString();
+          }
+        } catch (_) {
+          // Not JSON — keep the raw text; the reason often rides in it.
+        }
+      }
+      if (raw.isEmpty) raw = 'HTTP ${e.status}';
+    } else {
+      raw = e?.toString() ?? '';
+    }
+    final low = raw.toLowerCase();
+    if (low.contains('not enabled for live streaming') ||
+        low.contains('livestreamingnotenabled')) {
+      return 'LIVE is not enabled on your YouTube channel yet. Enable it at '
+          'youtube.com/features (phone verification — YouTube can take up to '
+          '24 hours to switch it on), then start the podcast again. '
+          'Recording in-app meanwhile.';
+    }
+    if (low.contains('scope')) {
+      return 'the connected channel has not granted the live permission — '
+          'reconnect YouTube in Admin → YouTube once, then try again';
+    }
+    if (low.contains('not_connected')) {
+      return 'YouTube is not connected — connect the channel in '
+          'Admin → YouTube first';
+    }
+    if (low.contains('forbidden')) {
+      return 'only the main host or an admin can manage the YouTube live';
+    }
+    raw = raw.replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
+    if (raw.isEmpty) return 'broadcast could not be created';
+    return raw.length > 240 ? '${raw.substring(0, 240)}…' : raw;
   }
 
   /// Sets the live broadcast thumbnail (JPEG bytes, ≤2 MB). Non-fatal.
@@ -1127,13 +1189,31 @@ class LiveService {
           }
         }
       }
-      // How much of this clip falls inside the admin-configured in-app window.
+      // rev 19 — the window STAMPED on the session at record start decides
+      // (the admin may flip the setting mid-session; the live config is only
+      // a fallback when the session row cannot be read).
+      int stampedInApp = cfg.recordingInAppSeconds;
+      try {
+        final s = await getSession(sessionId);
+        final v = s?.recordingInAppSeconds;
+        if (v != null && v >= 0) stampedInApp = v;
+      } catch (_) {}
+
+      // How much of this clip falls inside the in-app window.
       int keepSeconds = 0;
-      if (fullSeconds > 0) {
-        if (fullSeconds <= cfg.recordingInAppSeconds) {
+      if (stampedInApp <= 0) {
+        // 0-minute YouTube-live session that FELL BACK to a local recording.
+        // The in-app file IS the full span — the merge then saves the whole
+        // episode (claim.inAppSeconds <= 0 → maxSpan) and the YouTube path
+        // reuses the same bytes. With the old code nothing was registered
+        // here and the recording always failed with "No host clips were
+        // received for this recording".
+        keepSeconds = fullSeconds > 0 ? fullSeconds : 7200;
+      } else if (fullSeconds > 0) {
+        if (fullSeconds <= stampedInApp) {
           keepSeconds = fullSeconds;
         } else {
-          keepSeconds = cfg.recordingInAppSeconds - (offsetMs / 1000).floor();
+          keepSeconds = stampedInApp - (offsetMs / 1000).floor();
         }
       } else {
         // The probe failed but the capture EXISTS — never drop the clip:
@@ -1141,8 +1221,8 @@ class LiveService {
         // and pads every clip to the window anyway). A silently dropped clip
         // used to fail the whole recording with "No host clips were
         // received" even though this device had captured everything.
-        keepSeconds = (cfg.recordingInAppSeconds - (offsetMs / 1000).floor())
-            .clamp(1, cfg.recordingInAppSeconds);
+        keepSeconds =
+            (stampedInApp - (offsetMs / 1000).floor()).clamp(1, stampedInApp);
       }
 
       String? keepUrl;

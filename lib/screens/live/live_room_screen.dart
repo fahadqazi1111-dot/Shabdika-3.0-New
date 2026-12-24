@@ -405,9 +405,7 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
         _session.id,
         title: '${_session.hostName} — ${_session.title} (Shabdika Podcast LIVE)',
       );
-      if (created == null || mounted == false) {
-        throw Exception('broadcast could not be created');
-      }
+      if (mounted == false) return;
       _ytBroadcastId = created.$1;
       _ytIngestUrl = created.$2;
 
@@ -447,8 +445,11 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       // GRACEFUL FALLBACK — record in-app instead (full span is saved).
       _ytLiveFallback = true;
       if (mounted) {
+        // rev 19 — the service throws the REAL reason (liveStreamingNotEnabled,
+        // missing scope, …); show it clean instead of "Exception: …".
+        final why = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('YouTube live unavailable ($e) — recording in-app '
+          content: Text('YouTube live unavailable ($why) — recording in-app '
               'instead; it will upload after saving'),
           backgroundColor: Colors.redAccent,
         ));

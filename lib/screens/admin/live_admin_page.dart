@@ -1156,7 +1156,11 @@ class _LiveAdminPageState extends State<LiveAdminPage>
               'YouTube LIVE mode: nothing is recorded or stored in-app — '
               'while the host is on air the podcast streams LIVE on your '
               'YouTube channel, and afterwards the app shows only its '
-              'mid-stream thumbnail with a "visit YouTube" button.',
+              'mid-stream thumbnail with a "visit YouTube" button. '
+              'Requires LIVE streaming enabled on the channel '
+              '(youtube.com/features — phone verification, up to 24 h); '
+              'if LIVE is off or YouTube is disconnected, the room records '
+              'in-app instead.',
           child: Wrap(
             spacing: 8,
             runSpacing: 8,

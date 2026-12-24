@@ -2,7 +2,7 @@ name: shabdka_app
 description: "जहाँ शब्द बनते हैं एहसास - Audio Writing App"
 publish_to: 'none'
 
-version: 3.0.0+40
+version: 3.0.0+41
 
 environment:
   sdk: ">=3.0.0 <4.0.0"
@@ -17,6 +17,7 @@ dependencies:
 
   # Supabase (Core Backend)
   supabase_flutter: ^2.8.1
+  functions_client: ^2.5.0
 
 
   # Local Storage
