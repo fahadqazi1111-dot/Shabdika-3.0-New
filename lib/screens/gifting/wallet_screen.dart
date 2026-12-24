@@ -1,5 +1,6 @@
 // ignore_for_file: use_build_context_synchronously
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -55,6 +56,14 @@ class _WalletScreenState extends State<WalletScreen>
 
   Future<void> _load() async {
     await CoinService.instance.loadFinanceConfig();
+    // Rev 18 — the wallet opening is a second daily-refresh trigger: if the
+    // rate has not been refreshed in the last 20h, fetch it in the background
+    // (failures keep the last saved rate) and re-render with fresh INR.
+    unawaited(CoinService.instance
+        .refreshFxRateIfStale()
+        .then((_) {
+          if (mounted) setState(() {});
+        }));
     final results = await Future.wait([
       CoinService.instance.loadWallet(),
       CoinService.instance.loadCoinTransactions(),
@@ -218,7 +227,9 @@ class _WalletScreenState extends State<WalletScreen>
                 ]),
                 const SizedBox(height: 4),
                 Text(
-                    '1 coin ≈ \$${CoinService.instance.coinToUsd.toStringAsFixed(4)} — all prices shown in USD',
+                    '1 coin ≈ \$${CoinService.instance.coinToUsd.toStringAsFixed(4)} '
+                        '/ ₹${(CoinService.instance.coinToUsd * CoinService.instance.usdInr).toStringAsFixed(4)} '
+                        '— all prices shown in USD / INR',
                     style: GoogleFonts.dmSans(
                         fontSize: 11, color: Colors.white60)),
               ]),
@@ -455,11 +466,17 @@ class _WalletScreenState extends State<WalletScreen>
                       letterSpacing: 2)),
             ]),
             const SizedBox(height: 10),
-            Text('\$${(w?.earningsBalanceUsd ?? 0).toStringAsFixed(2)}',
-                style: GoogleFonts.playfairDisplay(
-                    fontSize: 38,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.white)),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                  CoinService.instance
+                      .usdTag(w?.earningsBalanceUsd ?? 0),
+                  style: GoogleFonts.playfairDisplay(
+                      fontSize: 34,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white)),
+            ),
             const SizedBox(height: 2),
             Text(
                 'available to withdraw • you keep ${_creatorSharePercent.toStringAsFixed(0)}% of every gift',
@@ -470,7 +487,7 @@ class _WalletScreenState extends State<WalletScreen>
               const SizedBox(width: 10),
               Expanded(
                   child: _earnStat('Lifetime',
-                      '\$${(w?.totalEarningsUsd ?? 0).toStringAsFixed(2)}')),
+                      CoinService.instance.usdTag(w?.totalEarningsUsd ?? 0))),
             ]),
           ]),
         ),
@@ -498,7 +515,7 @@ class _WalletScreenState extends State<WalletScreen>
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Text(
-                'Minimum withdrawal is \$${_minWithdrawalUsd.toStringAsFixed(0)} — keep earning!',
+                'Minimum withdrawal is ${CoinService.instance.usdTag(_minWithdrawalUsd)} — keep earning!',
                 textAlign: TextAlign.center,
                 style: GoogleFonts.dmSans(fontSize: 11, color: col.muted)),
           ),
@@ -582,7 +599,7 @@ class _WalletScreenState extends State<WalletScreen>
                 style: GoogleFonts.dmSans(fontSize: 11, color: col.muted)),
           ]),
         ),
-        Text('+\$${g.creatorEarnedUsd.toStringAsFixed(2)}',
+        Text('+${CoinService.instance.usdTag(g.creatorEarnedUsd)}',
             style: GoogleFonts.dmSans(
                 fontSize: 13, fontWeight: FontWeight.bold, color: Colors.green)),
       ]),
@@ -888,17 +905,18 @@ class _BuyCoinsSheetState extends State<_BuyCoinsSheet> {
                                           fontWeight: FontWeight.bold,
                                           color: col.text)),
                                   Text(
-                                      '≈ ${(p.coins * CoinService.instance.coinToUsd).toStringAsFixed(2)} USD value',
+                                      '≈ ${CoinService.instance.usdTag(p.coins * CoinService.instance.coinToUsd)} value',
                                       style: GoogleFonts.dmSans(
                                           fontSize: 10.5, color: col.muted)),
                                 ]),
                           ),
                           Text(
                               demoMode
-                                  ? '\$${p.displayPriceUsd.toStringAsFixed(2)}'
+                                  ? CoinService.instance
+                                      .usdTag(p.displayPriceUsd)
                                   : (storeProduct?.price ?? '—'),
                               style: GoogleFonts.playfairDisplay(
-                                  fontSize: 18,
+                                  fontSize: 15,
                                   fontWeight: FontWeight.bold,
                                   color: sel
                                       ? AppConstants.goldColor
@@ -1005,7 +1023,7 @@ class _BuyCoinsSheetState extends State<_BuyCoinsSheet> {
                       : _selected == null
                           ? 'Select a pack'
                           : demoMode
-                              ? 'Pay \$${_selected!.displayPriceUsd.toStringAsFixed(2)} — get ${_selected!.coins} coins'
+                              ? 'Pay ${CoinService.instance.usdTag(_selected!.displayPriceUsd)} — get ${_selected!.coins} coins'
                               : 'Pay ${_storeProducts[_selected!.id]?.price ?? '—'} — get ${_selected!.coins} coins',
                   style: GoogleFonts.dmSans(
                       fontWeight: FontWeight.bold, fontSize: 14),
@@ -1115,7 +1133,8 @@ class _WithdrawSheetState extends State<_WithdrawSheet> {
                       fontWeight: FontWeight.bold,
                       color: col.text)),
               Text(
-                  'Available: \$${widget.availableUsd.toStringAsFixed(2)} (minimum \$${widget.minUsd.toStringAsFixed(0)})',
+                  'Available: ${CoinService.instance.usdTag(widget.availableUsd)} '
+                  '(minimum ${CoinService.instance.usdTag(widget.minUsd)})',
                   style: GoogleFonts.dmSans(fontSize: 12, color: col.muted)),
               const SizedBox(height: 16),
               TextField(

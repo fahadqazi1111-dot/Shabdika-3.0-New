@@ -19,6 +19,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:video_thumbnail/video_thumbnail.dart';
 
 import '../../models/live_session_models.dart';
@@ -265,6 +266,25 @@ class _LiveRecordingsScreenState extends State<LiveRecordingsScreen> {
         content: Text('Could not delete the recording: $error'),
         backgroundColor: Colors.redAccent,
       ));
+    }
+  }
+
+  /// Opens a YouTube episode link (deep link when installed, else browser).
+  Future<void> _openYouTubeLink(String url) async {
+    try {
+      final ok = await launchUrl(Uri.parse(url),
+          mode: LaunchMode.externalApplication);
+      if (!ok && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Could not open YouTube'),
+            backgroundColor: Colors.redAccent));
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Could not open YouTube'),
+            backgroundColor: Colors.redAccent));
+      }
     }
   }
 
@@ -548,6 +568,30 @@ class _LiveRecordingsScreenState extends State<LiveRecordingsScreen> {
                 ],
               ),
             ),
+            // The client's requirement, verbatim: below the thumbnail, the
+            // "visit YouTube" button for every episode that lives there.
+            if (s.hasFullEpisode)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+                child: SizedBox(
+                  width: double.infinity,
+                  height: 34,
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.redAccent,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                    icon: const Icon(Icons.smart_display_rounded, size: 15),
+                    label: Text('To watch the full podcast, visit YouTube',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.dmSans(
+                            fontSize: 11.5, fontWeight: FontWeight.w800)),
+                    onPressed: () => _openYouTubeLink(s.youtubeUrl!),
+                  ),
+                ),
+              ),
             Padding(
               padding: const EdgeInsets.all(10),
               child: Column(

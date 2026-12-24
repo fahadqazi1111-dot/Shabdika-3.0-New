@@ -1,5 +1,6 @@
 // ignore_for_file: avoid_print
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -44,12 +45,22 @@ class CoinService {
   bool _paymentsDemo = true;
   bool get paymentsDemo => _paymentsDemo;
 
-  // Country → available payment methods from the finance config
-  // (rendered by checkout surfaces once a real gateway is connected).
-  Map<String, dynamic>? _paymentMethods;
-  Map<String, dynamic>? get paymentMethods => _paymentMethods;
+  // ── USD → INR (rev 18): shown as "$X / ₹Y" everywhere money appears ──────
+  // Seeded from the backend config, refreshed DAILY from Frankfurter's free
+  // API. If a daily fetch fails, the last saved rate keeps being used — no
+  // manual update is ever needed.
+  double _usdInr = 88.0;
+  double get usdInr => _usdInr;
+  bool _fxRefreshedInFlight = false;
 
-  /// Loads the public finance config so every price renders in USD.
+  /// "\$1.99 / ₹184.71" — the exact format every price in the coin store,
+  /// wallet and earnings uses (USD first, INR after the slash).
+  String usdTag(double usd, {int inrDecimals = 2}) {
+    final inr = usd * _usdInr;
+    return r'$' + '${usd.toStringAsFixed(2)} / ₹${inr.toStringAsFixed(inrDecimals)}';
+  }
+
+  /// Loads the public finance config so every price renders in USD / INR.
   Future<void> loadFinanceConfig() async {
     try {
       final res = await _sb.rpc('finance_public_config');
@@ -58,6 +69,7 @@ class CoinService {
         _minWithdrawalUsd = _num(res['min_withdrawal_usd'], fallback: 10);
         _creatorSharePercent = _num(res['revenue_share_percent'], fallback: 60);
         _paymentsDemo = res['payments_demo_enabled'] == true;
+        _usdInr = _num(res['usd_inr'], fallback: 88.0);
         _paymentMethods = res['payment_methods'] is Map
             ? Map<String, dynamic>.from(res['payment_methods'] as Map)
             : null;
@@ -66,6 +78,66 @@ class CoinService {
       print('CoinService.loadFinanceConfig: $e');
     }
   }
+
+  /// DAILY AUTO EXCHANGE RATE — fetches Frankfurter's USD→INR and pushes it
+  /// to the backend. The server-side RPC throttles accepted updates to one
+  /// per 20 hours and sanity-bounds the value; on ANY failure the last saved
+  /// rate stays in place (both here and server-side). Fire-and-forget safe.
+  Future<void> refreshFxRateIfStale() async {
+    if (_fxRefreshedInFlight) return;
+    _fxRefreshedInFlight = true;
+    try {
+      final client = HttpClient();
+      client.connectionTimeout = const Duration(seconds: 12);
+      final req = await client
+          .getUrl(Uri.parse('https://api.frankfurter.app/latest?from=USD&to=INR'))
+          .timeout(const Duration(seconds: 15));
+      final res = await req.close().timeout(const Duration(seconds: 15));
+      final body = await res.transform(utf8.decoder).join();
+      client.close();
+      if (res.statusCode != 200) {
+        print('CoinService.refreshFxRate: HTTP ${res.statusCode} — keeping '
+            'the last saved rate ($_usdInr)');
+        return;
+      }
+      final payload = jsonDecode(body) as Map<String, dynamic>;
+      final rates = payload['rates'];
+      if (rates is! Map || rates['INR'] is! num) {
+        print('CoinService.refreshFxRate: unexpected payload — keeping the '
+            'last saved rate ($_usdInr)');
+        return;
+      }
+      final fetched = (rates['INR'] as num).toDouble();
+      try {
+        final rpc = await _sb.rpc('finance_refresh_fx_rate',
+            params: {'p_payload': payload});
+        if (rpc is Map && rpc['usd_inr'] != null) {
+          _usdInr = _num(rpc['usd_inr'], fallback: fetched);
+        } else {
+          _usdInr = fetched; // server rejected oddly — trust the fresh fetch
+        }
+        print('CoinService.refreshFxRate: USD→INR = $_usdInr '
+            '(as of ${payload['date']})');
+      } catch (e) {
+        // The RPC update failed (offline session etc.) — still use the
+        // freshly fetched rate for THIS session; the saved one is untouched.
+        _usdInr = fetched;
+        print('CoinService.refreshFxRate: rpc failed, session-only rate '
+            'applied: $e');
+      }
+    } catch (e) {
+      // Network failed — keep the last saved rate, exactly as required.
+      print('CoinService.refreshFxRate: fetch failed — keeping the last '
+          'saved rate ($_usdInr): $e');
+    } finally {
+      _fxRefreshedInFlight = false;
+    }
+  }
+
+  // Country → available payment methods from the finance config
+  // (rendered by checkout surfaces once a real gateway is connected).
+  Map<String, dynamic>? _paymentMethods;
+  Map<String, dynamic>? get paymentMethods => _paymentMethods;
 
   // ─────────────────────────────────────────────────────────────────────────
   // WALLET

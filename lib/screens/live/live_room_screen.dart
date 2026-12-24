@@ -21,10 +21,12 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' show max, min;
 
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart'
     show RealtimeChannel, Supabase;
 import 'package:wakelock_plus/wakelock_plus.dart';
@@ -37,6 +39,7 @@ import '../../services/coin_service.dart';
 import '../../services/gold_service.dart';
 import '../../services/live_local_recorder.dart';
 import '../../services/live_service.dart';
+import '../../services/supabase_service.dart';
 import '../../services/voice_bgm_service.dart';
 import '../../utils/camera_permission.dart';
 import '../../utils/constants.dart';
@@ -141,6 +144,24 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   // switched on mid-session, so both hosts always land in the recording.
   bool _cameraAllowed = true;
   final List<String> _myChunkStoragePaths = [];
+
+  // ── YouTube LIVE — the "0 minutes" mode (rev 18) ────────────────────────
+  // When the admin sets the in-app recording duration to 0, the podcast
+  // records NOTHING in-app: the main host's published stream relays (RTMP)
+  // LIVE to a YouTube broadcast while the room is on air. The app keeps
+  // only mid-stream thumbnails — the episode itself lives on YouTube.
+  // Any failure falls back to the normal local-recording pipeline so the
+  // session is never lost.
+  bool _ytLiveActive = false;
+  bool _ytLiveFallback = false;
+  bool _ytLiveMode = false; // true from successful start until finish begins
+  String _ytBroadcastId = '';
+  String _ytIngestUrl = '';
+  final List<File> _ytSnapshots = [];
+  Timer? _ytSnapTimer;
+  int _ytSnapCount = 0;
+  DateTime? _ytLiveStartedAt;
+  Future<void>? _ytFinishFuture;
 
   bool _ended = false;
   bool _popped = false;
@@ -269,27 +290,38 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
   /// start/stop their local clip recorder, finished recordings clean up the
   /// raw uploads of this device.
   void _onRecordingSideEffects(String prevStatus, LiveSession s) {
-    // Recording became active → every publishing host records itself.
-    // In the 'main' (solo) layout only the main host's device records —
-    // co-host clips would never appear in the merged video anyway.
+    // Recording became active → mode split (rev 18):
+    //   in-app seconds == 0 → YouTube LIVE: the MAIN host relays the room's
+    //     published stream to YouTube; nothing is recorded locally.
+    //   otherwise → every publishing host records its own clip. In the
+    //     'main' (solo) layout only the main host's device records —
+    //     co-host clips would never appear in the merged video anyway.
     if (s.recordingStatus == 'recording' &&
         prevStatus != 'recording' &&
         s.recordingStartedAt != null) {
-      final shouldRecord = _publishing &&
-          (s.recordingLayout != 'main' || _isMainHost) &&
-          !_myChunkStarted &&
-          !_ended;
-      if (shouldRecord) {
-        _myChunkStarted = true;
-        unawaited(_startMyChunk());
+      final ytLiveMode = s.recordingInAppSeconds == 0;
+      if (ytLiveMode && _isMainHost && _publishing && !_ended) {
+        unawaited(_startYouTubeLiveMode());
+      } else if (!ytLiveMode || _ytLiveFallback) {
+        final shouldRecord = _publishing &&
+            (s.recordingLayout != 'main' || _isMainHost) &&
+            !_myChunkStarted &&
+            !_ended;
+        if (shouldRecord) {
+          _myChunkStarted = true;
+          unawaited(_startMyChunk());
+        }
       }
     }
-    // Recording stopped → hand the clip in.
+    // Recording stopped → finish the YouTube live, or hand the clip in.
     if (prevStatus == 'recording' &&
-        s.recordingStatus != 'recording' &&
-        LiveChunkRecorder.instance.isRecording &&
-        LiveChunkRecorder.instance.sessionId == s.id) {
-      _handInMyChunk();
+        s.recordingStatus != 'recording') {
+      if (_ytLiveMode) {
+        unawaited(_finishYouTubeLiveOnce());
+      } else if (LiveChunkRecorder.instance.isRecording &&
+          LiveChunkRecorder.instance.sessionId == s.id) {
+        _handInMyChunk();
+      }
     }
     // Recording SAVED → delete this device's raw uploads (best effort).
     // 'failed' keeps the raw clips in storage — a retry from Podcast →
@@ -354,6 +386,209 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
       await Supabase.instance.client.storage.from('post_media').remove(paths);
     } catch (e) {
       debugPrint('chunk cleanup: $e');
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // YouTube LIVE — "0 minutes" mode (rev 18)
+  // ═══════════════════════════════════════════════════════════════
+
+  /// Relays this host's published stream LIVE to YouTube for the whole
+  /// session. Every failure degrades gracefully to the local recorder so a
+  /// broken YouTube setup can never cost the room its episode.
+  Future<void> _startYouTubeLiveMode() async {
+    _ytLiveStartedAt = DateTime.now();
+    _ytSnapshots.clear();
+    _ytSnapCount = 0;
+    try {
+      final created = await LiveService.instance.youtubeLiveCreate(
+        _session.id,
+        title: '${_session.hostName} — ${_session.title} (Shabdika Podcast LIVE)',
+      );
+      if (created == null || mounted == false) {
+        throw Exception('broadcast could not be created');
+      }
+      _ytBroadcastId = created.$1;
+      _ytIngestUrl = created.$2;
+
+      // Relay the Zego RTC stream to YouTube's RTMP ingest. The room keeps
+      // its normal low-latency audience path — the relay is additive.
+      final myStreamId = LiveService.streamForUid(widget.myUid);
+      final relay = await ZegoExpressEngine.instance
+          .addPublishCdnUrl(myStreamId, _ytIngestUrl);
+      if (relay.errorCode != 0) {
+        throw Exception('CDN relay refused (code ${relay.errorCode})');
+      }
+
+      _ytLiveActive = true;
+      _ytLiveMode = true;
+      unawaited(LiveService.instance
+          .youtubeLiveMarkStarted(_session.id, _ytBroadcastId));
+
+      // Mid-stream thumbnails: an early frame plus one every 3 minutes —
+      // at stop time the frame closest to the MIDDLE of the broadcast wins.
+      _scheduleYtSnapshot(const Duration(seconds: 45));
+      _ytSnapTimer = Timer.periodic(const Duration(minutes: 3), (_) {
+        _captureYtSnapshot();
+      });
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Going LIVE on YouTube — the podcast is streaming '
+              'to your channel right now'),
+          backgroundColor: AppConstants.inkColor,
+        ));
+      }
+    } catch (e) {
+      debugPrint('YouTube live start failed: $e');
+      _ytLiveActive = false;
+      _ytBroadcastId = '';
+      _ytIngestUrl = '';
+      // GRACEFUL FALLBACK — record in-app instead (full span is saved).
+      _ytLiveFallback = true;
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('YouTube live unavailable ($e) — recording in-app '
+              'instead; it will upload after saving'),
+          backgroundColor: Colors.redAccent,
+        ));
+      }
+      unawaited(_startMyChunk());
+    }
+  }
+
+  void _scheduleYtSnapshot(Duration delay) {
+    Future.delayed(delay, () {
+      if (_ytLiveActive && !_ended) _captureYtSnapshot();
+    });
+  }
+
+  /// Grabs the current frame of THIS host's published stream. Non-fatal.
+  Future<void> _captureYtSnapshot() async {
+    try {
+      final res = await ZegoExpressEngine.instance.takePublishStreamSnapshot();
+      final img = res.image;
+      if (res.errorCode != 0 || img == null) return;
+      final dir = await getTemporaryDirectory();
+      final f = File(
+          '${dir.path}/live_ytthumb_${_session.id}_${_ytSnapCount++}.jpg')
+        ..writeAsBytesSync(img.bytes);
+      _ytSnapshots.add(f);
+    } catch (e) {
+      debugPrint('YT snapshot: $e');
+    }
+  }
+
+  /// Ends the YouTube live: relay off, mid-broadcast thumbnail uploaded
+  /// (YouTube + app), broadcast completed, session flipped to saved with
+  /// the thumbnail + YouTube link. Fully non-fatal. Concurrent triggers
+  /// (stop echo, session end, leaving) share ONE job via [finishOnce].
+  Future<void> _finishYouTubeLiveOnce() {
+    final running = _ytFinishFuture;
+    if (running != null) return running;
+    final job = _finishYouTubeLiveMode();
+    _ytFinishFuture = job;
+    return job;
+  }
+
+  Future<void> _finishYouTubeLiveMode() async {
+    final active = _ytLiveMode;
+    _ytSnapTimer?.cancel();
+    _ytSnapTimer = null;
+    _ytLiveMode = false;
+    _ytLiveActive = false;
+    if (!active || _ytBroadcastId.isEmpty) {
+      if (_ytLiveFallback &&
+          LiveChunkRecorder.instance.isRecording &&
+          LiveChunkRecorder.instance.sessionId == _session.id) {
+        _handInMyChunk();
+      }
+      return;
+    }
+    if (_ytIngestUrl.isNotEmpty) {
+      try {
+        final myStreamId = LiveService.streamForUid(widget.myUid);
+        await ZegoExpressEngine.instance
+            .removePublishCdnUrl(myStreamId, _ytIngestUrl);
+      } catch (_) {}
+    }
+
+    // The thumbnail closest to the MIDDLE of the broadcast is the one used.
+    File? thumb;
+    if (_ytSnapshots.isNotEmpty) {
+      final span = _ytLiveStartedAt == null
+          ? null
+          : DateTime.now().difference(_ytLiveStartedAt!);
+      if (span == null) {
+        thumb = _ytSnapshots[_ytSnapshots.length ~/ 2];
+      } else {
+        final midMs = span.inMilliseconds ~/ 2;
+        thumb = _ytSnapshots.first;
+        var bestDelta = 1 << 60;
+        var t = _ytLiveStartedAt!;
+        for (final f in _ytSnapshots) {
+          final shotAt = f.lastModifiedSync();
+          final delta =
+              (shotAt.difference(t).inMilliseconds - midMs).abs();
+          if (delta < bestDelta) {
+            bestDelta = delta;
+            thumb = f;
+          }
+        }
+      }
+    }
+
+    final elapsed = _ytLiveStartedAt == null
+        ? 0
+        : DateTime.now().difference(_ytLiveStartedAt!).inSeconds;
+    final url = 'https://youtube.com/watch?v=$_ytBroadcastId';
+
+    // 1. Thumbnail → YouTube broadcast (base64 through the edge function).
+    if (thumb != null) {
+      try {
+        await LiveService.instance
+            .youtubeLiveThumbnail(_ytBroadcastId, await thumb.readAsBytes());
+      } catch (e) {
+        debugPrint('YT live thumbnail: $e');
+      }
+    }
+    // 2. Thumbnail → app storage (the Recordings grid uses this).
+    String? thumbUrl;
+    if (thumb != null) {
+      try {
+        thumbUrl = await SupabaseService.instance.uploadMedia(
+            file: thumb, path: 'covers', bucket: 'post_media');
+      } catch (e) {
+        debugPrint('YT live thumb upload: $e');
+      }
+    }
+    // 3. Complete the broadcast → YouTube archives the episode (autoStop
+    //    usually already did; 403/409 answers are treated as done).
+    unawaited(LiveService.instance.youtubeLiveComplete(_ytBroadcastId));
+    // 4. Flip the session row — thumbnail + link, exactly like an upload.
+    await LiveService.instance.youtubeLiveSaved(
+      _session.id,
+      broadcastId: _ytBroadcastId,
+      url: url,
+      thumbUrl: thumbUrl,
+      durationSeconds: elapsed,
+    );
+
+    for (final f in _ytSnapshots) {
+      try {
+        await f.delete();
+      } catch (_) {}
+    }
+    _ytSnapshots.clear();
+    _ytBroadcastId = '';
+    _ytIngestUrl = '';
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(thumbUrl != null
+            ? 'YouTube live ended — the episode and its thumbnail are saved'
+            : 'YouTube live ended — the episode is saved on YouTube'),
+        backgroundColor: AppConstants.inkColor,
+      ));
     }
   }
 
@@ -1156,13 +1391,20 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     if (sure != true || !mounted) return;
 
     final wasRecording = _recordingActive;
+    final wasYtLive = _ytLiveMode;
     if (wasRecording) await _stopRecording();
     try {
       await LiveService.instance.endSession(_session.id);
     } catch (_) {}
     await _teardownEngine();
     if (mounted) setState(() => _ended = true);
-    if (wasRecording) {
+    if (wasYtLive) {
+      // YouTube-live mode: the finish job (thumbnail + broadcast complete +
+      // session flip) was already triggered by the stop echo — await it,
+      // then leave. No local merge exists to process.
+      await _finishYouTubeLiveOnce();
+      _popNow();
+    } else if (wasRecording) {
       // Keep the room open until the merge + upload finish; it pops itself.
       await _processRecording();
     } else {
@@ -1184,14 +1426,20 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
 
   void _onSessionEnded() {
     _ended = true;
+    // YouTube live: finish the broadcast for everyone (main host side).
+    if (_ytLiveMode) {
+      unawaited(_finishYouTubeLiveOnce());
+    }
     // Hand in our clip (the recorder stop happens in teardown if needed).
     if (_iAmHost &&
         LiveChunkRecorder.instance.isRecording &&
         LiveChunkRecorder.instance.sessionId == _session.id) {
       _handInMyChunk();
     }
-    // Main host: run the merge pipeline when nobody processed it yet.
+    // Main host: run the merge pipeline when nobody processed it yet —
+    // but NOT in YouTube-live mode (nothing local exists to merge).
     if (_isMainHost &&
+        !_ytLiveMode &&
         (_session.recordingStatus == 'stopping' ||
             _session.recordingStatus == 'recording')) {
       unawaited(LiveService.instance
@@ -1199,6 +1447,12 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
           .catchError((_) {}));
       unawaited(_processRecording());
       return; // pop happens when processing completes
+    }
+    if (_isMainHost && _ytLiveMode) {
+      // Wait for the YouTube finish (thumbnail + complete + session flip),
+      // then leave like everyone else.
+      unawaited(_finishYouTubeLiveOnce().then((_) => _popNow()));
+      return;
     }
     unawaited(_teardownEngine());
     _showEndedAndPop();

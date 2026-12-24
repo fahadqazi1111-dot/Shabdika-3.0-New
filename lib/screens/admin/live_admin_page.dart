@@ -1151,12 +1151,23 @@ class _LiveAdminPageState extends State<LiveAdminPage>
           col,
           title: 'In-app recording duration',
           subtitle:
-              'How much of each podcast recording is saved inside the app. The full episode goes to YouTube when connected.',
+              'How much of each podcast recording is saved inside the app. '
+              'The full episode goes to YouTube when connected. 0 minutes = '
+              'YouTube LIVE mode: nothing is recorded or stored in-app — '
+              'while the host is on air the podcast streams LIVE on your '
+              'YouTube channel, and afterwards the app shows only its '
+              'mid-stream thumbnail with a "visit YouTube" button.',
           child: Wrap(
             spacing: 8,
             runSpacing: 8,
             children: [
-              for (final opt in const [(60, '1 min'), (300, '5 min'), (600, '10 min'), (3600, '1 hour')])
+              for (final opt in const [
+                (0, '0 min · YouTube live'),
+                (60, '1 min'),
+                (300, '5 min'),
+                (600, '10 min'),
+                (3600, '1 hour'),
+              ])
                 ChoiceChip(
                   label: Text(opt.$2,
                       style: GoogleFonts.dmSans(

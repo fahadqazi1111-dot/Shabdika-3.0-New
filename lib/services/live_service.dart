@@ -214,14 +214,25 @@ class LiveService {
   /// (null on success) so the UI can show WHY a deletion was refused —
   /// e.g. 'Only the host or an admin can delete this recording' when the
   /// signed-in identity does not match the stored host_uid.
+  ///
+  /// REV 18 — 'Recording not found' IS success. The recording the user is
+  /// deleting was already gone (removed earlier from another screen, by the
+  /// admin, or the card was rendered from a cached list) — the desired end
+  /// state is already true, so the user must see "Podcast deleted" instead
+  /// of a scary error for a row that does not exist anymore.
   Future<String?> deleteRecordingWithError(String sessionId) async {
     try {
       await _sb.rpc('live_recording_delete',
           params: {'p_session_id': sessionId});
       return null;
     } catch (e) {
+      final msg = e.toString().replaceFirst('Exception: ', '').trim();
       debugPrint('LiveService.deleteRecording: $e');
-      return e.toString().replaceFirst('Exception: ', '').trim();
+      if (msg.contains('Recording not found') ||
+          msg.contains('Session not found')) {
+        return null;
+      }
+      return msg;
     }
   }
 
@@ -842,7 +853,13 @@ class LiveService {
   /// explicitly created as iOS/Android types (unused by the default flow).
   static const youtubeLegacyRedirectUri = 'shabdika://youtube-oauth';
 
-  static const youtubeScope = 'https://www.googleapis.com/auth/youtube.upload';
+  // Rev 18 — youtube.force-ssl joins upload: the "0 minutes" mode streams
+  // LIVE to YouTube (liveBroadcasts/liveStreams are force-ssl operations),
+  // while youtube.upload keeps the VOD upload path working. The channel
+  // owner re-runs the connect flow ONCE to grant the extra permission.
+  static const youtubeScope =
+      'https://www.googleapis.com/auth/youtube.upload '
+      'https://www.googleapis.com/auth/youtube.force-ssl';
 
   String youtubeConsentUrl(String clientId) =>
       'https://accounts.google.com/o/oauth2/v2/auth'
@@ -898,6 +915,123 @@ class LiveService {
       }
     }
     return null;
+  }
+
+  // ── YouTube LIVE — the "0 minutes" mode (rev 18) ──────────────────────────
+  //
+  // When the admin sets the in-app recording duration to 0, a podcast
+  // session stores NOTHING in-app. The main host's Zego stream is relayed
+  // (RTMP) to a YouTube liveBroadcast created through the youtube-live edge
+  // function — the episode streams LIVE on YouTube while the room is on
+  // air, and YouTube auto-archives it on stream end. The app keeps only a
+  // mid-stream thumbnail; the Recordings grid shows that thumbnail with the
+  // "visit YouTube" action, exactly like uploaded episodes.
+  //
+  // All heavy lifting happens server-side (tokens never reach the client);
+  // the room only orchestrates and feeds the thumbnail frames.
+
+  /// Creates the YouTube liveBroadcast + RTMP ingest for this session.
+  /// Returns (broadcastId, ingestUrl) where ingestUrl is
+  /// `ingestionAddress/streamName` — the RTMP URL the Zego relay pushes to.
+  /// Privacy is decided server-side (the admin's live_youtube_privacy).
+  Future<(String broadcastId, String ingestUrl)?> youtubeLiveCreate(
+      String sessionId, {
+        required String title,
+      }) async {
+    try {
+      final res = await _sb.functions.invoke('youtube-live', body: {
+        'action': 'create',
+        'sessionId': sessionId,
+        'title': title,
+      });
+      final m = Map<String, dynamic>.from(res.data as Map);
+      if (m['ok'] != true) {
+        debugPrint('youtubeLiveCreate: ${m['error']} ${m['description']}');
+        return null;
+      }
+      final addr = (m['ingestAddress'] ?? '').toString();
+      final name = (m['streamName'] ?? '').toString();
+      final broadcastId = (m['broadcastId'] ?? '').toString();
+      if (broadcastId.isEmpty || addr.isEmpty || name.isEmpty) return null;
+      final url = addr.endsWith('/') ? '$addr$name' : '$addr/$name';
+      return (broadcastId, url);
+    } catch (e) {
+      debugPrint('youtubeLiveCreate: $e');
+      return null;
+    }
+  }
+
+  /// Sets the live broadcast thumbnail (JPEG bytes, ≤2 MB). Non-fatal.
+  Future<void> youtubeLiveThumbnail(String broadcastId, List<int> jpeg) async {
+    if (broadcastId.isEmpty || jpeg.isEmpty || jpeg.length > 2 * 1024 * 1024) {
+      return;
+    }
+    try {
+      final res = await _sb.functions.invoke('youtube-live', body: {
+        'action': 'thumbnail',
+        'broadcastId': broadcastId,
+        'thumbBase64': base64Encode(jpeg),
+      });
+      final m = res.data is Map ? Map<String, dynamic>.from(res.data as Map) : null;
+      if (m == null || m['ok'] != true) {
+        debugPrint('youtubeLiveThumbnail: ${m?['error'] ?? 'failed'}');
+      }
+    } catch (e) {
+      debugPrint('youtubeLiveThumbnail: $e');
+    }
+  }
+
+  /// Transitions the broadcast to complete (autoStop usually fires first —
+  /// 403/409 responses are treated as already-complete). Non-fatal.
+  Future<void> youtubeLiveComplete(String broadcastId) async {
+    if (broadcastId.isEmpty) return;
+    try {
+      final res = await _sb.functions.invoke('youtube-live', body: {
+        'action': 'complete',
+        'broadcastId': broadcastId,
+      });
+      final m = res.data is Map ? Map<String, dynamic>.from(res.data as Map) : null;
+      debugPrint('youtubeLiveComplete: ${m?['ok'] == true ? 'ok' : m?['error']}');
+    } catch (e) {
+      debugPrint('youtubeLiveComplete: $e');
+    }
+  }
+
+  /// Persists the live session's final YouTube state — the session then
+  /// lists exactly like an uploaded recording (thumbnail + visit-YouTube).
+  Future<void> youtubeLiveSaved(
+      String sessionId, {
+        required String broadcastId,
+        required String url,
+        String? thumbUrl,
+        int? durationSeconds,
+      }) async {
+    try {
+      await _sb.rpc('live_recording_youtube_live_set', params: {
+        'p_session_id': sessionId,
+        'p_broadcast_id': broadcastId,
+        'p_state': 'done',
+        'p_url': url,
+        'p_thumb_url': thumbUrl,
+        'p_duration_seconds': durationSeconds,
+      });
+    } catch (e) {
+      debugPrint('youtubeLiveSaved: $e');
+    }
+  }
+
+  /// Marks the broadcast id on the session while the live is running.
+  Future<void> youtubeLiveMarkStarted(
+      String sessionId, String broadcastId) async {
+    try {
+      await _sb.rpc('live_recording_youtube_live_set', params: {
+        'p_session_id': sessionId,
+        'p_broadcast_id': broadcastId,
+        'p_state': 'live',
+      });
+    } catch (e) {
+      debugPrint('youtubeLiveMarkStarted: $e');
+    }
   }
 
   // ── Recording pipeline (device side) ──────────────────────────────────────
@@ -1242,12 +1376,16 @@ class LiveService {
       }
 
       // The in-app window — never longer than what the hosts actually cover.
+      // inAppSeconds == 0 is the YouTube-live mode; if the live relay failed
+      // and the pipeline fell back to a LOCAL recording (see the room), the
+      // fallback saves the full span rather than nothing.
       int keepSeconds = claim.inAppSeconds;
       int maxSpan = 0;
       for (final c in usable) {
         final end = (c.offsetMs / 1000).floor() + c.durationSeconds;
         if (end > maxSpan) maxSpan = end;
       }
+      if (keepSeconds <= 0) keepSeconds = maxSpan;
       if (maxSpan > 0 && maxSpan < keepSeconds) keepSeconds = maxSpan;
 
       // Shabdika 3.0 — probe every downloaded clip for a REAL video stream so
@@ -1379,32 +1517,88 @@ class LiveService {
       } catch (e) {
         return fail('Could not save the recording: $e');
       }
-      onProgress?.call(92, 'Finishing up…');
+      onProgress?.call(80, 'Finishing up…');
 
-      // 5) Full episode → YouTube (85 → 98).
+      // 5) Full episode → YouTube (80 → 97).
+      //
+      // REV 18 — THE 86% FIX. The old path merged the FULL clips through
+      // mergeLiveGrid with no progress callback and no single-clip shortcut:
+      // every input first ran a silent full-decode sanitize pass, then the
+      // whole episode was re-encoded, then the output was decode-validated —
+      // minutes of work at a frozen "86%" (the bar even REGRESSED there,
+      // because the in-app save had already shown 92). For a 1–4 minute
+      // episode that stall could exceed ten minutes with zero feedback.
+      //
+      // Root-cause fixes:
+      //   • ONE full clip (the single-host case — the overwhelming majority)
+      //     is uploaded DIRECTLY: YouTube re-encodes every upload anyway,
+      //     so the raw camera file is both faster AND better quality.
+      //     No sanitize, no re-encode, no re-validation — zero ffmpeg.
+      //   • Multi-host episodes keep the grid merge, now WITH live progress
+      //     (84 → 90) driven from ffmpeg statistics.
+      //   • The full scale is remapped so the bar never moves backwards:
+      //     download 80 → 84, build 84 → 90, YouTube upload 90 → 97.
       String? ytVideoId;
       String? ytUrl;
       if (claim.youtubeUpload) {
         try {
-          final fulls = <LiveChunkInput>[];
+          // Downloaded full-episode files, aligned with their `usable` index.
+          final fullByIndex = <int, String>{};
           for (var i = 0; i < usable.length; i++) {
             final url = usable[i].fullFileUrl ?? usable[i].fileUrl;
             if (url.isEmpty) continue;
-            onProgress?.call(84, 'Downloading ${usable[i].name} (full)…');
             final dest = File(
                 '${tmp.path}/live_fulldl_${sessionId}_$i.${usable[i].audioOnly ? "m4a" : "mp4"}');
-            await _downloadTo(url, dest);
-            fulls.add(LiveChunkInput(
-              path: dest.path,
-              offsetSec: usable[i].offsetMs / 1000.0,
-              audioOnly: usable[i].audioOnly,
-            ));
+            final base = 80 + (i * 4 ~/ usable.length);
+            await _downloadTo(url, dest,
+                onProgress: (f) => onProgress?.call(base + (f * 4 ~/ usable.length),
+                    'Downloading ${usable[i].name} (full)…'));
+            fullByIndex[i] = dest.path;
           }
-          if (fulls.isNotEmpty) {
-            onProgress?.call(86, 'Building the full episode…');
+          if (fullByIndex.isNotEmpty) {
             final fullFile = File('${tmp.path}/live_full_$sessionId.mp4');
-            if (await FFmpegService()
-                .mergeLiveGrid(chunks: fulls, outputPath: fullFile.path)) {
+            final videoFulls = fullByIndex.entries
+                .where((e) => !usable[e.key].audioOnly)
+                .toList();
+            if (videoFulls.length == 1 && fullByIndex.length == 1) {
+              // FAST PATH — the single host's clip IS the episode. YouTube
+              // re-encodes every upload anyway, so the raw camera file is
+              // both FASTER (zero ffmpeg) and HIGHER QUALITY than the old
+              // sanitize → re-encode → re-validate pipeline.
+              onProgress?.call(84, 'Preparing the full episode…');
+              await File(videoFulls.first.value).copy(fullFile.path);
+            } else {
+              onProgress?.call(84, 'Building the full episode…');
+              final inputs = <LiveChunkInput>[];
+              for (final e in fullByIndex.entries) {
+                inputs.add(LiveChunkInput(
+                  path: e.value,
+                  offsetSec: usable[e.key].offsetMs / 1000.0,
+                  audioOnly: usable[e.key].audioOnly,
+                ));
+              }
+              final mergedOk = await FFmpegService().mergeLiveGrid(
+                chunks: inputs,
+                outputPath: fullFile.path,
+                onProgress: (f) => onProgress?.call(
+                    84 + (f * 6).round(), 'Building the full episode…'),
+              );
+              if (!mergedOk || !await fullFile.exists()) {
+                // Merge failed — fall back to the main host's clip so the
+                // episode still reaches YouTube rather than nothing.
+                debugPrint('processRecording: full merge failed — uploading '
+                    'the main clip directly');
+                final first = fullByIndex.entries
+                    .where((e) => !usable[e.key].audioOnly)
+                    .firstOrNull;
+                if (first == null) {
+                  fullByIndex.clear();
+                } else {
+                  await File(first.value).copy(fullFile.path);
+                }
+              }
+            }
+            if (await fullFile.exists()) {
               onProgress?.call(90, 'Uploading full episode to YouTube…');
               ytVideoId = await uploadToYouTube(
                 file: fullFile,
@@ -1413,12 +1607,15 @@ class LiveService {
                 privacy: claim.youtubePrivacy,
                 thumbnailFile: File('${tmp.path}/live_thumb_$sessionId.jpg'),
                 onProgress: (p) => onProgress?.call(
-                    90 + (p * 0.08).round(), 'Uploading full episode to YouTube…'),
+                    90 + (p * 0.07).round(), 'Uploading full episode to YouTube…'),
               );
               if (ytVideoId != null) {
                 ytUrl = 'https://youtube.com/watch?v=$ytVideoId';
               }
             }
+          } else {
+            debugPrint('processRecording: no full clips downloaded — '
+                'skipping the YouTube upload');
           }
         } catch (e) {
           debugPrint('YouTube upload failed: $e');
@@ -1436,8 +1633,9 @@ class LiveService {
         youtubeVideoId: ytVideoId,
         youtubeUrl: ytUrl,
       );
-      onProgress?.call(100, 'Recording saved');
+      onProgress?.call(97, 'Wrapping up…');
       _cleanupLocalFiles(tmp, sessionId);
+      onProgress?.call(100, 'Recording saved');
       return true;
     } catch (e) {
       return fail('Recording processing failed: $e');

@@ -66,6 +66,12 @@ class LiveSession {
   final DateTime? startedAt;
   final DateTime? endedAt;
 
+  // Rev 18 — "0 minutes" YouTube-live mode. The in-app window stamped on the
+  // session at record start; 0 means: nothing is recorded in-app, the main
+  // host's stream relays LIVE to YouTube while the room is on air.
+  final int recordingInAppSeconds;
+  final String? youtubeBroadcastId;
+
   const LiveSession({
     required this.id,
     required this.title,
@@ -89,6 +95,8 @@ class LiveSession {
     this.thumbnailUrl,
     this.startedAt,
     this.endedAt,
+    this.recordingInAppSeconds = -1,
+    this.youtubeBroadcastId,
   });
 
   bool get isLive => status == 'live';
@@ -133,6 +141,9 @@ class LiveSession {
         thumbnailUrl: (d['thumb_url'] ?? d['thumbnail_url']) as String?,
         startedAt: _ts(d['started_at']),
         endedAt: _ts(d['ended_at']),
+        recordingInAppSeconds:
+            (d['recording_in_app_seconds'] as num?)?.toInt() ?? -1,
+        youtubeBroadcastId: d['youtube_broadcast_id'] as String?,
       );
 }
 

@@ -18,6 +18,7 @@ import 'utils/app_theme.dart';
 import 'utils/theme_controller.dart'; // Revision 6 — System / Light / Dark switcher
 
 import 'services/connectivity_service.dart';
+import 'services/coin_service.dart'; // Rev 18 — daily USD→INR auto rate
 import 'services/callkit_service.dart'; // Shabdika 3.0 rev 5 — native calling
 import 'screens/error/no_internet_screen.dart';
 import 'screens/main_nav_screen.dart';
@@ -232,6 +233,15 @@ class _AppLoaderState extends State<_AppLoader> {
           unawaited(SupabaseService.instance.loadBlockCache());
         } catch (e) { debugPrint('AuthService: $e'); }
       }
+
+      // Rev 18 — daily USD→INR auto-refresh (fire-and-forget): loads the
+      // finance config, then fetches Frankfurter's rate. The server-side RPC
+      // accepts at most one update per 20 hours; on any failure the last
+      // saved rate keeps driving every USD / INR price. No manual update.
+      unawaited(() async {
+        await CoinService.instance.loadFinanceConfig();
+        await CoinService.instance.refreshFxRateIfStale();
+      }());
 
       // Revision 5 — init CallKit on iOS too (deferred init keeps the launch
       // screen unblocked; the same service powers iOS CallKit UI + events).

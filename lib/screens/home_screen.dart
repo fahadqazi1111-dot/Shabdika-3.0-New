@@ -2,6 +2,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart'; // Shabdika Gold — expiry date formatting
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -2459,6 +2460,30 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                 ],
               ),
             ),
+            // The client's requirement, verbatim: below the thumbnail, the
+            // "visit YouTube" button for every episode that lives there.
+            if (s.hasFullEpisode)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+                child: SizedBox(
+                  width: double.infinity,
+                  height: 34,
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.redAccent,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                    icon: const Icon(Icons.smart_display_rounded, size: 15),
+                    label: Text('To watch the full podcast, visit YouTube',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.dmSans(
+                            fontSize: 11.5, fontWeight: FontWeight.w800)),
+                    onPressed: () => _openYouTubeLink(s.youtubeUrl!),
+                  ),
+                ),
+              ),
             Padding(
               padding: const EdgeInsets.all(10),
               child: Column(
@@ -2485,6 +2510,25 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
         ),
       ),
     );
+  }
+
+  /// Opens a YouTube episode link (deep link when installed, else browser).
+  Future<void> _openYouTubeLink(String url) async {
+    try {
+      final ok = await launchUrl(Uri.parse(url),
+          mode: LaunchMode.externalApplication);
+      if (!ok && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Could not open YouTube'),
+            backgroundColor: Colors.redAccent));
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Could not open YouTube'),
+            backgroundColor: Colors.redAccent));
+      }
+    }
   }
 
   /// Delete one of my podcast recordings (owner or admin) — mirrors the
@@ -2527,6 +2571,9 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
       backgroundColor: error == null ? AppConstants.inkColor : Colors.redAccent,
     ));
     if (error == null) {
+      // Refresh after EVERY successful delete attempt — including the
+      // "already gone" case, so a stale cached card never lingers to be
+      // tapped again.
       final u = _podcastFutureUid;
       if (u != null) {
         setState(() =>
