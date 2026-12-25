@@ -11,7 +11,11 @@ import '../../utils/constants.dart';
 // Shabdika Gold — premium membership screen
 //
 // Dark-gold premium presentation on top of GoldService:
-//   • Active        → status card with expiry date + renewal CTA
+//   • Active        → MEMBERSHIP MANAGEMENT card (rev 22): plan bought,
+//                     expiry date, days passed / days remaining, progress
+//                     bar, benefits. The packages + Subscribe button are
+//                     NEVER rendered while a membership is running — a
+//                     member cannot double-buy.
 //   • Expired/none  → plan cards (gold_plans) with COIN-ONLY pricing
 //                     (revision 1: coin-only pricing, no fiat amounts)
 //   • Admin         → info box instead of any purchase UI (admins already
@@ -44,7 +48,6 @@ class _GoldScreenState extends State<GoldScreen> {
   List<Map<String, dynamic>>? _plans;
   bool _loading = true;
   String? _busyPlanId; // plan currently being purchased
-  bool _showPlans = false; // renewal CTA reveals the plan list when active
 
   @override
   void initState() {
@@ -133,8 +136,9 @@ class _GoldScreenState extends State<GoldScreen> {
                   _buildStatusSection(),
                   const SizedBox(height: 18),
                   // Admins never see purchase UI — they already have every
-                  // Gold privilege server-side.
-                  if (!_isAdmin && (_showPlans || !_isActive)) ...[
+                  // Gold privilege server-side. Active members see the
+                  // management card above instead of the packages.
+                  if (!_isAdmin && !_isActive) ...[
                     _buildPlansSection(),
                     const SizedBox(height: 18),
                   ],
@@ -209,15 +213,10 @@ class _GoldScreenState extends State<GoldScreen> {
       );
     }
     if (_isActive) {
-      return Column(
-        children: [
-          _buildActiveStatusCard(),
-          if (!_showPlans) ...[
-            const SizedBox(height: 14),
-            _buildRenewCta(),
-          ],
-        ],
-      );
+      // rev 22 — the full membership management card. While a membership is
+      // running the page NEVER shows the packages or a Subscribe button:
+      // no plan list, no reveal CTA — nothing that can charge coins again.
+      return _buildMembershipManagement();
     }
     if (_isExpired) {
       final lastExpiry = _status?['lastExpiresAt'] as DateTime?;
@@ -323,24 +322,204 @@ class _GoldScreenState extends State<GoldScreen> {
     );
   }
 
-  Widget _buildRenewCta() {
-    return SizedBox(
-      width: double.infinity,
-      height: 50,
-      child: ElevatedButton.icon(
-        style: ElevatedButton.styleFrom(
-          backgroundColor: AppConstants.goldColor,
-          foregroundColor: Colors.black,
-          elevation: 2,
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
-        ),
-        onPressed: () => setState(() => _showPlans = true),
-        icon: const Icon(Icons.add_circle_outline_rounded, size: 20),
-        label: Text(
-          'Extend or Renew — time always adds up',
-          style: GoogleFonts.dmSans(fontSize: 13.5, fontWeight: FontWeight.bold),
-        ),
+  // ── Membership management (rev 22) ─────────────────────────────────────
+  // Rendered whenever the membership is ACTIVE. Shows the plan actually
+  // bought, the expiry date, days passed / days remaining and a progress
+  // bar across the membership window. No packages, no Subscribe button,
+  // no renewal CTA — nothing here can charge coins again while Gold runs.
+
+  Widget _buildMembershipManagement() {
+    final startsAt = _status?['startsAt'] as DateTime?;
+    final expiresAt = _status?['expiresAt'] as DateTime?;
+    final monthsBought = (_status?['monthsBought'] as int?) ?? 0;
+    final priceCoins = (_status?['priceCoins'] as int?) ?? 0;
+
+    final now = DateTime.now();
+    final totalDays = (startsAt != null && expiresAt != null)
+        ? expiresAt.difference(startsAt).inDays
+        : 0;
+    final daysPassed = (startsAt != null)
+        ? now.difference(startsAt).inDays.clamp(0, totalDays <= 0 ? 0 : totalDays)
+        : 0;
+    final daysLeft = (expiresAt != null)
+        ? expiresAt.difference(now).inDays.clamp(0, 1 << 30)
+        : null;
+    final progress = (totalDays > 0 && startsAt != null)
+        ? (daysPassed / totalDays).clamp(0.0, 1.0)
+        : null;
+
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: _card,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: _goldBorder.withValues(alpha: 0.55), width: 1.2),
+        boxShadow: [
+          BoxShadow(
+            color: AppConstants.goldColor.withValues(alpha: 0.10),
+            blurRadius: 18,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 46,
+                height: 46,
+                decoration: const BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      Color(0xFFF9E27D),
+                      AppConstants.goldColor,
+                      Color(0xFF8A6D1B)
+                    ],
+                  ),
+                ),
+                child: const Icon(Icons.workspace_premium_rounded,
+                    size: 25, color: Colors.black),
+              ),
+              const SizedBox(width: 13),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'You are a Gold Member',
+                      style: GoogleFonts.playfairDisplay(
+                        fontSize: 17,
+                        fontWeight: FontWeight.bold,
+                        color: AppConstants.gold2Color,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      'Your membership is active — everything in Gold is unlocked.',
+                      style: GoogleFonts.dmSans(
+                          fontSize: 11.5, color: Colors.white70, height: 1.35),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          _managementRow(Icons.card_membership_rounded, 'Plan bought',
+              monthsBought > 0 ? '$monthsBought months of Gold' : 'Shabdika Gold membership'),
+          _managementRow(Icons.monetization_on_rounded, 'Paid with coins',
+              priceCoins > 0 ? '$priceCoins coins' : '—'),
+          _managementRow(Icons.event_available_rounded, 'Active since',
+              startsAt != null ? _fmtDate(startsAt) : '—'),
+          _managementRow(Icons.event_rounded, 'Expires on',
+              expiresAt != null ? _fmtDate(expiresAt) : '—'),
+          if (daysLeft != null)
+            _managementRow(Icons.hourglass_bottom_rounded, 'Days remaining',
+                daysLeft == 0 ? 'Last day' : '$daysLeft day${daysLeft == 1 ? '' : 's'} left'),
+          if (totalDays > 0) ...[
+            _managementRow(Icons.timeline_rounded, 'Days passed',
+                '$daysPassed of $totalDays days'),
+            const SizedBox(height: 12),
+            // Progress bar across the membership window.
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      startsAt != null ? _fmtDate(startsAt) : '',
+                      style: GoogleFonts.dmSans(
+                          fontSize: 10, color: Colors.white38),
+                    ),
+                    Text(
+                      'Gold active',
+                      style: GoogleFonts.dmSans(
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          color: AppConstants.gold2Color),
+                    ),
+                    Text(
+                      expiresAt != null ? _fmtDate(expiresAt) : '',
+                      style: GoogleFonts.dmSans(
+                          fontSize: 10, color: Colors.white38),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(99),
+                  child: LinearProgressIndicator(
+                    value: progress,
+                    minHeight: 8,
+                    backgroundColor: Colors.white.withValues(alpha: 0.08),
+                    valueColor: const AlwaysStoppedAnimation<Color>(
+                        AppConstants.goldColor),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 14),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: AppConstants.goldColor.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                  color: AppConstants.goldColor.withValues(alpha: 0.3)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.verified_user_rounded,
+                    size: 17, color: AppConstants.gold2Color),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    'You already have Gold — the plans and Subscribe button '
+                    'are hidden while your membership is running.',
+                    style: GoogleFonts.dmSans(
+                        fontSize: 11, color: Colors.white70, height: 1.4),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _managementRow(IconData icon, String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        children: [
+          Icon(icon, size: 17, color: Colors.white38),
+          const SizedBox(width: 9),
+          Text(
+            label,
+            style: GoogleFonts.dmSans(fontSize: 12.5, color: Colors.white54),
+          ),
+          const Spacer(),
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.right,
+              style: GoogleFonts.dmSans(
+                fontSize: 12.5,
+                fontWeight: FontWeight.bold,
+                color: Colors.white,
+              ),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
       ),
     );
   }

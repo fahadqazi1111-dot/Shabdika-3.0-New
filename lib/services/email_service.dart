@@ -1,5 +1,6 @@
 import 'package:mailer/mailer.dart';
 import 'package:mailer/smtp_server.dart';
+import 'package:intl/intl.dart';
 import 'package:flutter/foundation.dart';
 import '../utils/constants.dart';
 
@@ -338,6 +339,268 @@ class EmailService {
     return await sendEmail(
       recipientEmail: recipientEmail,
       subject: '$inviterName invited you to collaborate on Shabdika 🤝',
+      body: htmlContent,
+    );
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════
+  // BLUE TICK EMAILS (rev 22)
+  // The Gmail SMTP sender works out of the box; the same notifications are
+  // additionally queued server-side (email_outbox) by the daily sweep for
+  // the email-outbox-drain pipeline.
+  // ═══════════════════════════════════════════════════════════════════════
+
+  static final DateFormat _dayFormat = DateFormat('d MMM y');
+
+  /// Application confirmation — fired right after blue_tick_apply_wallet.
+  Future<bool> sendBlueTickAppliedEmail({
+    required String recipientEmail,
+    required String applicantName,
+    required int tierMonths,
+    required int tierCoins,
+  }) async {
+    final safeName = applicantName.isEmpty ? 'Writer' : applicantName;
+    final htmlContent = '''
+<!DOCTYPE html>
+<html lang="en">
+<body style="margin:0;padding:0;background:#FDF8F2;font-family:'DM Sans',Arial,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#FDF8F2;padding:40px 0;">
+    <tr><td align="center">
+      <table width="600" cellpadding="0" cellspacing="0" style="background:#FFFFFF;border-radius:20px;overflow:hidden;box-shadow:0 4px 24px rgba(29,155,240,0.10);">
+        <tr>
+          <td style="background:linear-gradient(135deg,#0B4D8F 0%,#1D9BF0 100%);padding:36px 32px;text-align:center;">
+            <h1 style="margin:0;font-size:38px;color:#FFFFFF;letter-spacing:2px;">शब्दिका</h1>
+            <p style="margin:8px 0 0;color:#CFE9FF;font-size:13px;letter-spacing:1px;">Blue Tick Verification</p>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:40px 40px 32px;">
+            <h2 style="margin:0 0 16px;color:#1A0533;font-size:23px;font-weight:700;">
+              Application received, $safeName!
+            </h2>
+            <p style="margin:0 0 20px;color:#4B5563;font-size:16px;line-height:1.7;">
+              Your <strong style="color:#1D9BF0;">Blue Tick verification application</strong> was submitted
+              successfully — you chose the <strong>$tierMonths month${tierMonths == 1 ? '' : 's'}</strong> plan
+              ($tierCoins coins).
+            </p>
+            <p style="margin:0 0 24px;color:#4B5563;font-size:16px;line-height:1.7;">
+              Our team reviews every request by hand. Once your verification is approved,
+              the blue tick goes live on your profile and every post — and you will
+              receive another email the moment it happens.
+            </p>
+            <div style="text-align:center;margin-top:28px;">
+              <div style="display:inline-block;background:linear-gradient(135deg,#0B4D8F,#1D9BF0);padding:14px 36px;border-radius:50px;">
+                <span style="color:#FFFFFF;font-size:15px;font-weight:700;">Track it in Profile → Settings → Blue Tick</span>
+              </div>
+            </div>
+          </td>
+        </tr>
+        <tr>
+          <td style="background:#F9F5FF;padding:24px 40px;text-align:center;border-top:1px solid #EDE7F6;">
+            <p style="margin:0;color:#9CA3AF;font-size:12px;line-height:1.6;">
+              &copy; 2026 शब्दिका. All rights reserved.<br/>
+              You received this email because a Blue Tick application was submitted for this account.
+            </p>
+          </td>
+        </tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>
+''';
+    return await sendEmail(
+      recipientEmail: recipientEmail,
+      subject: 'Blue Tick application received — Shabdika',
+      body: htmlContent,
+    );
+  }
+
+  /// Approval email — fired from the admin's device after blue_tick_decide.
+  Future<bool> sendBlueTickApprovedEmail({
+    required String recipientEmail,
+    required String applicantName,
+    required int months,
+  }) async {
+    final safeName = applicantName.isEmpty ? 'Writer' : applicantName;
+    final until = DateTime.now().add(Duration(days: months * 30));
+    final htmlContent = '''
+<!DOCTYPE html>
+<html lang="en">
+<body style="margin:0;padding:0;background:#FDF8F2;font-family:'DM Sans',Arial,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#FDF8F2;padding:40px 0;">
+    <tr><td align="center">
+      <table width="600" cellpadding="0" cellspacing="0" style="background:#FFFFFF;border-radius:20px;overflow:hidden;box-shadow:0 4px 24px rgba(29,155,240,0.10);">
+        <tr>
+          <td style="background:linear-gradient(135deg,#0B4D8F 0%,#1D9BF0 100%);padding:36px 32px;text-align:center;">
+            <h1 style="margin:0;font-size:38px;color:#FFFFFF;letter-spacing:2px;">शब्दिका</h1>
+            <p style="margin:8px 0 0;color:#CFE9FF;font-size:13px;letter-spacing:1px;">You are verified</p>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:40px 40px 32px;">
+            <h2 style="margin:0 0 16px;color:#1A0533;font-size:23px;font-weight:700;">
+              Welcome to verified Shabdika, $safeName!
+            </h2>
+            <p style="margin:0 0 20px;color:#4B5563;font-size:16px;line-height:1.7;">
+              Your <strong style="color:#1D9BF0;">Blue Tick application has been approved</strong>.
+              The verified badge is now live on your profile, your posts and your Bytes.
+            </p>
+            <p style="margin:0 0 24px;color:#4B5563;font-size:16px;line-height:1.7;">
+              Your verification is active for <strong>$months month${months == 1 ? '' : 's'}</strong>
+              (until ${_dayFormat.format(until)}). Readers instantly know it is really you —
+              thank you for keeping Shabdika authentic.
+            </p>
+            <div style="text-align:center;margin-top:28px;">
+              <div style="display:inline-block;background:linear-gradient(135deg,#0B4D8F,#1D9BF0);padding:14px 36px;border-radius:50px;">
+                <span style="color:#FFFFFF;font-size:15px;font-weight:700;">Open Shabdika and enjoy your tick</span>
+              </div>
+            </div>
+          </td>
+        </tr>
+        <tr>
+          <td style="background:#F9F5FF;padding:24px 40px;text-align:center;border-top:1px solid #EDE7F6;">
+            <p style="margin:0;color:#9CA3AF;font-size:12px;line-height:1.6;">
+              &copy; 2026 शब्दिका. All rights reserved.<br/>
+              Your verification details live in Profile → Settings → Blue Tick.
+            </p>
+          </td>
+        </tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>
+''';
+    return await sendEmail(
+      recipientEmail: recipientEmail,
+      subject: 'Your Shabdika Blue Tick is approved',
+      body: htmlContent,
+    );
+  }
+
+  /// Rejection email — includes the team note and the refund info.
+  Future<bool> sendBlueTickRejectedEmail({
+    required String recipientEmail,
+    required String applicantName,
+    String? adminNote,
+    bool refunded = false,
+  }) async {
+    final safeName = applicantName.isEmpty ? 'Writer' : applicantName;
+    final noteHtml = (adminNote != null && adminNote.isNotEmpty)
+        ? '<br/><br/><em style="color:#6B7280;">Team note: $adminNote</em>'
+        : '';
+    final refundHtml =
+        refunded ? '<br/><br/>Your coins have been refunded to your wallet.' : '';
+    final htmlContent = '''
+<!DOCTYPE html>
+<html lang="en">
+<body style="margin:0;padding:0;background:#FDF8F2;font-family:'DM Sans',Arial,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#FDF8F2;padding:40px 0;">
+    <tr><td align="center">
+      <table width="600" cellpadding="0" cellspacing="0" style="background:#FFFFFF;border-radius:20px;overflow:hidden;box-shadow:0 4px 24px rgba(0,0,0,0.06);">
+        <tr>
+          <td style="background:linear-gradient(135deg,#374151 0%,#6B7280 100%);padding:36px 32px;text-align:center;">
+            <h1 style="margin:0;font-size:38px;color:#FFFFFF;letter-spacing:2px;">शब्दिका</h1>
+            <p style="margin:8px 0 0;color:#E5E7EB;font-size:13px;letter-spacing:1px;">Blue Tick Verification</p>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:40px 40px 32px;">
+            <h2 style="margin:0 0 16px;color:#1A0533;font-size:23px;font-weight:700;">
+              Update on your Blue Tick application
+            </h2>
+            <p style="margin:0 0 20px;color:#4B5563;font-size:16px;line-height:1.7;">
+              Hi $safeName — unfortunately your Blue Tick application was
+              <strong>not approved this time</strong>.$noteHtml$refundHtml
+            </p>
+            <p style="margin:0;color:#4B5563;font-size:15px;line-height:1.7;">
+              You are welcome to apply again later. Keep writing and building your
+              presence — the team looks at every application fresh.
+            </p>
+          </td>
+        </tr>
+        <tr>
+          <td style="background:#F9F5FF;padding:24px 40px;text-align:center;border-top:1px solid #EDE7F6;">
+            <p style="margin:0;color:#9CA3AF;font-size:12px;line-height:1.6;">
+              &copy; 2026 शब्दिका. All rights reserved.
+            </p>
+          </td>
+        </tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>
+''';
+    return await sendEmail(
+      recipientEmail: recipientEmail,
+      subject: 'Update on your Blue Tick application — Shabdika',
+      body: htmlContent,
+    );
+  }
+
+  /// "Your Blue Tick is about to expire" reminder — the client sends it when
+  /// the Blue Tick page reports expiry_email_due (7 days or fewer left).
+  Future<bool> sendBlueTickExpiringEmail({
+    required String recipientEmail,
+    required String userName,
+    required DateTime expiresOn,
+    required int daysLeft,
+  }) async {
+    final safeName = userName.isEmpty ? 'Writer' : userName;
+    final htmlContent = '''
+<!DOCTYPE html>
+<html lang="en">
+<body style="margin:0;padding:0;background:#FDF8F2;font-family:'DM Sans',Arial,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#FDF8F2;padding:40px 0;">
+    <tr><td align="center">
+      <table width="600" cellpadding="0" cellspacing="0" style="background:#FFFFFF;border-radius:20px;overflow:hidden;box-shadow:0 4px 24px rgba(217,119,6,0.12);">
+        <tr>
+          <td style="background:linear-gradient(135deg,#92400E 0%,#F59E0B 100%);padding:36px 32px;text-align:center;">
+            <h1 style="margin:0;font-size:38px;color:#FFFFFF;letter-spacing:2px;">शब्दिका</h1>
+            <p style="margin:8px 0 0;color:#FEF3C7;font-size:13px;letter-spacing:1px;">Blue Tick reminder</p>
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:40px 40px 32px;">
+            <h2 style="margin:0 0 16px;color:#1A0533;font-size:23px;font-weight:700;">
+              Your Blue Tick expires soon, $safeName
+            </h2>
+            <p style="margin:0 0 20px;color:#4B5563;font-size:16px;line-height:1.7;">
+              Your <strong style="color:#1D9BF0;">Blue Tick verification</strong> is scheduled to expire on
+              <strong>${_dayFormat.format(expiresOn)}</strong>
+              ${daysLeft > 0 ? '— that is <strong>$daysLeft day${daysLeft == 1 ? '' : 's'}</strong> from today.' : '— that is today.'}
+            </p>
+            <p style="margin:0 0 24px;color:#4B5563;font-size:16px;line-height:1.7;">
+              After expiry the verified badge disappears from your profile and posts.
+              Open <strong>Profile → Settings → Blue Tick</strong> in the app to check your
+              verification details and renew.
+            </p>
+            <div style="text-align:center;margin-top:28px;">
+              <div style="display:inline-block;background:linear-gradient(135deg,#92400E,#F59E0B);padding:14px 36px;border-radius:50px;">
+                <span style="color:#FFFFFF;font-size:15px;font-weight:700;">Renew your Blue Tick in the app</span>
+              </div>
+            </div>
+          </td>
+        </tr>
+        <tr>
+          <td style="background:#F9F5FF;padding:24px 40px;text-align:center;border-top:1px solid #EDE7F6;">
+            <p style="margin:0;color:#9CA3AF;font-size:12px;line-height:1.6;">
+              &copy; 2026 शब्दिका. All rights reserved.<br/>
+              You received this reminder because your Shabdika verification is about to expire.
+            </p>
+          </td>
+        </tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>
+''';
+    return await sendEmail(
+      recipientEmail: recipientEmail,
+      subject: 'Your Shabdika Blue Tick expires soon',
       body: htmlContent,
     );
   }

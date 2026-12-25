@@ -23,6 +23,7 @@ import '../widgets/badge_icon.dart';
 import '../widgets/founding_member_badge.dart'; // Shabdika 3.0 — founding member badge
 import '../utils/format_util.dart';
 import '../screens/profile/edit_profile_screen.dart';
+import '../screens/profile/blue_tick_manage_screen.dart'; // rev 22 — Blue Tick management page
 import '../screens/profile/insights_screen.dart';
 import '../screens/rewards/rewards_dashboard_screen.dart';
 import '../screens/support/support_screen.dart'; // Shabdika 3.0 — profile header Support entry
@@ -639,6 +640,23 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
                         onTap: () {
                           Navigator.pop(sheetCtx);
                           _changePassword();
+                        },
+                      ),
+                      const SizedBox(height: 10),
+                      // rev 22 — Blue Tick management page: apply, track the
+                      // review, see expiry / days left / progress. Admins see
+                      // the "already an admin" note instead.
+                      _buildSettingsOption(
+                        icon: Icons.verified_outlined,
+                        label: "Blue Tick",
+                        subtitle: "Verification status & application",
+                        onTap: () {
+                          Navigator.pop(sheetCtx);
+                          Navigator.push(
+                            outerCtx,
+                            MaterialPageRoute(
+                                builder: (_) => const BlueTickManageScreen()),
+                          );
                         },
                       ),
                       sectionLabel("PRIVACY"),

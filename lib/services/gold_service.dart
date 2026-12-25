@@ -15,6 +15,11 @@ import '../utils/time_util.dart';
 //     the exact user-facing message.
 //
 // Status values returned by my_gold_status(): none | active | expired | admin.
+// rev 22 — active snapshots also carry starts_at, months_bought (the plan
+// actually bought) and the price actually paid, so the Gold page can render
+// a full membership management card (plan, expiry, days passed/remaining,
+// progress bar) instead of the packages — a member is never asked to buy
+// again while their membership is running.
 // ═══════════════════════════════════════════════════════════════════════════
 
 class GoldService {
@@ -32,6 +37,8 @@ class GoldService {
   ///   status                — 'none' | 'active' | 'expired' | 'admin'
   ///   expiresAt             — DateTime? (null for admins / no membership)
   ///   lastExpiresAt         — DateTime? (when status == 'expired')
+  ///   startsAt              — DateTime? (active membership start; rev 22)
+  ///   monthsBought          — int (plan months actually bought; rev 22)
   ///   plan                  — 'gold' | 'pro' | null
   ///   priceCoins / durationMonths / podcastQuota / podcastUsedThisMonth — ints
   Future<Map<String, dynamic>> fetchStatus() async {
@@ -46,6 +53,8 @@ class GoldService {
         'status': raw['status']?.toString() ?? 'none',
         'expiresAt': _date(raw['expires_at']),
         'lastExpiresAt': _date(raw['last_expires_at']),
+        'startsAt': _date(raw['starts_at']),
+        'monthsBought': _int(raw['months_bought']),
         'priceCoins': _int(raw['price_coins']),
         'durationMonths': _int(raw['duration_months']),
         'podcastQuota': raw['podcast_quota'] == null
@@ -137,6 +146,8 @@ class GoldService {
         'status': 'none',
         'expiresAt': null,
         'lastExpiresAt': null,
+        'startsAt': null,
+        'monthsBought': 0,
         'priceCoins': 0,
         'durationMonths': 0,
         'podcastQuota': null,

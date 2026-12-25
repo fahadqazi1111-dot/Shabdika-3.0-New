@@ -8,6 +8,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/constants.dart';
 import '../../utils/time_util.dart';
+import '../../services/email_service.dart'; // rev 22 — approval / rejection emails
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Shabdika 3.0 — ADMIN: Blue Tick Verification
@@ -228,11 +229,47 @@ class _BlueTickAdminPageState extends State<BlueTickAdminPage>
       _toast(approve
           ? 'Approved — $name is now verified'
           : 'Application rejected');
+      // rev 22 — decision email to the applicant (best effort, sent from the
+      // admin's device via the app's Gmail SMTP pipeline).
+      _sendDecisionEmail(app: app, approve: approve, note: noteCtrl.text.trim());
       await _load();
     } catch (e) {
       _toast('Decision failed: $e', error: true);
     } finally {
       if (mounted) setState(() => _busyId = null);
+    }
+  }
+
+  /// rev 22 — blue tick decision email. The overview now carries the
+  /// applicant's email + tier months, so the admin device can send the
+  /// branded approval / rejection email right after the RPC succeeds.
+  void _sendDecisionEmail({
+    required Map<String, dynamic> app,
+    required bool approve,
+    required String note,
+  }) {
+    final email = _field(app, ['email']) ?? '';
+    if (email.isEmpty || !email.contains('@')) return;
+    final name = _appName(app);
+    if (approve) {
+      EmailService.instance
+          .sendBlueTickApprovedEmail(
+            recipientEmail: email,
+            applicantName: name,
+            months: int.tryParse(_field(app, ['months']) ?? '3') ?? 3,
+          )
+          .catchError((_) => false);
+    } else {
+      final refunded = (_field(app, ['paid_with']) ?? '') == 'wallet' &&
+          (int.tryParse(_field(app, ['price']) ?? '0') ?? 0) > 0;
+      EmailService.instance
+          .sendBlueTickRejectedEmail(
+            recipientEmail: email,
+            applicantName: name,
+            adminNote: note.isEmpty ? null : note,
+            refunded: refunded,
+          )
+          .catchError((_) => false);
     }
   }
 

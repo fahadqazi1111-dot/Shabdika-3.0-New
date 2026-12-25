@@ -47,7 +47,7 @@ import '../gifting/gift_picker_sheet.dart';
 import '../gifting/boost_sheet.dart';
 import '../gifting/wallet_screen.dart';
 import '../shop/shop_screen.dart';
-import '../profile/blue_tick_apply_sheet.dart'; // Shabdika 3.0: Blue Tick apply flow
+import '../profile/blue_tick_manage_screen.dart'; // rev 22 — Blue Tick management page (apply + tracking)
 import '../../widgets/post_of_the_day_card.dart';
 import '../../widgets/birthday_balloons_overlay.dart';
 import '../../widgets/collab_avatar_stack.dart'; // Shabdika 3.0: collab avatar stack
@@ -306,7 +306,7 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
                 shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12)),
               ),
-              onPressed: () => BlueTickApplySheet.show(context),
+              onPressed: () => BlueTickManageScreen.push(context),
               icon: const Icon(Icons.verified_rounded, size: 17),
               label: Text(
                 'Apply for Blue Tick',
