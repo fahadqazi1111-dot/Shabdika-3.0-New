@@ -354,7 +354,14 @@ class _AppBootstrapState extends State<AppBootstrap> with WidgetsBindingObserver
     WidgetsBinding.instance.addPostFrameCallback((_) => _ensureSessionInit());
 
     AuthService.instance.onAuthStateChange.listen((authState) {
-      final uid = AuthService.instance.currentUid;
+      // rev 20 — dedup on the AUTH-level uid (stable across profile reloads).
+      // The old guard used currentUid, which falls back to the Supabase auth
+      // UUID while loadProfile() is mid-flight (_profile == null), so the
+      // rapid-fire events at app open (initialSession → signedIn →
+      // userUpdated/tokenRefreshed) each re-triggered loadProfile() — the
+      // notifier flapped null↔profile and the home blue-tick card flickered.
+      final uid = AuthService.instance.currentUser?.id ??
+          AuthService.instance.currentUid;
       _runSessionInit(uid);
     });
     _initDeepLinks();

@@ -247,7 +247,7 @@ class FFmpegService {
           // `format=yuv420p` also normalizes full-range yuvj420p captures
           // before the heavy filters run.
           chains.add(
-              '[$i:v]scale=$cellW:$cellH:force_original_aspect_ratio=decrease:force_divisible_by=2,'
+              '[$i:v]scale=$cellW:$cellH:force_original_aspect_ratio=decrease:force_divisible_by=2:out_range=tv,'
               'pad=$cellW:$cellH:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,'
               'fps=15,'
               'tpad=start_mode=add:start_duration=$off,'
@@ -312,6 +312,7 @@ class FFmpegService {
         final command = '-y ${effectivePaths.map((p) => '-i "$p"').join(' ')} '
             '-filter_complex "$filter" '
             '-map "[vout]" -map "[aout]" -r 15 $enc -pix_fmt yuv420p '
+            '-color_range tv '
             '-c:a aac -b:a 96k -ar 44100 '
             '-movflags +faststart $trimArg"$outputPath"';
         print('FFmpeg: mergeLiveGrid → ${videoChunks.length} video / '
@@ -403,8 +404,9 @@ class FFmpegService {
       ];
       for (final enc in attempts) {
         final command = '-y -i "$srcPath" '
-            '-vf "scale=trunc(iw/16)*16:trunc(ih/16)*16,format=yuv420p" '
-            '$enc -c:a aac -b:a 96k '
+            '-vf "scale=trunc(iw/16)*16:trunc(ih/16)*16:out_range=tv,'
+            'format=yuv420p" '
+            '$enc -color_range tv -c:a aac -b:a 96k '
             '-movflags +faststart "$cleanedPath"';
         if (await _runSession(command, const Duration(minutes: 6)) &&
             await File(cleanedPath).exists() &&
@@ -460,9 +462,15 @@ class FFmpegService {
         // decoders show a thin green bottom strip for any dimension that is
         // not a multiple of 16, and this output can become the FINAL saved
         // recording on the single-host fallback path.
+        // rev 20 — glitch-line hardening: out_range=tv + -color_range tv
+        // normalizes FULL-RANGE captures (yuvj420p, emitted by several
+        // camera/SDK encoders) to standard limited-range yuv420p — the
+        // full-range flag is another class of strict-decoder rendering
+        // artifacts (washed bands / line-looking stripes).
         final command = '-y -ss 0 -i "$inputPath" -t $seconds '
-            '-vf "scale=trunc(iw/16)*16:trunc(ih/16)*16,format=yuv420p" '
-            '$enc -c:a aac -b:a 96k '
+            '-vf "scale=trunc(iw/16)*16:trunc(ih/16)*16:out_range=tv,'
+            'format=yuv420p" '
+            '$enc -color_range tv -c:a aac -b:a 96k '
             '-movflags +faststart "$outputPath"';
         if (await _runSession(command, const Duration(minutes: 6)) &&
             await File(outputPath).exists()) {
@@ -502,8 +510,8 @@ class FFmpegService {
         final command = '-y -i "$inputPath" '
             '-map 0:v:0 -map 0:a:0? '
             '-vf "scale=720:720:force_original_aspect_ratio=decrease:'
-            'force_divisible_by=16" '
-            '$enc -pix_fmt yuv420p '
+            'force_divisible_by=16:out_range=tv,format=yuv420p" '
+            '$enc -pix_fmt yuv420p -color_range tv '
             '-c:a aac -b:a 128k -ar 44100 '
             '-movflags +faststart "$outputPath"';
 

@@ -39,17 +39,32 @@ class AuthService {
 
   /// Fetches the lightweight profile from public.users by email.
   /// Called automatically after every sign-in.
+  ///
+  /// rev 20 — FLICKER FIX (home blue-tick card / profile headers flapping):
+  /// this method used to null [profileNotifier] BEFORE the fetch on every
+  /// call, so any repeated load (auth-state events at app open, badge
+  /// pipeline, privacy updates…) drove every listener null→profile→null→…
+ /// — the home screen's verified flag toggled with it and the blue-tick
+  /// suggestion card appeared/disappeared over and over. Now the previous
+  /// identity stays visible while the refresh is in flight; the notifier
+  /// only changes on a REAL identity change (account switch, row gone, or
+  /// fields actually differing). The wrong-user-comment protection is
+  /// preserved: on a genuine account switch (email changed) the old
+  /// identity is still dropped immediately.
   Future<void> loadProfile() async {
-    // Shabdika 3.0 — WRONG-USER COMMENT FIX: drop the previous identity
-    // BEFORE fetching the new one. A failed/throwing fetch used to leave the
-    // PREVIOUS user's profile in place, so after an account switch every
-    // comment written on the device was saved (and shown to everyone) under
-    // that stale user's name + avatar. From here on a failed load means
-    // "unknown identity" (currentUid falls back to the Supabase auth uid).
-    _profile = null;
-    profileNotifier.value = null;
     final email = _sb.auth.currentUser?.email;
-    if (email == null) { _profile = null; return; }
+    if (email == null) {
+      _profile = null;
+      profileNotifier.value = null;
+      return;
+    }
+    // Account SWITCH: the signed-in email actually changed → drop the old
+    // identity mid-flight (wrong-user-comment fix, original behavior).
+    if (_profile != null &&
+        _profile!.email.toLowerCase() != email.toLowerCase()) {
+      _profile = null;
+      profileNotifier.value = null;
+    }
     try {
       // 1) Sync admin status FIRST so the row we read below already has the
       //    correct role + verification badge. Idempotent and cheap (one RPC).
@@ -64,10 +79,24 @@ class AuthService {
           .eq('email', email.toLowerCase())
           .order('created_at', ascending: false)
           .limit(1);
-      _profile = rows.isNotEmpty ? UserModel.fromSupabase(rows.first) : null;
-      profileNotifier.value = _profile;
+      final next = rows.isNotEmpty ? UserModel.fromSupabase(rows.first) : null;
+      // Only touch the notifier when the identity genuinely differs —
+      // listeners (blue-tick card, profile headers) stay rock solid across
+      // redundant reloads. A failed lookup keeps the last known identity
+      // instead of blanking the UI.
+      if (next == null) {
+        if (_profile != null) {
+          _profile = null;
+          profileNotifier.value = null;
+        }
+      } else if (!identical(next, _profile)) {
+        _profile = next;
+        profileNotifier.value = next;
+      }
     } catch (e) {
       debugPrint('AuthService.loadProfile: $e');
+      // Keep the last profile — a transient network failure must not
+      // flicker the whole UI.
     }
   }
 

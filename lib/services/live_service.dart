@@ -1199,9 +1199,17 @@ class LiveService {
         if (v != null && v >= 0) stampedInApp = v;
       } catch (_) {}
 
+      // rev 20 — CASE C (admin turned YouTube OFF): the in-app recording is
+      // NEVER cut at the duration limit — the full span stays inside the app
+      // and nothing goes to YouTube. (Case B — YouTube on — keeps the admin's
+      // in-app window and registers the FULL clip for the YouTube upload.)
+      final noYtCut = !cfg.youtubeEnabled;
+
       // How much of this clip falls inside the in-app window.
       int keepSeconds = 0;
-      if (stampedInApp <= 0) {
+      if (noYtCut) {
+        keepSeconds = fullSeconds > 0 ? fullSeconds : 7200;
+      } else if (stampedInApp <= 0) {
         // 0-minute YouTube-live session that FELL BACK to a local recording.
         // The in-app file IS the full span — the merge then saves the whole
         // episode (claim.inAppSeconds <= 0 → maxSpan) and the YouTube path
@@ -1459,11 +1467,20 @@ class LiveService {
       // inAppSeconds == 0 is the YouTube-live mode; if the live relay failed
       // and the pipeline fell back to a LOCAL recording (see the room), the
       // fallback saves the full span rather than nothing.
-      int keepSeconds = claim.inAppSeconds;
+      // rev 20 — CASE C: when YouTube uploads are disabled by the admin the
+      // saved recording is NEVER cut at the duration limit (maxSpan wins).
       int maxSpan = 0;
       for (final c in usable) {
         final end = (c.offsetMs / 1000).floor() + c.durationSeconds;
         if (end > maxSpan) maxSpan = end;
+      }
+      int keepSeconds;
+      try {
+        keepSeconds = (await loadConfig()).youtubeEnabled
+            ? claim.inAppSeconds
+            : maxSpan;
+      } catch (_) {
+        keepSeconds = claim.inAppSeconds;
       }
       if (keepSeconds <= 0) keepSeconds = maxSpan;
       if (maxSpan > 0 && maxSpan < keepSeconds) keepSeconds = maxSpan;
@@ -1563,8 +1580,28 @@ class LiveService {
             await merged.delete();
           } catch (_) {}
           merged = File(comp);
-          debugPrint('processRecording: raw-copy fallback optimized '
-              '(${await merged.length() ~/ (1024 * 1024)} MB)');
+        } else {
+          // rev 20 — glitch-line hardening: the stream-copy trim is NOT a
+          // normalized stream — it keeps whatever profile / color range the
+          // camera encoder produced, and exactly that class of raw stream is
+          // what the strict decoders on some devices render with lines. If
+          // the compressor failed, re-encode through the baseline /
+          // macroblock-aligned / limited-range ladder instead of shipping
+          // raw bytes. Only if even that fails does the raw trim ship (the
+          // recording must always survive).
+          final safePath = '${tmp.path}/live_merged_safe_$sessionId.mp4';
+          final safe = await FFmpegService()
+              .trimVideoReencode(merged.path, safePath, 1 << 20);
+          if (safe &&
+              await File(safePath).exists() &&
+              await File(safePath).length() > 0) {
+            try {
+              await merged.delete();
+            } catch (_) {}
+            merged = File(safePath);
+            debugPrint('processRecording: compressor failed — saved the '
+                'baseline-normalized re-encode instead of the raw copy');
+          }
         }
       }
 
@@ -1636,7 +1673,7 @@ class LiveService {
             fullByIndex[i] = dest.path;
           }
           if (fullByIndex.isNotEmpty) {
-            final fullFile = File('${tmp.path}/live_full_$sessionId.mp4');
+            File fullFile = File('${tmp.path}/live_full_$sessionId.mp4');
             final videoFulls = fullByIndex.entries
                 .where((e) => !usable[e.key].audioOnly)
                 .toList();
@@ -1647,6 +1684,30 @@ class LiveService {
               // sanitize → re-encode → re-validate pipeline.
               onProgress?.call(84, 'Preparing the full episode…');
               await File(videoFulls.first.value).copy(fullFile.path);
+              // rev 20 — glitch-line hardening: gate the raw clip before
+              // YouTube gets it. A bitstream this phone decodes cleanly can
+              // still damage YouTube's transcode (and every device that then
+              // plays the video). Decode damage → re-encode through the
+              // clean baseline ladder first (the gate is fast; the re-encode
+              // only runs when damage was actually found).
+              final clean = await FFmpegService().validateVideo(fullFile.path,
+                  timeout: const Duration(minutes: 5));
+              if (clean == false) {
+                final cleaned =
+                    File('${tmp.path}/live_full_clean_$sessionId.mp4');
+                final ok = await FFmpegService().trimVideoReencode(
+                    fullFile.path, cleaned.path, 1 << 20);
+                if (ok &&
+                    await cleaned.exists() &&
+                    await cleaned.length() > 0) {
+                  try {
+                    await fullFile.delete();
+                  } catch (_) {}
+                  fullFile = cleaned;
+                  debugPrint('processRecording: full clip had decode damage '
+                      '— re-encoded clean for YouTube');
+                }
+              }
             } else {
               onProgress?.call(84, 'Building the full episode…');
               final inputs = <LiveChunkInput>[];

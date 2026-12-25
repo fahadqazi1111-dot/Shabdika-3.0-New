@@ -169,11 +169,21 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
   /// Shabdika 3.0 — re-evaluates whether the Blue Tick suggestion card
   /// should render (users WITHOUT blue verification, until they dismiss it
   /// or get verified). Never persisted — a fresh session starts clean.
+  ///
+  /// rev 20 — STABILITY: (a) no setState when the flag did not actually
+  /// change (redundant notifier ticks no longer rebuild the feed), and
+  /// (b) while the profile is still UNKNOWN (null) the card does not render
+  /// at all — a VERIFIED user never sees a flash of the card before their
+  /// profile loads. The card now appears exactly once (non-verified) and
+  /// stays put, or never (verified).
   void _syncBlueTickSuggestion() {
     final profile = AuthService.instance.profileNotifier.value ??
         AuthService.instance.currentProfile;
+    final verified = profile?.isVerified;
+    if (verified == null) return; // identity not resolved yet — no flash
+    if (verified == _hasBlueTick) return; // nothing changed — no rebuild
     if (!mounted) return;
-    setState(() => _hasBlueTick = profile?.isVerified ?? false);
+    setState(() => _hasBlueTick = verified);
   }
 
   /// True while the Blue Tick suggestion card should occupy a feed slot.
