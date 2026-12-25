@@ -337,6 +337,39 @@ class PostOptionsSheet {
                     },
                   ),
 
+                // ── Admin/Moderator: Move to / out of the 18+ category ──
+                // rev 21 — a post published without the 18+ flag that should
+                // be age-restricted can be re-categorized here. Only admins
+                // and moderators see this tile; regular users never do.
+                if (canModerate)
+                  ListTile(
+                    leading: Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(color: const Color(0xFFB3261E).withValues(alpha: 0.10), shape: BoxShape.circle),
+                      child: Icon(
+                        post.ageRestricted
+                            ? Icons.remove_moderator_outlined
+                            : Icons.no_adult_content_outlined,
+                        color: const Color(0xFFB3261E),
+                      ),
+                    ),
+                    title: Text(
+                      post.ageRestricted ? "Remove 18+ Category" : "Move to 18+ Category",
+                      style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, fontSize: 15, color: const Color(0xFFB3261E)),
+                    ),
+                    subtitle: Text(
+                      post.ageRestricted
+                          ? "Make this post visible to all readers again"
+                          : "Restrict this post to age-verified readers only",
+                      style: GoogleFonts.dmSans(fontSize: 12, color: AppColors.of(context).muted),
+                    ),
+                    onTap: () {
+                      Navigator.pop(sheetCtx);
+                      _confirmAgeRestriction(context, post, !post.ageRestricted, svc,
+                          onEdited: onEdited);
+                    },
+                  ),
+
                 // ── Report ──────────────────────────────────────────
                 ListTile(
                   leading: Container(
@@ -609,6 +642,77 @@ class PostOptionsSheet {
         ],
       ),
     );
+  }
+
+  /// rev 21 — admin/moderator re-categorizes a post into (or out of) the 18+
+  /// category via admin_set_post_age_restricted. Marking 18+ approves the
+  /// post for the age gate immediately (the moderation action IS the review)
+  /// and the author is notified server-side. [onEdited] lets the host screen
+  /// swap in the updated post so the 18+ badge updates without a refetch.
+  static Future<void> _confirmAgeRestriction(
+    BuildContext context,
+    PostModel post,
+    bool restricted,
+    SupabaseService svc, {
+    void Function(PostModel updated)? onEdited,
+  }) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text(
+          restricted ? "Move to 18+ category?" : "Remove from 18+ category?",
+          style: GoogleFonts.dmSans(fontWeight: FontWeight.bold),
+        ),
+        content: Text(
+          restricted
+              ? "Only age-verified readers will be able to view this post, and the writer will be notified of the change."
+              : "This post will become visible to all readers again, and the writer will be notified of the change.",
+          style: GoogleFonts.dmSans(fontSize: 13, height: 1.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text("CANCEL", style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, color: AppColors.of(context).muted)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(restricted ? "MOVE TO 18+" : "REMOVE 18+",
+                style: GoogleFonts.dmSans(fontWeight: FontWeight.bold, color: const Color(0xFFB3261E))),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+    try {
+      await svc.adminSetPostAgeRestricted(post.originalPostId ?? post.id, restricted);
+      final updated = post.copyWith(
+        ageRestricted: restricted,
+        reviewStatus: restricted ? 'approved' : null,
+      );
+      onEdited?.call(updated);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(
+            restricted
+                ? "Post moved to the 18+ category. Only age-verified readers can view it now."
+                : "Post removed from the 18+ category.",
+            style: GoogleFonts.dmSans(),
+          ),
+          backgroundColor: AppConstants.inkColor,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ));
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text("Could not update the post's 18+ category. Please try again.",
+              style: GoogleFonts.dmSans()),
+          backgroundColor: Colors.red,
+        ));
+      }
+    }
   }
 
   static Future<bool?> _confirmDelete(BuildContext context) {

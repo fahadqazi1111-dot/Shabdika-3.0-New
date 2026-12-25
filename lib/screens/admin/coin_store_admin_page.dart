@@ -604,6 +604,36 @@ class _CoinStoreAdminPageState extends State<CoinStoreAdminPage>
           const SizedBox(width: 10),
           Expanded(child: _modeButton(col, 'live', 'Live', !isDemo)),
         ]),
+        // rev 21 — DEMO DATA CONTROL: while in demo mode the admin can wipe
+        // every demo artifact (demo coin purchases, demo gifts, demo ledger,
+        // demo earnings/gifter progress) without leaving demo mode. Going
+        // LIVE wipes the same data automatically.
+        if (isDemo) ...[
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: const Color(0xFFB3261E),
+                side: BorderSide(
+                    color: const Color(0xFFB3261E).withValues(alpha: 0.55)),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
+                padding: const EdgeInsets.symmetric(vertical: 12),
+              ),
+              onPressed: _resetDemoData,
+              icon: const Icon(Icons.delete_sweep_rounded, size: 18),
+              label: Text('Reset Demo Data',
+                  style: GoogleFonts.dmSans(
+                      fontWeight: FontWeight.bold, fontSize: 13.5)),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Clears ALL demo purchases, demo gifts, demo coins and demo earnings. Live data is never touched.',
+            style: GoogleFonts.dmSans(fontSize: 11, color: col.muted, height: 1.35),
+          ),
+        ],
       ]),
     );
   }
@@ -634,17 +664,18 @@ class _CoinStoreAdminPageState extends State<CoinStoreAdminPage>
   }
 
   Future<void> _setPaymentsMode(String mode) async {
+    final goingLive = mode == 'live';
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Text('Switch to ${mode == 'demo' ? 'Demo' : 'Live'} mode?',
+        title: Text('Switch to ${goingLive ? 'Live' : 'Demo'} mode?',
             style: GoogleFonts.playfairDisplay(
                 fontSize: 18, fontWeight: FontWeight.bold)),
         content: Text(
-          mode == 'demo'
-              ? 'Coin purchases will use demo transactions for testing. Users can test the full purchase flow without real payments.'
-              : 'The store switches to the live purchase pipeline: purchases are recorded server-side for Google Play / App Store verification. Demo crediting is disabled.',
+          goingLive
+              ? 'The store switches to the live purchase pipeline: purchases are recorded server-side for Google Play / App Store verification.\n\n⚠ ALL DEMO DATA WILL BE PERMANENTLY ERASED — demo coin purchases, demo gifts, demo coins, demo earnings and demo gifter progress. Real (live) data is never touched.'
+              : 'Coin purchases will use demo transactions for testing. Users can test the full purchase flow without real payments. Demo data stays separate from live data.',
           style: GoogleFonts.dmSans(fontSize: 13, height: 1.5),
         ),
         actions: [
@@ -653,22 +684,124 @@ class _CoinStoreAdminPageState extends State<CoinStoreAdminPage>
               child: const Text('Cancel')),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-                backgroundColor: AppConstants.goldColor,
-                foregroundColor: Colors.black),
+                backgroundColor: goingLive ? Colors.red : AppConstants.goldColor,
+                foregroundColor:
+                    goingLive ? Colors.white : Colors.black),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Switch'),
+            child: Text(goingLive ? 'Go Live & Erase Demo Data' : 'Switch'),
           ),
         ],
       ),
     );
     if (confirmed != true || !mounted) return;
     try {
-      await _sb.rpc('admin_set_payments_mode',
+      final res = await _sb.rpc('admin_set_payments_mode',
           params: {'p_mode': mode});
-      _toast('Coin Store switched to ${mode == 'demo' ? 'Demo' : 'Live'} mode');
+      _toast('Coin Store switched to ${goingLive ? 'Live' : 'Demo'} mode');
       _load();
+      // rev 21 — show exactly what the go-live wipe removed, so the admin
+      // has a receipt of the demo data that was cleared.
+      if (goingLive && mounted && res is Map) {
+        final wiped = res['demo_data_wiped'];
+        if (wiped is Map && wiped.isNotEmpty) {
+          await showDialog<void>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(20)),
+              title: Text('Demo data erased',
+                  style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('The app is now LIVE. Removed demo artifacts:',
+                      style: GoogleFonts.dmSans(fontSize: 12.5)),
+                  const SizedBox(height: 10),
+                  ...wiped.entries
+                      .map((e) => Text('• ${e.key}: ${e.value}',
+                          style: GoogleFonts.dmSans(fontSize: 12))),
+                ],
+              ),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('OK')),
+              ],
+            ),
+          );
+        }
+      }
     } catch (e) {
       _toast('Switch failed: $e', error: true);
+    }
+  }
+
+  /// rev 21 — demo-mode only: wipes every demo artifact NOW without
+  /// switching modes. Demo coin purchases, demo gifts, demo ledger rows,
+  /// demo balances, demo earnings and demo gifter progress — all cleared;
+  /// live data is structurally unreachable (only is_demo rows are deleted).
+  Future<void> _resetDemoData() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Reset ALL demo data?',
+            style: GoogleFonts.playfairDisplay(
+                fontSize: 18, fontWeight: FontWeight.bold)),
+        content: Text(
+          'Every demo coin purchase, demo gift, demo coin balance, demo earning and demo gifter point will be permanently erased.\n\nLive (real) data is never touched — only rows tagged is_demo are deleted.',
+          style: GoogleFonts.dmSans(fontSize: 13, height: 1.5),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFB3261E),
+                foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Erase Demo Data'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      final res = await _sb.rpc('admin_reset_demo_data');
+      _toast('Demo data reset');
+      _load();
+      if (mounted && res is Map) {
+        final cleared = res['cleared'];
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20)),
+            title: Text('Demo data cleared',
+                style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
+            content: cleared is Map && cleared.isNotEmpty
+                ? Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: cleared.entries
+                        .map((e) => Text('• ${e.key}: ${e.value}',
+                            style: GoogleFonts.dmSans(fontSize: 12)))
+                        .toList(),
+                  )
+                : Text('All demo artifacts removed.',
+                    style: GoogleFonts.dmSans(fontSize: 12.5)),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('OK')),
+            ],
+          ),
+        );
+      }
+    } catch (e) {
+      _toast('Reset failed: $e', error: true);
     }
   }
 

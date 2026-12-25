@@ -87,6 +87,12 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
   Map<String, dynamic>? _goldStatus;
   bool _goldStatusRequested = false;
 
+  // rev 21 — mode-aware Coin Wallet balance for the profile card. Demo mode
+  // renders the DEMO wallet (demo_coins) so the number the user sees is the
+  // one that actually moves when they buy coins in demo.
+  int? _coinWalletBalance;
+  bool _coinWalletRequested = false;
+
   // Task 61 — bounded retries for the uid resolution wait.
   int _uidRetries = 0;
 
@@ -2210,17 +2216,42 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     );
   }
 
-  /// Coin Wallet card — balance from the users row; the full ledger,
-  /// earnings and payouts live in WalletScreen.
+  /// Coin Wallet card — rev 21: mode-aware balance (demo mode renders the
+  /// DEMO wallet). The full ledger, earnings and payouts live in WalletScreen.
   Widget _buildCoinWalletCard(UserModel user) {
+    _ensureCoinWalletBalance();
+    final modeBalance = _coinWalletBalance;
+    // Live mode keeps the fast users-row value; demo mode needs the demo
+    // wallet number (users.coin_balance only mirrors the live wallet).
+    final balanceText = CoinService.instance.isDemoMode
+        ? (modeBalance != null
+            ? FormatUtil.formatCount(modeBalance)
+            : '…')
+        : FormatUtil.formatCount(user.coinBalance);
     return _buildPremiumRowCard(
       icon: Icons.account_balance_wallet_rounded,
       title: 'Coin Wallet',
       subtitle:
-          'Balance: ${FormatUtil.formatCount(user.coinBalance)} coins · Buy coins, earnings & payouts',
+          'Balance: $balanceText coins · Buy coins, earnings & payouts',
       onTap: () => Navigator.push(
           context, MaterialPageRoute(builder: (_) => const WalletScreen())),
     );
+  }
+
+  /// rev 21 — lazily fetches the mode-aware wallet snapshot for the profile
+  /// card (demo mode: demo_coins). Mirrors the _ensureGoldStatus pattern.
+  void _ensureCoinWalletBalance({bool force = false}) {
+    if (!_coinWalletRequested || force) {
+      _coinWalletRequested = true;
+      CoinService.instance.loadWallet().then((w) {
+        if (!mounted) return;
+        setState(() {
+          _coinWalletBalance = w == null
+              ? 0
+              : CoinService.instance.spendableBalanceOf(w);
+        });
+      });
+    }
   }
 
   /// Shabdika Gold card — the premium entry point (requirement #2).

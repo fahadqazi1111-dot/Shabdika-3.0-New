@@ -152,18 +152,31 @@ class BoostPlan {
 
 /// The signed-in user's full economy snapshot
 /// (public.wallets + public.user_earnings + public.gifter_stats).
+///
+/// rev 21 — DEMO/LIVE SEPARATION: every aggregate exists twice. The `coin*`
+/// and `gifter*` fields are the LIVE columns; the `demo*` fields mirror the
+/// same numbers for demo mode (user_earnings.demo_*, wallets.demo_coins).
+/// Surfaces render whichever side matches the CURRENT payments mode (see
+/// CoinService.displayBalanceOf / displayEarningsOf) — demo data can never
+/// show up in live mode and vice versa.
 class WalletSnapshot {
-  final int coinBalance; // wallets.coins
-  final int demoCoins; // wallets.demo_coins (gateway_mode = demo)
+  final int coinBalance; // wallets.coins (LIVE)
+  final int demoCoins; // wallets.demo_coins (DEMO)
   final int lifetimePurchased;
   final int lifetimeEarned;
-  final double earningsBalanceUsd; // user_earnings.available_balance_usd
-  final double totalEarningsUsd; // user_earnings.total_earned_usd
-  final int totalGiftsReceived; // user_earnings.total_gifts_received
+  final double earningsBalanceUsd; // user_earnings.available_balance_usd (LIVE)
+  final double totalEarningsUsd; // user_earnings.total_earned_usd (LIVE)
+  final int totalGiftsReceived; // user_earnings.total_gifts_received (LIVE)
+  // rev 21 — demo aggregates (user_earnings.demo_*)
+  final double demoEarningsBalanceUsd;
+  final double demoTotalEarningsUsd;
+  final int demoGiftsReceived;
   final double revenueSharePercent; // creator share of gift USD value
-  final int gifterLevel; // gifter_stats.gifter_level
+  final int gifterLevel; // gifter_stats.gifter_level (LIVE)
   final String? gifterLevelName;
-  final int gifterPoints;
+  final int gifterPoints; // gifter_stats.gifter_points (LIVE)
+  final int demoGifterLevel;
+  final int demoGifterPoints;
 
   const WalletSnapshot({
     required this.coinBalance,
@@ -173,10 +186,15 @@ class WalletSnapshot {
     required this.earningsBalanceUsd,
     required this.totalEarningsUsd,
     required this.totalGiftsReceived,
+    this.demoEarningsBalanceUsd = 0,
+    this.demoTotalEarningsUsd = 0,
+    this.demoGiftsReceived = 0,
     this.revenueSharePercent = 60,
     this.gifterLevel = 0,
     this.gifterLevelName,
     this.gifterPoints = 0,
+    this.demoGifterLevel = 0,
+    this.demoGifterPoints = 0,
   });
 
   factory WalletSnapshot.fromSupabase(
@@ -191,6 +209,11 @@ class WalletSnapshot {
           _num(earningsRow?['available_balance_usd']),
       totalEarningsUsd: _num(earningsRow?['total_earned_usd']),
       totalGiftsReceived: earningsRow?['total_gifts_received'] as int? ?? 0,
+      demoEarningsBalanceUsd:
+          _num(earningsRow?['demo_available_balance_usd']),
+      demoTotalEarningsUsd: _num(earningsRow?['demo_total_earned_usd']),
+      demoGiftsReceived:
+          earningsRow?['demo_total_gifts_received'] as int? ?? 0,
       revenueSharePercent:
           _num(earningsRow?['revenue_share_percent']) == 0
               ? 60
@@ -198,6 +221,8 @@ class WalletSnapshot {
       gifterLevel: gifterStatsRow?['gifter_level'] as int? ?? 0,
       gifterLevelName: gifterStatsRow?['level_name']?.toString(),
       gifterPoints: gifterStatsRow?['gifter_points'] as int? ?? 0,
+      demoGifterLevel: gifterStatsRow?['demo_gifter_level'] as int? ?? 0,
+      demoGifterPoints: gifterStatsRow?['demo_gifter_points'] as int? ?? 0,
     );
   }
 

@@ -338,7 +338,10 @@ class _HomeFeedScreenState extends State<HomeFeedScreen> {
       _postOfTheDayLikes = featured?.$2 ?? 0;
       _birthdayUids = results[1] as Set<String>;
       final w = results[2] as WalletSnapshot?;
-      if (w != null) _coinBalanceHint = w.coinBalance;
+      // rev 21 — mode-aware: demo mode shows/moves the demo wallet.
+      if (w != null) {
+        _coinBalanceHint = CoinService.instance.spendableBalanceOf(w);
+      }
       _activeBoostIds = results[3] as Set<String>;
     });
   }

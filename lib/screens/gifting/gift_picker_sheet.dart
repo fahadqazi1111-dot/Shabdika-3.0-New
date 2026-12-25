@@ -79,7 +79,8 @@ class _GiftPickerSheetState extends State<GiftPickerSheet> {
       _gifts = gifts;
       if (wallet != null) {
         _balance = spendable;
-        _preSendLevel = wallet.gifterLevel;
+        // rev 21 — demo mode tracks gifter progress in demo_gifter_*.
+        _preSendLevel = CoinService.instance.displayGifterLevel(wallet);
       }
     });
   }
@@ -139,7 +140,10 @@ class _GiftPickerSheetState extends State<GiftPickerSheet> {
     }
     // Refresh wallet — detect a gifter level-up for the celebration.
     final wallet = await CoinService.instance.loadWallet();
-    final newLevel = wallet?.gifterLevel ?? _preSendLevel;
+    // rev 21 — mode-aware level (demo mode reads demo_gifter_level).
+    final newLevel = wallet == null
+        ? _preSendLevel
+        : CoinService.instance.displayGifterLevel(wallet);
     Navigator.of(context).pop(true);
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text(

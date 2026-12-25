@@ -60,7 +60,10 @@ class _ShopScreenState extends State<ShopScreen> {
     setState(() {
       _products = products;
       _fee = fee;
-      if (wallet != null) _myBalance = wallet.coinBalance;
+      // rev 21 — mode-aware: demo mode spends the demo wallet.
+      if (wallet != null) {
+        _myBalance = CoinService.instance.spendableBalanceOf(wallet);
+      }
       _loading = false;
     });
   }

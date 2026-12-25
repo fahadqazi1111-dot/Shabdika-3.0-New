@@ -116,7 +116,10 @@ class _WalletScreenState extends State<WalletScreen>
   // ── WITHDRAW ───────────────────────────────────────────────────────────────
 
   void _openWithdrawSheet() {
-    final available = _wallet?.earningsBalanceUsd ?? 0;
+    // rev 21 — demo mode: the earnings shown are DEMO earnings; real payouts
+    // are impossible from test data, so the sheet is never opened in demo.
+    if (CoinService.instance.isDemoMode) return;
+    final available = CoinService.instance.displayEarningsUsd(_wallet);
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -173,9 +176,37 @@ class _WalletScreenState extends State<WalletScreen>
 
   Widget _buildWalletTab(AppColors col) {
     final w = _wallet;
+    final cs = CoinService.instance;
+    final isDemo = cs.isDemoMode;
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
       children: [
+        // rev 21 — DEMO banner: this wallet shows TEST data while the admin
+        // runs the payment gateway in demo mode. Never shown in live mode.
+        if (isDemo)
+          Container(
+            margin: const EdgeInsets.only(bottom: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              color: const Color(0xFF6A0DAD).withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                  color: const Color(0xFF6A0DAD).withValues(alpha: 0.45)),
+            ),
+            child: Row(children: [
+              const Icon(Icons.science_rounded,
+                  color: Color(0xFF6A0DAD), size: 20),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                    'Demo mode — coins and earnings here are test data and reset when the app goes live.',
+                    style: GoogleFonts.dmSans(
+                        fontSize: 11.5,
+                        height: 1.35,
+                        color: const Color(0xFF6A0DAD))),
+              ),
+            ]),
+          ),
         // Balance card
         Container(
           padding: const EdgeInsets.all(22),
@@ -200,7 +231,7 @@ class _WalletScreenState extends State<WalletScreen>
                   const Icon(Icons.account_balance_wallet_rounded,
                       color: Colors.white70, size: 18),
                   const SizedBox(width: 8),
-                  Text('SHABDIKA COINS',
+                  Text(isDemo ? 'SHABDIKA COINS · DEMO' : 'SHABDIKA COINS',
                       style: GoogleFonts.dmSans(
                           fontSize: 11,
                           fontWeight: FontWeight.bold,
@@ -212,7 +243,10 @@ class _WalletScreenState extends State<WalletScreen>
                   const Icon(Icons.monetization_on_rounded,
                       color: AppConstants.gold2Color, size: 34),
                   const SizedBox(width: 10),
-                  Text('${w?.coinBalance ?? 0}',
+                  // rev 21 — mode-aware: demo purchases credit the DEMO
+                  // wallet, so demo mode must render demo_coins (the number
+                  // that actually moves when the user buys).
+                  Text('${cs.displayBalanceOf(w)}',
                       style: GoogleFonts.playfairDisplay(
                           fontSize: 40,
                           fontWeight: FontWeight.bold,
@@ -286,8 +320,11 @@ class _WalletScreenState extends State<WalletScreen>
   }
 
   Widget _buildGifterLevelCard(AppColors col) {
-    final level = _wallet?.gifterLevel ?? 0;
-    final points = _wallet?.gifterPoints ?? 0;
+    final cs = CoinService.instance;
+    // rev 21 — demo mode tracks gifter progress separately (demo_gifter_*),
+    // so the card renders whichever side matches the current mode.
+    final level = cs.displayGifterLevel(_wallet);
+    final points = cs.displayGifterPoints(_wallet);
     GifterLevel? current;
     GifterLevel? next;
     for (final l in _gifterLevels) {
@@ -471,7 +508,7 @@ class _WalletScreenState extends State<WalletScreen>
               alignment: Alignment.centerLeft,
               child: Text(
                   CoinService.instance
-                      .usdTag(w?.earningsBalanceUsd ?? 0),
+                      .usdTag(CoinService.instance.displayEarningsUsd(w)),
                   style: GoogleFonts.playfairDisplay(
                       fontSize: 34,
                       fontWeight: FontWeight.bold,
@@ -479,15 +516,20 @@ class _WalletScreenState extends State<WalletScreen>
             ),
             const SizedBox(height: 2),
             Text(
-                'available to withdraw • you keep ${_creatorSharePercent.toStringAsFixed(0)}% of every gift',
+                CoinService.instance.isDemoMode
+                    ? 'demo earnings • test data — withdrawals unlock in LIVE mode'
+                    : 'available to withdraw • you keep ${_creatorSharePercent.toStringAsFixed(0)}% of every gift',
                 style: GoogleFonts.dmSans(fontSize: 12, color: Colors.white70)),
             const SizedBox(height: 14),
             Row(children: [
-              Expanded(child: _earnStat('Total Gifts', '${w?.totalGiftsReceived ?? 0}')),
+              Expanded(
+                  child: _earnStat('Total Gifts',
+                      '${CoinService.instance.displayGiftsReceived(w)}')),
               const SizedBox(width: 10),
               Expanded(
                   child: _earnStat('Lifetime',
-                      CoinService.instance.usdTag(w?.totalEarningsUsd ?? 0))),
+                      CoinService.instance
+                          .usdTag(CoinService.instance.displayTotalEarningsUsd(w)))),
             ]),
           ]),
         ),
@@ -502,7 +544,11 @@ class _WalletScreenState extends State<WalletScreen>
               shape:
                   RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             ),
-            onPressed: (w?.earningsBalanceUsd ?? 0) >= _minWithdrawalUsd
+            // rev 21 — withdrawals only in LIVE mode; demo earnings are test
+            // data and can never be paid out.
+            onPressed: !CoinService.instance.isDemoMode &&
+                    CoinService.instance.displayEarningsUsd(w) >=
+                        _minWithdrawalUsd
                 ? _openWithdrawSheet
                 : null,
             icon: const Icon(Icons.request_quote_rounded, size: 20),
@@ -511,7 +557,16 @@ class _WalletScreenState extends State<WalletScreen>
                     GoogleFonts.dmSans(fontSize: 15, fontWeight: FontWeight.bold)),
           ),
         ),
-        if ((w?.earningsBalanceUsd ?? 0) < _minWithdrawalUsd)
+        if (CoinService.instance.isDemoMode)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+                'Demo mode — withdrawals unlock once the app goes live.',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.dmSans(fontSize: 11, color: col.muted)),
+          )
+        else if (CoinService.instance.displayEarningsUsd(w) <
+            _minWithdrawalUsd)
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Text(

@@ -71,7 +71,10 @@ class _BoostSheetState extends State<BoostSheet> {
     setState(() {
       _plans = plans;
       _selected = plans.isNotEmpty ? plans.first : null;
-      if (wallet != null) _balance = wallet.coinBalance;
+      // rev 21 — mode-aware: a demo boost debits demo_coins.
+      if (wallet != null) {
+        _balance = CoinService.instance.spendableBalanceOf(wallet);
+      }
     });
   }
 

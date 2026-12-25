@@ -736,6 +736,19 @@ class SupabaseService {
     postDeletedNotifier.value = postId;
   }
 
+  /// rev 21 — admin/moderator moderation: move a post into (or out of) the
+  /// 18+ category from the post's three-dot menu. SECURITY DEFINER RPC
+  /// (admin_set_post_age_restricted) — the caller's own token cannot update
+  /// other users' posts through RLS. Marking 18+ also approves the post for
+  /// the age gate immediately; the author is notified server-side.
+  Future<void> adminSetPostAgeRestricted(String postId, bool restricted) async {
+    await _sb.rpc('admin_set_post_age_restricted', params: {
+      'p_post_id': postId,
+      'p_restricted': restricted,
+    });
+    _removePostFromAllCaches(postId);
+  }
+
   Future<void> publishDraft(String postId) async {
     // Task 54 — drafts marked age-restricted enter the review queue on
     // publish. This targeted update is a no-op for normal drafts.

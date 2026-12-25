@@ -171,7 +171,9 @@ class CoinService {
     }
   }
 
-  /// Coin ledger for the signed-in user (newest first).
+  /// Coin ledger for the signed-in user (newest first). rev 21: filtered by
+  /// the CURRENT mode — demo mode shows only the is_demo rows, live mode
+  /// shows only real rows, so demo and live histories never mix.
   Future<List<CoinTransactionItem>> loadCoinTransactions({int limit = 100}) async {
     final uid = currentUid;
     if (uid == null) return [];
@@ -180,6 +182,7 @@ class CoinService {
           .from('coin_ledger')
           .select()
           .eq('uid', uid)
+          .eq('is_demo', _paymentsDemo)
           .order('created_at', ascending: false)
           .limit(limit);
       return rows.map(CoinTransactionItem.fromSupabase).toList();
@@ -217,7 +220,9 @@ class CoinService {
   /// Purchases a predefined pack. While the payment gateway runs in demo
   /// mode the server credits instantly (demo_purchase_coins_paid); with a
   /// real gateway the order lands in money_payments for admin settlement.
-  /// Returns (balanceAfter, error) — error null on success.
+  /// Returns (balanceAfter, error) — error null on success. rev 21: the
+  /// returned balance is the MODE-AWARE one (demo purchases credit
+  /// demo_coins, so the demo wallet is what the user must see update).
   Future<(int?, String?)> purchaseCoins(String packId) async {
     try {
       await _sb.rpc('purchase_coins_paid', params: {
@@ -227,7 +232,9 @@ class CoinService {
         'p_country': null,
       });
       final wallet = await loadWallet();
-      return (wallet?.coinBalance, null);
+      // Mode-aware: demo purchases credit demo_coins, so the demo wallet is
+      // the number the user must see move after buying.
+      return (wallet == null ? null : spendableBalanceOf(wallet), null);
     } catch (e) {
       return (null, _friendly(e, fallback: 'Could not complete the purchase'));
     }
@@ -289,6 +296,32 @@ class CoinService {
   int spendableBalanceOf(WalletSnapshot w) =>
       _paymentsDemo ? w.demoCoins : w.coinBalance;
 
+  /// rev 21 — DISPLAY helpers. Every surface that renders a balance, an
+  /// earnings figure or gifter progress must go through these so demo and
+  /// live data can never bleed into each other's views.
+  bool get isDemoMode => _paymentsDemo;
+
+  /// The balance the user should SEE right now (mode-aware).
+  int displayBalanceOf(WalletSnapshot? w) =>
+      w == null ? 0 : (_paymentsDemo ? w.demoCoins : w.coinBalance);
+
+  /// Mode-aware earnings figures (demo mode reads the demo_* aggregates).
+  double displayEarningsUsd(WalletSnapshot? w) => w == null
+      ? 0
+      : (_paymentsDemo ? w.demoEarningsBalanceUsd : w.earningsBalanceUsd);
+  double displayTotalEarningsUsd(WalletSnapshot? w) => w == null
+      ? 0
+      : (_paymentsDemo ? w.demoTotalEarningsUsd : w.totalEarningsUsd);
+  int displayGiftsReceived(WalletSnapshot? w) => w == null
+      ? 0
+      : (_paymentsDemo ? w.demoGiftsReceived : w.totalGiftsReceived);
+  int displayGifterPoints(WalletSnapshot? w) => w == null
+      ? 0
+      : (_paymentsDemo ? w.demoGifterPoints : w.gifterPoints);
+  int displayGifterLevel(WalletSnapshot? w) => w == null
+      ? 0
+      : (_paymentsDemo ? w.demoGifterLevel : w.gifterLevel);
+
   /// Wallet + finance config in one call — gifting surfaces use this so the
   /// affordability gate always matches the server's gateway mode.
   Future<(WalletSnapshot?, int)> loadSpendableWallet() async {
@@ -337,6 +370,8 @@ class CoinService {
   }
 
   /// Gifts the user has RECEIVED (creator history, gift info embedded).
+  /// rev 21: filtered by the CURRENT mode — demo gifts (is_demo=true) are
+  /// only visible in demo mode and vice versa.
   Future<List<GiftReceivedItem>> loadReceivedGifts({int limit = 100}) async {
     final uid = currentUid;
     if (uid == null) return [];
@@ -345,6 +380,7 @@ class CoinService {
           .from('gift_events')
           .select('*, gifts(name, emoji)')
           .eq('recipient_uid', uid)
+          .eq('is_demo', _paymentsDemo)
           .order('created_at', ascending: false)
           .limit(limit);
       return rows.map(GiftReceivedItem.fromSupabase).toList();
@@ -377,7 +413,8 @@ class CoinService {
 
   /// Boosts [postId] with [plan] using wallet coins. The order is queued
   /// (status pending → admin activates → runs for the package's days).
-  /// Returns (remainingBalance, error).
+  /// Returns (remainingBalance, error). rev 21: the remaining balance is
+  /// mode-aware (a demo boost debits demo_coins).
   Future<(int?, String?)> boostPost(
       String postId, BoostPlan plan, {required bool isReel}) async {
     try {
@@ -387,7 +424,7 @@ class CoinService {
         'p_target_id': postId,
       });
       final wallet = await loadWallet();
-      return (wallet?.coinBalance, null);
+      return (wallet == null ? null : spendableBalanceOf(wallet), null);
     } catch (e) {
       return (null, _friendly(e, fallback: 'Could not start the boost'));
     }
