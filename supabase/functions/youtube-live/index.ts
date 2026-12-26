@@ -1,4 +1,4 @@
-// Shabdika — youtube-live edge function (rev 18)
+// Shabdika — youtube-live edge function (rev 23)
 //
 // Runs the ENTIRE YouTube LIVE lifecycle for the "0 minutes" podcast mode:
 // while the room is on air, the main host's Zego stream is relayed (RTMP)
@@ -11,6 +11,17 @@
 //   thumbnail  → thumbnails.set (JPEG bytes) for the broadcast video
 //   complete   → transition → complete (best effort; autoStop usually wins)
 //   status     → lifecycle status of a broadcast
+//
+// rev 23 — ROOT CAUSE of the app's "YouTube live unavailable (HTTP 400)":
+// `"status" in res` was used to detect the ytFetch network-error object,
+// but a fetch Response ALSO has `status` in its prototype chain — so the
+// check was true for EVERY response, including successes. accessToken()
+// returned the raw token-endpoint Response instead of a token string and
+// the caller answered `json({ ok:false, ...response }, 400)`; spreading a
+// Response copies none of its prototype getters, so the app received
+// `{"ok": false}` with no error/description → the blind "HTTP 400" toast
+// and a fallback to in-app recording on EVERY start. All checks are now
+// proper `instanceof Response` tests and every failure carries a reason.
 //
 // SECURITY: deployed WITH verify_jwt ON (unlike youtube-callback). The
 // caller must carry a signed Supabase JWT, and only the session's main
@@ -67,9 +78,17 @@ async function ytError(res: Response): Promise<GoogleErr> {
   let msg = `HTTP ${res.status}`;
   try {
     const body = (await res.json()) as Record<string, unknown>;
-    const err = body["error"] as Record<string, unknown> | undefined;
-    if (err) {
-      msg = (err["message"] as string | undefined) ?? msg;
+    const err = body["error"];
+    if (typeof err === "string") {
+      // Google OAuth token endpoint shape: {error: "invalid_grant",
+      // error_description: "..."} — rev 23: this used to fall through to the
+      // plain "HTTP 400" because the parser only understood the object
+      // shape, leaving the host blind to an expired/revoked connection.
+      const desc = String(body["error_description"] ?? "").trim();
+      msg = desc ? `${err} — ${desc}` : err;
+    } else if (err && typeof err === "object") {
+      const obj = err as Record<string, unknown>;
+      msg = (obj["message"] as string | undefined) ?? msg;
       if (res.status === 403 && msg.toLowerCase().includes("scope")) {
         msg =
           "missing YouTube live scope — the channel owner must re-run the " +
@@ -101,7 +120,10 @@ async function accessToken(): Promise<string | GoogleErr> {
       grant_type: "refresh_token",
     }).toString(),
   });
-  if ("status" in res) return res;
+  // rev 23 — instanceof Response, NOT `"status" in res` (a Response always
+  // has `status` in its prototype chain, so the old check caught successes
+  // too and returned the raw Response as the "error").
+  if (!(res instanceof Response)) return res;
   if (!res.ok) return await ytError(res);
   const body = (await res.json()) as Record<string, unknown>;
   const token = body["access_token"] as string | undefined;
@@ -236,25 +258,33 @@ Deno.serve(async (req: Request) => {
         }),
       },
     );
-    if ("status" in bRes) return json({ ok: false, ...bRes }, 500);
+    if (!(bRes instanceof Response)) return json({ ok: false, ...bRes }, 500);
     if (!bRes.ok) return json({ ok: false, ...(await ytError(bRes)) }, 400);
     const broadcast = (await bRes.json()) as Record<string, unknown>;
     const videoId = broadcast["id"] as string;
 
-    const sRes = await ytFetch(`${API}/liveStreams?part=id,snippet,cdn`, {
-      method: "POST",
-      headers: { ...bearer(token), "content-type": "application/json" },
-      body: JSON.stringify({
-        snippet: { title: `${title} — ingest` },
-        cdn: {
-          ingestionType: "rtmp",
-          resolution: "variable",
-          frameRate: "variable",
-        },
-        contentDetails: { isReusable: true },
-      }),
-    });
-    if ("status" in sRes) return json({ ok: false, ...sRes }, 500);
+    // rev 23 — ROOT CAUSE of the "YouTube live unavailable (HTTP 400)"
+    // fallback: the body carries a contentDetails field, and YouTube now
+    // REJECTS liveStreams.insert with 400 unexpectedPart ('content_details')
+    // unless that part is declared in the part= parameter. The old
+    // part=id,snippet,cdn started failing for every create.
+    const sRes = await ytFetch(
+      `${API}/liveStreams?part=id,snippet,cdn,contentDetails`,
+      {
+        method: "POST",
+        headers: { ...bearer(token), "content-type": "application/json" },
+        body: JSON.stringify({
+          snippet: { title: `${title} — ingest` },
+          cdn: {
+            ingestionType: "rtmp",
+            resolution: "variable",
+            frameRate: "variable",
+          },
+          contentDetails: { isReusable: true },
+        }),
+      },
+    );
+    if (!(sRes instanceof Response)) return json({ ok: false, ...sRes }, 500);
     if (!sRes.ok) return json({ ok: false, ...(await ytError(sRes)) }, 400);
     const stream = (await sRes.json()) as Record<string, unknown>;
     const streamId = stream["id"] as string;
@@ -267,7 +297,9 @@ Deno.serve(async (req: Request) => {
       `${API}/liveBroadcasts/bind?id=${videoId}&streamId=${streamId}&part=id,contentDetails`,
       { method: "POST", headers: bearer(token) },
     );
-    if ("status" in bindRes) return json({ ok: false, ...bindRes }, 500);
+    if (!(bindRes instanceof Response)) {
+      return json({ ok: false, ...bindRes }, 500);
+    }
     if (!bindRes.ok) return json({ ok: false, ...(await ytError(bindRes)) }, 400);
 
     return json({
@@ -297,7 +329,7 @@ Deno.serve(async (req: Request) => {
         body: bin,
       },
     );
-    if ("status" in res) return json({ ok: false, ...res }, 500);
+    if (!(res instanceof Response)) return json({ ok: false, ...res }, 500);
     if (!res.ok) return json({ ok: false, ...(await ytError(res)) }, 400);
     return json({ ok: true });
   }
@@ -311,7 +343,7 @@ Deno.serve(async (req: Request) => {
       `${API}/liveBroadcasts/transition?broadcastStatus=complete&id=${encodeURIComponent(broadcastId)}&part=id,status`,
       { method: "POST", headers: bearer(token) },
     );
-    if ("status" in res) return json({ ok: false, ...res }, 500);
+    if (!(res instanceof Response)) return json({ ok: false, ...res }, 500);
     if (!res.ok) {
       // 403/409 = the broadcast already transitioned (autoStop fired) or is
       // still waiting on ingest — both are acceptable end states.
@@ -335,7 +367,7 @@ Deno.serve(async (req: Request) => {
       `${API}/liveBroadcasts?id=${encodeURIComponent(broadcastId)}&part=status,snippet`,
       { headers: bearer(token) },
     );
-    if ("status" in res) return json({ ok: false, ...res }, 500);
+    if (!(res instanceof Response)) return json({ ok: false, ...res }, 500);
     if (!res.ok) return json({ ok: false, ...(await ytError(res)) }, 400);
     const body2 = (await res.json()) as Record<string, unknown>;
     const items = (body2["items"] ?? []) as Array<Record<string, unknown>>;

@@ -35,6 +35,13 @@ class LiveService {
   LiveService._();
   static final LiveService instance = LiveService._();
 
+  /// rev 23 — fires (incremented) whenever a recording reaches a state that
+  /// changes what the Profile → Podcast tab must show: saved in-app, YouTube
+  /// live finished, or deleted. The profile Podcast grid listens and
+  /// re-fetches IMMEDIATELY — previously it kept a stale cached future, so a
+  /// freshly saved podcast only appeared after a full app restart.
+  static final ValueNotifier<int> recordingsChanged = ValueNotifier(0);
+
   final SupabaseClient _sb = Supabase.instance.client;
 
   String? get currentUid => _sb.auth.currentUser?.id;
@@ -204,6 +211,7 @@ class LiveService {
     try {
       await _sb.rpc('live_recording_delete',
           params: {'p_session_id': sessionId});
+      LiveService.recordingsChanged.value++;
       return true;
     } catch (e) {
       debugPrint('LiveService.deleteRecording: $e');
@@ -225,12 +233,14 @@ class LiveService {
     try {
       await _sb.rpc('live_recording_delete',
           params: {'p_session_id': sessionId});
+      LiveService.recordingsChanged.value++;
       return null;
     } catch (e) {
       final msg = e.toString().replaceFirst('Exception: ', '').trim();
       debugPrint('LiveService.deleteRecording: $e');
       if (msg.contains('Recording not found') ||
           msg.contains('Session not found')) {
+        LiveService.recordingsChanged.value++;
         return null;
       }
       return msg;
@@ -823,6 +833,9 @@ class LiveService {
       'p_youtube_video_id': youtubeVideoId,
       'p_youtube_url': youtubeUrl,
     }).timeout(const Duration(seconds: 20));
+    // rev 23 — the session is now a visible podcast recording: tell the
+    // profile Podcast tab (and any other listener) to refresh at once.
+    LiveService.recordingsChanged.value++;
   }
 
   Future<void> recordingFail(String sessionId, String error) async {
@@ -1015,6 +1028,13 @@ class LiveService {
       return 'YouTube is not connected — connect the channel in '
           'Admin → YouTube first';
     }
+    // rev 23 — an expired/revoked connection (Google answers the token
+    // refresh with invalid_grant; Testing-mode consent screens expire the
+    // refresh token every 7 days) used to surface as a blind "HTTP 400".
+    if (low.contains('invalid_grant')) {
+      return 'the YouTube connection expired — reconnect the channel in '
+          'Admin → YouTube once, then start the podcast again';
+    }
     if (low.contains('forbidden')) {
       return 'only the main host or an admin can manage the YouTube live';
     }
@@ -1077,6 +1097,8 @@ class LiveService {
         'p_thumb_url': thumbUrl,
         'p_duration_seconds': durationSeconds,
       });
+      // rev 23 — YouTube live became a listed recording: refresh listeners.
+      LiveService.recordingsChanged.value++;
     } catch (e) {
       debugPrint('youtubeLiveSaved: $e');
     }

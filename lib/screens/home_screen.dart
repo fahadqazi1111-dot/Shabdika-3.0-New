@@ -140,6 +140,10 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     SupabaseService.postDeletedNotifier.addListener(_onPostDeleted);
     SupabaseService.newPostNotifier.addListener(_onNewPost);
     ProfileScreen.profileRefreshNotifier.addListener(_onProfileRefresh);
+    // rev 23 — the Podcast tab must react the MOMENT a recording is saved
+    // (in-app pipeline, YouTube live finished) or deleted from another
+    // screen; the stale cached future only updated after an app restart.
+    LiveService.recordingsChanged.addListener(_onRecordingsChanged);
     SupabaseService.postMadePrivateNotifier.addListener(_onPostMadePrivate);
     // Task 66 — pin/unpin from ANY screen reloads the pinned list immediately,
     // so the freshly pinned post jumps to the top of the grid right away.
@@ -163,6 +167,19 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     _loadTargetStory();
     // Shabdika Gold — pull-to-refresh re-checks the membership card too.
     _ensureGoldStatus(force: true);
+    _refreshPodcastGrid();
+  }
+
+  /// rev 23 — re-fetch the Profile → Podcast grid the moment a recording is
+  /// saved anywhere in the app ([LiveService.recordingsChanged]) or deleted
+  /// from another screen, so a saved podcast appears WITHOUT an app restart.
+  void _onRecordingsChanged() => _refreshPodcastGrid();
+
+  void _refreshPodcastGrid() {
+    final u = _targetUid;
+    if (!mounted || u == null || u.isEmpty) return;
+    setState(() =>
+        _podcastFuture = LiveService.instance.hostSavedRecordings(u));
   }
 
   void _onPostMadePrivate() {
@@ -453,6 +470,7 @@ class _ProfileScreenState extends State<ProfileScreen> with SingleTickerProvider
     SupabaseService.postDeletedNotifier.removeListener(_onPostDeleted);
     SupabaseService.newPostNotifier.removeListener(_onNewPost);
     ProfileScreen.profileRefreshNotifier.removeListener(_onProfileRefresh);
+    LiveService.recordingsChanged.removeListener(_onRecordingsChanged);
     SupabaseService.postMadePrivateNotifier.removeListener(_onPostMadePrivate);
     SupabaseService.pinnedChangedNotifier.removeListener(_onPinnedChanged);
     _tabController?.dispose();
