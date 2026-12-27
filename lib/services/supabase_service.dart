@@ -340,6 +340,35 @@ class SupabaseService {
     } catch (_) {}
   }
 
+  /// rev 25 — makes a local file name safe for a Supabase Storage key.
+  ///
+  /// Storage rejects keys that are not ASCII-safe ("Invalid key",
+  /// StorageException 400 InvalidKey) — e.g. a voice recording named after a
+  /// Hindi/Urdu title ("सुनो,-मैं-इंक़लाब-लाया-हूँ! (1).mp3") failed every
+  /// upload attempt. Everything outside [A-Za-z0-9._-] is replaced with '_',
+  /// runs of underscores collapse, and the extension is kept clean.
+  static String sanitizeStorageFileName(String raw) {
+    final dot = raw.lastIndexOf('.');
+    final base = (dot > 0 ? raw.substring(0, dot) : raw);
+    final ext = (dot > 0 ? raw.substring(dot + 1) : '')
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]'), '');
+    final buf = StringBuffer();
+    for (final c in base.codeUnits) {
+      final ok = (c >= 0x30 && c <= 0x39) || // 0-9
+          (c >= 0x41 && c <= 0x5A) || // A-Z
+          (c >= 0x61 && c <= 0x7A) || // a-z
+          c == 0x2D || // -
+          c == 0x5F; // _
+      buf.writeCharCode(ok ? c : 0x5F); // _
+    }
+    var clean = buf.toString().replaceAll(RegExp('_+'), '_');
+    clean = clean.replaceAll(RegExp(r'^[-_]+|[-_]+$'), '');
+    if (clean.isEmpty) clean = 'file';
+    if (clean.length > 80) clean = clean.substring(clean.length - 80);
+    return ext.isEmpty ? clean : '$clean.$ext';
+  }
+
   /// Uploads a file to Supabase Storage with automatic retry on transient network errors.
   ///
   /// Retries up to 4 times with exponential back-off (1 s → 2 s → 4 s → 8 s).
@@ -350,7 +379,11 @@ class SupabaseService {
     required String bucket,
     void Function(String message)? onStatus,
   }) async {
-    final String fileName = '${DateTime.now().millisecondsSinceEpoch}_${file.path.split('/').last}';
+    // rev 25 — the storage key must be ASCII-safe; the raw local name can
+    // be a Hindi/Urdu title (InvalidKey 400) so it is sanitized first.
+    final String fileName =
+        '${DateTime.now().millisecondsSinceEpoch}_'
+        '${sanitizeStorageFileName(file.path.split('/').last)}';
     final String fullPath = '$path/$fileName';
 
     const maxAttempts = 4;

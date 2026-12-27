@@ -4,9 +4,11 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../../services/auth_service.dart';
 import '../../services/chat_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/constants.dart';
+import '../gifting/gold_screen.dart'; // Shabdika 3.0: Gold upsell
 import '../support/support_screen.dart'; // Shabdika 3.0: Customer Support entry
 import 'create_room_screen.dart';
 import 'dm_list_screen.dart';
@@ -40,6 +42,11 @@ class _ChatRoomsScreenState extends State<ChatRoomsScreen>
   Timer? _debounce;
   int _dmRequests = 0;
 
+  /// rev 25 — room CREATION is reserved for admins, moderators and Gold
+  /// members. Everyone can still join any room and chat. Null = not checked
+  /// yet (the FAB stays usable; the authoritative check runs again on tap).
+  bool? _canCreateRoom;
+
   @override
   void initState() {
     super.initState();
@@ -50,6 +57,7 @@ class _ChatRoomsScreenState extends State<ChatRoomsScreen>
     _load();
     _loadMyRooms(); // warm the joined set so Discover shows correct badges
     _loadDmBadge();
+    _refreshCreateAccess();
   }
 
   @override
@@ -87,6 +95,24 @@ class _ChatRoomsScreenState extends State<ChatRoomsScreen>
     if (mounted) setState(() => _dmRequests = n);
   }
 
+  /// rev 25 — can the signed-in user CREATE a room? Platform admins and
+  /// moderators (role or badge) and Gold/Pro members. The server trigger
+  /// (assert_room_create_premium) stays the authoritative gate; this only
+  /// drives the UI so free users get the Gold upsell instead of an error.
+  Future<bool> _computeCanCreateRoom() async {
+    final profile = AuthService.instance.currentProfile;
+    if (profile?.role == 'admin' || profile?.role == 'moderator') return true;
+    if (profile?.isModerator ?? false) return true;
+    if (await _chat.currentUserIsAdmin()) return true;
+    if (await _chat.currentUserIsGold()) return true;
+    return false;
+  }
+
+  Future<void> _refreshCreateAccess() async {
+    final can = await _computeCanCreateRoom();
+    if (mounted) setState(() => _canCreateRoom = can);
+  }
+
   void _onSearchChanged(String v) {
     _debounce?.cancel();
     _debounce = Timer(const Duration(milliseconds: 350), () {
@@ -109,7 +135,17 @@ class _ChatRoomsScreenState extends State<ChatRoomsScreen>
     }
   }
 
+  /// rev 25 — the FAB is open to everyone, but what happens depends on the
+  /// access level: admins/moderators/Gold members go to the create screen;
+  /// free users see the Gold upsell (joining + chatting stay fully open).
   Future<void> _openCreate() async {
+    final can = await _computeCanCreateRoom();
+    if (!mounted) return;
+    setState(() => _canCreateRoom = can);
+    if (!can) {
+      _showCreateRestrictedDialog();
+      return;
+    }
     final created = await Navigator.push<bool>(
       context,
       MaterialPageRoute(builder: (_) => const CreateRoomScreen()),
@@ -121,6 +157,86 @@ class _ChatRoomsScreenState extends State<ChatRoomsScreen>
     }
   }
 
+  /// rev 25 — Gold upsell for users without create access. Joining and
+  /// chatting remain open to every member.
+  void _showCreateRestrictedDialog() {
+    final col = AppColors.of(context);
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: col.surface,
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 68,
+              height: 68,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: AppConstants.goldColor.withValues(alpha: 0.12),
+                border: Border.all(
+                    color: AppConstants.goldColor.withValues(alpha: 0.45),
+                    width: 1.4),
+                boxShadow: [
+                  BoxShadow(
+                    color: AppConstants.goldColor.withValues(alpha: 0.18),
+                    blurRadius: 22,
+                  ),
+                ],
+              ),
+              child: const Icon(Icons.lock_rounded,
+                  color: AppConstants.goldColor, size: 30),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'Creating rooms is a Gold feature',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.playfairDisplay(
+                  fontSize: 19,
+                  fontWeight: FontWeight.bold,
+                  color: AppConstants.goldColor),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Chat room creation is reserved for admins, moderators and '
+              'Shabdika Gold members. You can still join any room and chat '
+              'freely.',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.dmSans(
+                  fontSize: 13.5, color: col.subtext, height: 1.5),
+            ),
+          ],
+        ),
+        actionsAlignment: MainAxisAlignment.center,
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text('Not now', style: GoogleFonts.dmSans(color: col.muted)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppConstants.goldColor,
+              foregroundColor: Colors.black,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+            ),
+            onPressed: () {
+              Navigator.pop(ctx);
+              GoldScreen.show(context);
+            },
+            child: Text('Get Gold',
+                style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final col = AppColors.of(context);
@@ -130,7 +246,14 @@ class _ChatRoomsScreenState extends State<ChatRoomsScreen>
         onPressed: _openCreate,
         backgroundColor: AppConstants.inkColor,
         foregroundColor: Colors.white,
-        icon: const Icon(Icons.add_comment_rounded, size: 20),
+        // rev 25 — a lock instead of the plus for users who cannot create
+        // (admins / moderators / Gold members keep the add icon).
+        icon: Icon(
+          _canCreateRoom == false
+              ? Icons.lock_rounded
+              : Icons.add_comment_rounded,
+          size: 20,
+        ),
         label: Text('New Room',
             style: GoogleFonts.dmSans(fontWeight: FontWeight.bold)),
       ),

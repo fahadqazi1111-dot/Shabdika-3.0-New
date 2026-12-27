@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../models/award_certificate.dart';
+import 'supabase_service.dart'; // rev 25 — sanitizeStorageFileName
 
 /// ─────────────────────────────────────────────────────────────────────────
 /// SHABDIKA 2.0 — Rewards & Certificates service.
@@ -280,7 +281,9 @@ class RewardsService {
     try {
       final ext = fileName.split('.').last.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
       final fileType = ext == 'pdf' ? 'pdf' : (ext == 'png' ? 'png' : 'jpg');
-      final path = '$winnerId/${DateTime.now().millisecondsSinceEpoch}_$fileName';
+      // rev 25 — sanitize the key (Storage rejects non-ASCII keys: InvalidKey)
+      final safeName = SupabaseService.sanitizeStorageFileName(fileName);
+      final path = '$winnerId/${DateTime.now().millisecondsSinceEpoch}_$safeName';
 
       // uploadBinary requires Uint8List — wrap the List<int> parameter.
       await _sb.storage.from('certificates').uploadBinary(
