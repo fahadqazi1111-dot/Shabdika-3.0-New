@@ -80,15 +80,20 @@ android {
                 println("Shabdika signing: NO key.properties — falling back to committed TESTING keystore (SHA-1 3F:5F:7C:0A:...). Play Console will REJECT this AAB unless an upload key reset has been performed. See SIGNING_FIX.md.")
                 signingConfigs.getByName("testing")
             }
-            // R8/minify DISABLED for CI testing builds — R8 with the zego +
-            // ffmpeg-kit native SDKs is a common CI failure and a testing
-            // APK does not need shrinking. Re-enable (with the kept
-            // proguard-rules.pro) for Play Store release builds.
-            isMinifyEnabled = false
-            // Flutter 3.38's Gradle plugin enables resource shrinking for
-            // release builds; AGP fails configuration when shrinking is on
-            // but minify is off ("Removing unused resources requires unused
-            // code shrinking to be turned on"). Turn it off explicitly.
+            // R8/minify — CONDITIONAL (rev 25):
+            //   Play Store builds (Codemagic `android-release` workflow
+            //   materialises android/key.properties) → minify ON. Google Play
+            //   now scores DEX code optimization and flagged our previous AAB
+            //   with "Obfuscation (1%)" below its threshold; R8 fixes that AND
+            //   shrinks the bundle. Keep rules for the native SDKs (Zego,
+            //   FFmpegKit, callkit, billing, firebase) live in
+            //   proguard-rules.pro.
+            //   Testing APKs (android-apk workflow, no key.properties) keep
+            //   minify OFF so CI stays fast and immune to R8 issues.
+            isMinifyEnabled = keyPropertiesFile.exists()
+            // Resource shrinking stays OFF even when minifying: audio_service
+            // / flutter_callkit_incoming reference some notification resources
+            // by name and shrinking them breaks the call UI at runtime.
             isShrinkResources = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
@@ -113,13 +118,14 @@ flutter {
 // FINAL SAY on shrinking. The Flutter Gradle plugin configures the release
 // build type inside its own afterEvaluate (which runs before this one —
 // blocks execute in registration order and this file registers last).
-// Re-asserting here guarantees minify + resource shrinking stay OFF for
-// CI testing builds no matter what defaults the plugin applies.
+// Re-asserting here guarantees minify follows the SAME key.properties
+// conditional (Play Store AAB = obfuscated, testing APK = plain) and that
+// resource shrinking stays OFF no matter what defaults the plugin applies.
 afterEvaluate {
     android {
         buildTypes {
             getByName("release") {
-                isMinifyEnabled = false
+                isMinifyEnabled = keyPropertiesFile.exists()
                 isShrinkResources = false
             }
         }

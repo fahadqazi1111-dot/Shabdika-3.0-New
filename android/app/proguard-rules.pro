@@ -2,6 +2,29 @@
 -keep class com.antonkarpenko.ffmpegkit.** { *; }
 -dontwarn com.antonkarpenko.ffmpegkit.**
 
+# Zego stack (rev 25 — voice/video calls, live audio rooms, ZIM messaging):
+# zego_express_engine (im.zego.zegoexpress), zego_zim (im.zego.zim),
+# zego_uikit_* (com.zego.*) — native SDKs with JNI callbacks, keep everything.
+-keep class im.zego.** { *; }
+-keep class com.zego.** { *; }
+-dontwarn im.zego.**
+-dontwarn com.zego.**
+
+# flutter_callkit_incoming (WhatsApp-style incoming call UI)
+-keep class com.hiennv.** { *; }
+-dontwarn com.hiennv.**
+
+# Google Play Billing (in_app_purchase — coin store, rev 11+)
+-keep class com.android.billingclient.** { *; }
+-dontwarn com.android.billingclient.**
+
+# Common transitive annotation deps pulled by grpc/protobuf chains
+-dontwarn javax.annotation.**
+-dontwarn javax.naming.**
+-dontwarn com.google.errorprone.annotations.**
+-dontwarn org.checkerframework.**
+-dontwarn org.codehaus.mojo.animal_sniffer.**
+
 # Audio Plugins (just_audio, audioplayers, record)
 -keep class com.ryanheise.just_audio.** { *; }
 -keep class com.ryanheise.audioservice.** { *; }
