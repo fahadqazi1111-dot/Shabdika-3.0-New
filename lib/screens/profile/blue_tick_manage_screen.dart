@@ -25,8 +25,15 @@ import 'blue_tick_apply_sheet.dart' show kShabdikaVerifiedBlue;
 //                     remain (expiry_email_due from the RPC).
 //   • Pending       → application-under-review card.
 //   • Rejected      → decision card (+ team note, refund info) and re-apply.
-//   • None          → apply form: 1 & 3 month tiers @ 50 coins (admin-tunable
-//                     via the admin Blue Tick page) + confirmation email.
+//   • None          → apply form: 3 & 9 month tiers (50 / 75 coins per the
+//                     client spec — admin-tunable via the admin Blue Tick
+//                     page) + confirmation email.
+//   • Expired       → the tick lapsed (verified_until passed): renew by
+//                     paying again — the wallet payment re-grants instantly.
+//
+// rev 28 — a VERIFIED WALLET PAYMENT grants the tick INSTANTLY
+// (blue_tick_apply_wallet auto-approves, decided_by = 'auto_verified_payment'),
+// so the apply result renders the "You are verified" state — no review queue.
 // ═══════════════════════════════════════════════════════════════════════════
 
 class BlueTickManageScreen extends StatefulWidget {
@@ -60,8 +67,10 @@ class _BlueTickManageScreenState extends State<BlueTickManageScreen> {
   int _totalDays = 0;
   bool _expiryEmailDue = false;
   Map<String, dynamic>? _application;
-  int _tier1Coins = 50, _tier1Months = 1;
-  int _tier2Coins = 50, _tier2Months = 3;
+  // rev 28 — package defaults: 3 months @ 50 coins, 9 months @ 75 coins.
+  // Live values always come from the blue_tick_tier RPCs.
+  int _tier1Coins = 50, _tier1Months = 3;
+  int _tier2Coins = 75, _tier2Months = 9;
   int _priceCoins = 50;
   bool _enabled = true;
   int _walletCoins = 0;
@@ -129,9 +138,9 @@ class _BlueTickManageScreenState extends State<BlueTickManageScreen> {
           ? Map<String, dynamic>.from(status['tier2'] as Map)
           : null;
       _tier1Coins = _int(t1?['coins'], fallback: 50);
-      _tier1Months = _int(t1?['months'], fallback: 1);
-      _tier2Coins = _int(t2?['coins'], fallback: 50);
-      _tier2Months = _int(t2?['months'], fallback: 3);
+      _tier1Months = _int(t1?['months'], fallback: 3);
+      _tier2Coins = _int(t2?['coins'], fallback: 75);
+      _tier2Months = _int(t2?['months'], fallback: 9);
       _priceCoins = _int(status['price_coins'], fallback: 50);
       _enabled = status['enabled'] != false;
       _walletCoins = _int(status['wallet_coins']);
@@ -186,8 +195,20 @@ class _BlueTickManageScreenState extends State<BlueTickManageScreen> {
       final res = await _sb.rpc('blue_tick_apply_wallet',
           params: {'p_tier': _selectedTier});
       if (res is Map && res['ok'] == true) {
+        final status = res['status']?.toString() ?? '';
+        final until = _date(res['verified_until']);
         if (!mounted) return;
-        _toast('Application submitted — you will be notified once reviewed');
+        // rev 28 — a verified wallet payment AUTO-APPROVES the application
+        // (status 'approved'): the tick is live immediately. Anything else
+        // (demo mode) still lands in the review queue.
+        if (status == 'approved') {
+          _toast(until != null
+              ? 'Payment verified — your Blue Tick is active until '
+                  '${DateFormat('d MMM y').format(until)}'
+              : 'Payment verified — your Blue Tick is active!');
+        } else {
+          _toast('Application submitted — you will be notified once reviewed');
+        }
         setState(() {
           _justApplied = true;
           _submitting = false;
@@ -195,12 +216,20 @@ class _BlueTickManageScreenState extends State<BlueTickManageScreen> {
         // Confirmation email (best effort).
         if (_email.isNotEmpty) {
           try {
-            await EmailService.instance.sendBlueTickAppliedEmail(
-              recipientEmail: _email,
-              applicantName: _displayName,
-              tierMonths: tierMonths,
-              tierCoins: tierCoins,
-            );
+            if (status == 'approved') {
+              await EmailService.instance.sendBlueTickApprovedEmail(
+                recipientEmail: _email,
+                applicantName: _displayName,
+                months: tierMonths,
+              );
+            } else {
+              await EmailService.instance.sendBlueTickAppliedEmail(
+                recipientEmail: _email,
+                applicantName: _displayName,
+                tierMonths: tierMonths,
+                tierCoins: tierCoins,
+              );
+            }
           } catch (_) {}
         }
         await _load();
@@ -300,6 +329,8 @@ class _BlueTickManageScreenState extends State<BlueTickManageScreen> {
                     _buildVerifiedManagement(col)
                   else if (_statusKind == 'pending')
                     _buildPendingCard(col)
+                  else if (_statusKind == 'expired')
+                    ..._buildExpiredSection(col)
                   else if (_statusKind == 'none' && _hasRejectedApplication)
                     _buildRejectedCard(col)
                   else ...[
@@ -325,6 +356,49 @@ class _BlueTickManageScreenState extends State<BlueTickManageScreen> {
   bool get _hasRejectedApplication =>
       _application != null &&
       (_application!['status']?.toString() ?? '') == 'rejected';
+
+  // ── EXPIRED state — the paid term ended; renew by paying again (the
+  //    wallet payment re-grants the tick instantly). ────────────────────────
+  List<Widget> _buildExpiredSection(AppColors col) {
+    return [
+      Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: Colors.orange.withValues(alpha: 0.10),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: Colors.orange.withValues(alpha: 0.4)),
+        ),
+        child: Column(
+          children: [
+            const Icon(Icons.history_rounded,
+                size: 38, color: Colors.orange),
+            const SizedBox(height: 10),
+            Text('Your Blue Tick has expired',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.dmSans(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 15.5,
+                    color: col.text)),
+            const SizedBox(height: 6),
+            Text(
+              _verifiedUntil != null
+                  ? 'The verification period ended on '
+                      '${_fmt.format(_verifiedUntil!)}. Renew below — the tick '
+                      'is re-activated the moment your payment is verified.'
+                  : 'The verification period ended. Renew below — the tick '
+                      'is re-activated the moment your payment is verified.',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.dmSans(
+                  fontSize: 12.5, height: 1.5, color: col.muted),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 14),
+      _buildApplySection(col, compact: true),
+    ];
+  }
 
   // ── Preview card (profile look with the tick) ────────────────────────────
 

@@ -17,7 +17,10 @@ import '../../utils/constants.dart';
 //   • blue_tick_tier(p_tier)  — {tier, coins, months} for tier 1 and 2
 //   • blue_tick_price()       — the CURRENT price (coins) shown before apply
 //   • blue_tick_apply_wallet(p_tier) — debits coins, creates the application
-//                               → {ok, status:'pending', price_coins, …}
+//                               → {ok, status:'approved'|'pending', price_coins, …}
+//                               rev 28: a VERIFIED wallet payment approves the
+//                               application INSTANTLY (auto_verified_payment) —
+//                               the tick goes live the moment the payment clears.
 //
 // The sheet is opened from the feed suggestion card and the profile via
 // BlueTickApplySheet.show(context).
@@ -70,6 +73,8 @@ class _BlueTickApplySheetState extends State<BlueTickApplySheet> {
   String? _statusNote;
 
   // ── Catalog (blue_tick_tier 1/2, blue_tick_price, blue_tick_enabled) ──
+  // rev 28 packages: tier 1 = 3 months @ 50 coins, tier 2 = 9 months @ 75
+  // coins (live values always come from the blue_tick_tier RPCs).
   _BlueTickTier? _tier1;
   _BlueTickTier? _tier2;
   int? _currentPrice;
@@ -80,6 +85,7 @@ class _BlueTickApplySheetState extends State<BlueTickApplySheet> {
   bool _submitting = false;
   String? _error;
   bool _justApplied = false;
+  bool _instantlyVerified = false;
 
   @override
   void initState() {
@@ -176,10 +182,14 @@ class _BlueTickApplySheetState extends State<BlueTickApplySheet> {
       final res = await _sb.rpc('blue_tick_apply_wallet',
           params: {'p_tier': _selectedTier});
       if (res is Map && res['ok'] == true) {
+        final status = res['status']?.toString() ?? '';
         if (!mounted) return;
         setState(() {
           _justApplied = true;
-          _pendingApplication = true;
+          // rev 28 — a verified wallet payment approves INSTANTLY: show the
+          // verified state instead of the review-queue card.
+          _instantlyVerified = status == 'approved';
+          _pendingApplication = !_instantlyVerified;
           _submitting = false;
         });
         return;
@@ -263,7 +273,7 @@ class _BlueTickApplySheetState extends State<BlueTickApplySheet> {
                     const SizedBox(height: 16),
                     _buildPreviewCard(col),
                     const SizedBox(height: 16),
-                    if (_hasTick)
+                    if (_hasTick || _instantlyVerified)
                       _buildVerifiedState(col)
                     else if (_pendingApplication)
                       _buildPendingState(col)
@@ -424,8 +434,9 @@ class _BlueTickApplySheetState extends State<BlueTickApplySheet> {
     );
   }
 
-  /// Tier selection cards (tier 1 = 3 months, tier 2 = 10 months by default;
-  /// actual prices/durations always come from the blue_tick_tier RPCs).
+  /// Tier selection cards (tier 1 = 3 months @ 50 coins, tier 2 = 9 months
+  /// @ 75 coins by default; actual prices/durations always come from the
+  /// blue_tick_tier RPCs).
   Widget _buildTierCards(AppColors col) {
     final tiers = [_tier1, _tier2].whereType<_BlueTickTier>().toList();
     if (tiers.isEmpty) {
@@ -590,10 +601,15 @@ class _BlueTickApplySheetState extends State<BlueTickApplySheet> {
       col,
       icon: Icons.verified_rounded,
       iconColor: kShabdikaVerifiedBlue,
-      title: 'You are verified!',
-      message:
-          'The blue tick is live on your profile and every post you publish. '
-          'Thank you for keeping Shabdika authentic.',
+      title: _instantlyVerified
+          ? 'Payment verified — you are verified!'
+          : 'You are verified!',
+      message: _instantlyVerified
+          ? 'Your wallet payment was verified and the blue tick went live '
+              'instantly on your profile and every post. It stays active for '
+              'the full period you purchased.'
+          : 'The blue tick is live on your profile and every post you publish. '
+              'Thank you for keeping Shabdika authentic.',
     );
   }
 

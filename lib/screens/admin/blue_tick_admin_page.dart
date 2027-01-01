@@ -710,7 +710,7 @@ class _BlueTickAdminPageState extends State<BlueTickAdminPage>
         _settingCard(
           col,
           icon: Icons.looks_one_rounded,
-          title: 'Tier 1 pricing',
+          title: 'Tier 1 pricing — 3 months package',
           subtitle:
               'blue_tick_tier1_coins / blue_tick_tier1_months\nCurrent: ${s('blue_tick_tier1_coins', '50')} coins · ${s('blue_tick_tier1_months', '3')} months',
           onTap: () => _editTierSetting(
@@ -723,14 +723,14 @@ class _BlueTickAdminPageState extends State<BlueTickAdminPage>
         _settingCard(
           col,
           icon: Icons.looks_two_rounded,
-          title: 'Tier 2 pricing',
+          title: 'Tier 2 pricing — 9 months package',
           subtitle:
-              'blue_tick_tier2_coins / blue_tick_tier2_months\nCurrent: ${s('blue_tick_tier2_coins', '75')} coins · ${s('blue_tick_tier2_months', '10')} months',
+              'blue_tick_tier2_coins / blue_tick_tier2_months\nCurrent: ${s('blue_tick_tier2_coins', '75')} coins · ${s('blue_tick_tier2_months', '9')} months',
           onTap: () => _editTierSetting(
               coinsKey: 'blue_tick_tier2_coins',
               monthsKey: 'blue_tick_tier2_months',
               defaultCoins: '75',
-              defaultMonths: '10'),
+              defaultMonths: '9'),
         ),
       ],
     );
