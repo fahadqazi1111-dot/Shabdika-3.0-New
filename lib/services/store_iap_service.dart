@@ -188,7 +188,13 @@ class StoreIapService {
     //    the same pack can be bought again immediately)
     try {
       final started = await _iap.buyConsumable(
-        purchaseParam: PurchaseParam(productDetails: product),
+        purchaseParam: PurchaseParam(
+          productDetails: product,
+          // Bind the purchase to the Shabdika uid — Google stores it as
+          // obfuscatedExternalAccountId, so a re-delivered purchase can
+          // never be settled against another user's account.
+          applicationUserName: _sb.auth.currentUser?.id,
+        ),
         autoConsume: true,
       );
       if (!started) {

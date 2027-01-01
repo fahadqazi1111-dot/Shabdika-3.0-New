@@ -7,6 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../models/commerce_models.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/constants.dart';
+import 'coin_store_users_admin.dart';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Shabdika 3.0 — ADMIN: Coin Store Management
@@ -31,7 +32,7 @@ class CoinStoreAdminPage extends StatefulWidget {
 
 class _CoinStoreAdminPageState extends State<CoinStoreAdminPage>
     with SingleTickerProviderStateMixin {
-  late final TabController _tabs = TabController(length: 4, vsync: this);
+  late final TabController _tabs = TabController(length: 5, vsync: this);
 
   List<GiftItem>? _gifts;
   List<CoinPackage>? _packs;
@@ -131,6 +132,7 @@ class _CoinStoreAdminPageState extends State<CoinStoreAdminPage>
           Tab(text: 'Coin Packs'),
           Tab(text: 'Settings'),
           Tab(text: 'Purchases'),
+          const Tab(text: 'Users'),
         ],
       ),
       Expanded(
@@ -145,6 +147,7 @@ class _CoinStoreAdminPageState extends State<CoinStoreAdminPage>
                   _buildPacksTab(col),
                   _buildSettingsTab(col),
                   _buildPurchasesTab(col),
+                  const CoinStoreUsersTab(col: col),
                 ],
               ),
       ),
