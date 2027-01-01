@@ -57,7 +57,13 @@ class _CoinStoreAdminPageState extends State<CoinStoreAdminPage>
       final rows = await Future.wait([
         _sb.from('gifts').select().order('sort', ascending: true),
         _sb.from('coin_packs').select().order('sort', ascending: true),
-        _sb.from('coin_purchases').select().order('created_at', ascending: false).limit(50),
+        // rev 2 — verified purchases via admin_list_store_purchases (adds
+        // user info, Google order_id, verification/credit timestamps and
+        // approved_by). Unverified 'pending' rows are NEVER listed here.
+        _sb.rpc('admin_list_store_purchases', params: {
+          'p_limit': 200,
+          'p_statuses': ['verified', 'paid_not_credited'],
+        }),
         _sb.from('v3_settings').select('key,value'),
       ]);
       final settingsMap = <String, String>{};
@@ -997,51 +1003,205 @@ class _CoinStoreAdminPageState extends State<CoinStoreAdminPage>
   }
 
   // ─────────────────────────────────────────────────────────────────────────
-  // PURCHASES (IAP / manual coin purchase queue)
+  // PURCHASES (verified payments + audit review)
+  //
+  // rev 2 — the queue shows ONLY purchases whose payment the server verified
+  // against Google Play. Verified + credited  = 'verified' (auto or manual),
+  // verified but crediting failed = 'paid_not_credited' (retry / approve /
+  // fail). Legacy 'approved' rows with no verified payment are available in
+  // an audit mode for review — they can never be credited from here.
   // ─────────────────────────────────────────────────────────────────────────
 
-  Widget _buildPurchasesTab(AppColors col) {
-    final pending =
-        _purchases?.where((p) => p['status'] == 'pending').toList() ?? [];
-    final others =
-        _purchases?.where((p) => p['status'] != 'pending').toList() ?? [];
+  bool _purchaseAuditMode = false;
+  String _purchaseQuery = '';
+  String _purchaseStatusFilter = 'all';
+  int _purchaseDays = 0; // 0 = all time, otherwise last N days
 
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Text('Pending approvals',
-            style: GoogleFonts.playfairDisplay(
-                fontSize: 16, fontWeight: FontWeight.bold, color: col.text)),
-        const SizedBox(height: 10),
-        if (pending.isEmpty)
-          _emptyBox(col, 'No pending coin purchases')
-        else
-          ...pending.map((p) => _buildPurchaseRow(col, p, pendingRow: true)),
-        const SizedBox(height: 18),
-        if (others.isNotEmpty) ...[
-          Text('Recent history',
-              style: GoogleFonts.playfairDisplay(
-                  fontSize: 16, fontWeight: FontWeight.bold, color: col.text)),
+  Future<void> _loadPurchases({bool? audit}) async {
+    final useAudit = audit ?? _purchaseAuditMode;
+    try {
+      final res = await _sb.rpc('admin_list_store_purchases', params: {
+        'p_limit': 200,
+        'p_statuses': useAudit
+            ? ['approved', 'paid_not_credited']
+            : ['verified', 'paid_not_credited'],
+      });
+      if (!mounted) return;
+      setState(() {
+        _purchases = (res as List)
+            .map((r) => Map<String, dynamic>.from(r as Map))
+            .toList();
+        if (audit != null) _purchaseAuditMode = audit;
+      });
+    } catch (e) {
+      _toast('Load purchases failed: $e', error: true);
+    }
+  }
+
+  String _purchaseStatusLabel(Map<String, dynamic> p) {
+    final status = p['status']?.toString() ?? '';
+    if (status == 'verified') {
+      final by = p['approved_by']?.toString() ?? '';
+      if (by == 'auto' || by.isEmpty) return 'Auto-approved (payment verified)';
+      return 'Manually approved — ${p['approved_by_name'] ?? by}';
+    }
+    if (status == 'paid_not_credited') return 'Paid, not credited';
+    if (status == 'approved') return 'Approved WITHOUT verified payment';
+    return status.toUpperCase();
+  }
+
+  Color _purchaseStatusColor(String label) {
+    if (label.startsWith('Auto')) return Colors.green;
+    if (label.startsWith('Manually')) return Colors.indigo;
+    if (label.startsWith('Paid, not')) return Colors.deepOrange;
+    return Colors.blueGrey;
+  }
+
+  bool _purchaseMatchesFilters(Map<String, dynamic> p) {
+    if (_purchaseStatusFilter != 'all') {
+      final status = p['status']?.toString() ?? '';
+      if (_purchaseStatusFilter == 'manual' &&
+          !(status == 'verified' &&
+              (p['approved_by']?.toString() ?? '') != 'auto' &&
+              (p['approved_by']?.toString() ?? '').isNotEmpty)) return false;
+      if (_purchaseStatusFilter == 'auto' &&
+          !(status == 'verified' &&
+              ((p['approved_by']?.toString() ?? '') == 'auto' ||
+                  (p['approved_by']?.toString() ?? '').isEmpty))) return false;
+      if (_purchaseStatusFilter == 'paid_not_credited' &&
+          status != 'paid_not_credited') return false;
+    }
+    if (_purchaseDays > 0) {
+      final created =
+          DateTime.tryParse(p['created_at']?.toString() ?? '');
+      if (created == null ||
+          DateTime.now().difference(created).inDays > _purchaseDays) {
+        return false;
+      }
+    }
+    final q = _purchaseQuery.trim().toLowerCase();
+    if (q.isEmpty) return true;
+    final hay = [
+      p['display_name'], p['username'], p['email'], p['uid'],
+      p['order_id'], p['product_id'], p['id'],
+    ].map((v) => v?.toString().toLowerCase() ?? '').join(' ');
+    return hay.contains(q);
+  }
+
+  Widget _buildPurchasesTab(AppColors col) {
+    final all = _purchases ?? const <Map<String, dynamic>>[];
+    final rows = all.where(_purchaseMatchesFilters).toList();
+    final unverifiedCount =
+        all.where((p) => p['status'] == 'paid_not_credited').length;
+
+    return RefreshIndicator(
+      onRefresh: () => _loadPurchases(),
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Row(children: [
+            Expanded(
+              child: Text(
+                  _purchaseAuditMode
+                      ? 'Audit — approvals without verified payment'
+                      : 'Verified purchases',
+                  style: GoogleFonts.playfairDisplay(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: col.text)),
+            ),
+            IconButton(
+              tooltip: _purchaseAuditMode
+                  ? 'Back to verified purchases'
+                  : 'Review unverified approvals',
+              icon: Icon(_purchaseAuditMode
+                  ? Icons.verified_rounded
+                  : Icons.rule_rounded),
+              color: _purchaseAuditMode ? Colors.green : col.subtext,
+              onPressed: () => _loadPurchases(audit: !_purchaseAuditMode),
+            ),
+            IconButton(
+              tooltip: 'Refresh',
+              icon: const Icon(Icons.refresh_rounded),
+              color: col.subtext,
+              onPressed: () => _loadPurchases(),
+            ),
+          ]),
+          if (_purchaseAuditMode)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Text(
+                  'Legacy rows that were approved without a Google-verified '
+                  'payment. They cannot be credited here — mark failed to '
+                  'clean up, or confirm the payment in Play Console first.',
+                  style: GoogleFonts.dmSans(
+                      fontSize: 11.5, color: Colors.deepOrange)),
+            ),
+          if (unverifiedCount > 0 && !_purchaseAuditMode)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Text(
+                  '$unverifiedCount verified payment(s) awaiting credit — '
+                  'open the row and retry or approve.',
+                  style: GoogleFonts.dmSans(
+                      fontSize: 11.5, color: Colors.deepOrange)),
+            ),
+          TextField(
+            onChanged: (v) => setState(() => _purchaseQuery = v),
+            decoration: InputDecoration(
+              hintText: 'Search user, email, order ID...',
+              prefixIcon: const Icon(Icons.search_rounded, size: 20),
+              isDense: true,
+              border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            children: [
+              for (final entry in const {
+                'all': 'All',
+                'auto': 'Auto',
+                'manual': 'Manual',
+                'paid_not_credited': 'Not credited',
+              }.entries)
+                ChoiceChip(
+                  label: Text(entry.value),
+                  selected: _purchaseStatusFilter == entry.key,
+                  onSelected: (_) =>
+                      setState(() => _purchaseStatusFilter = entry.key),
+                ),
+              for (final d in const [0, 7, 30])
+                ChoiceChip(
+                  label: Text(d == 0 ? 'All time' : 'Last ${d}d'),
+                  selected: _purchaseDays == d,
+                  onSelected: (_) => setState(() => _purchaseDays = d),
+                ),
+            ],
+          ),
           const SizedBox(height: 10),
-          ...others.take(20).map((p) => _buildPurchaseRow(col, p)),
+          if (rows.isEmpty)
+            _emptyBox(col, 'No purchases to show')
+          else
+            ...rows.map((p) => _buildPurchaseRow(col, p)),
         ],
-      ],
+      ),
     );
   }
 
-  Widget _buildPurchaseRow(AppColors col, Map<String, dynamic> p,
-      {bool pendingRow = false}) {
+  Widget _buildPurchaseRow(AppColors col, Map<String, dynamic> p) {
     final coins = p['coins'] as int? ?? 0;
     final product = p['product_id']?.toString() ?? '';
     final status = p['status']?.toString() ?? '';
     final id = p['id'].toString();
-    // Revision 1 — store purchases in 'verifying' carry the purchase token
-    // submitted by the user; admins can credit (after checking the store
-    // console) or reject them, while plain 'pending' rows keep the legacy
-    // approve/reject flow.
-    final needsAction =
-        pendingRow || status == 'verifying' || status == 'pending';
-    final isVerifying = status == 'verifying';
+    final label = _purchaseStatusLabel(p);
+    final userLine = (p['display_name']?.toString().isNotEmpty == true)
+        ? p['display_name'].toString()
+        : (p['email']?.toString().isNotEmpty == true)
+            ? p['email'].toString()
+            : (p['uid']?.toString() ?? '');
+    final actionNeeded = status == 'paid_not_credited';
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(12),
@@ -1049,92 +1209,159 @@ class _CoinStoreAdminPageState extends State<CoinStoreAdminPage>
         color: col.card,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-            color: needsAction
-                ? (isVerifying
-                    ? Colors.blueAccent.withOpacity(0.5)
-                    : Colors.orange.withOpacity(0.5))
+            color: actionNeeded
+                ? Colors.deepOrange.withOpacity(0.5)
                 : col.border,
-            width: needsAction ? 1.3 : 1),
+            width: actionNeeded ? 1.3 : 1),
       ),
-      child: Row(children: [
-        Container(
-          width: 40,
-          height: 40,
-          decoration: const BoxDecoration(
-            shape: BoxShape.circle,
-            gradient: LinearGradient(
-                colors: [AppConstants.goldColor, AppConstants.gold2Color]),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: () => _showPurchaseDetail(col, p),
+        child: Row(children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: const BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: LinearGradient(colors: [
+                AppConstants.goldColor,
+                AppConstants.gold2Color
+              ]),
+            ),
+            child: const Icon(Icons.monetization_on_rounded,
+                color: Colors.white, size: 20),
           ),
-          child: const Icon(Icons.monetization_on_rounded,
-              color: Colors.white, size: 20),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('$coins coins • ${p['platform'] ?? ''}',
-                style: GoogleFonts.dmSans(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.bold,
-                    color: col.text)),
-            Text('${p['uid'] ?? ''} • $product',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: GoogleFonts.dmSans(fontSize: 10.5, color: col.muted)),
-            if (isVerifying &&
-                (p['purchase_token']?.toString().isNotEmpty == true))
-              Text(
-                  'token: ${p['purchase_token'].toString()}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: GoogleFonts.dmSans(
-                      fontSize: 9.5,
-                      color: col.muted,
-                      fontStyle: FontStyle.italic)),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('$coins coins • $product',
+                      style: GoogleFonts.dmSans(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.bold,
+                          color: col.text)),
+                  Text(userLine,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style:
+                          GoogleFonts.dmSans(fontSize: 11, color: col.muted)),
+                  Text(_fmtDate(p['credited_at'] ?? p['verified_at'] ?? p['created_at']),
+                      style: GoogleFonts.dmSans(
+                          fontSize: 9.5, color: col.muted)),
+                ]),
+          ),
+          if (actionNeeded) ...[
+            IconButton(
+              icon: const Icon(Icons.replay_rounded,
+                  color: Colors.blueAccent),
+              tooltip: 'Retry automatic credit',
+              onPressed: () => _processPurchase(id, 'retry'),
+            ),
+            IconButton(
+              icon: const Icon(Icons.check_rounded, color: Colors.green),
+              tooltip: 'Approve manually',
+              onPressed: () => _processPurchase(id, 'approve'),
+            ),
+            IconButton(
+              icon:
+                  const Icon(Icons.close_rounded, color: Colors.redAccent),
+              tooltip: 'Mark failed',
+              onPressed: () => _processPurchase(id, 'fail'),
+            ),
+          ] else
+            _statusPill(col, label, _purchaseStatusColor(label)),
+        ]),
+      ),
+    );
+  }
+
+  String _fmtDate(dynamic iso) {
+    final d = DateTime.tryParse(iso?.toString() ?? '');
+    if (d == null) return '—';
+    return '${d.year}-${d.month.toString().padLeft(2, '0')}-'
+        '${d.day.toString().padLeft(2, '0')} '
+        '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+  }
+
+  Future<void> _showPurchaseDetail(
+      AppColors col, Map<String, dynamic> p) async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Purchase detail',
+            style: GoogleFonts.playfairDisplay(
+                fontSize: 18, fontWeight: FontWeight.bold)),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: ListView(shrinkWrap: true, children: [
+            _kv('User', p['display_name']?.toString() ?? '—'),
+            _kv('Username', p['username']?.toString() ?? '—'),
+            _kv('Email', p['email']?.toString() ?? '—'),
+            _kv('User ID', p['uid']?.toString() ?? '—'),
+            _kv('Package / product', p['product_id']?.toString() ?? '—'),
+            _kv('Coins', p['coins']?.toString() ?? '—'),
+            _kv('Platform', p['platform']?.toString() ?? '—'),
+            _kv('Google order ID', p['order_id']?.toString() ?? '—'),
+            _kv('Token', p['token_preview']?.toString() ?? '—'),
+            _kv('Purchased at', _fmtDate(p['created_at'])),
+            _kv('Payment verified at', _fmtDate(p['verified_at'])),
+            _kv('Coins credited at', _fmtDate(p['credited_at'])),
+            _kv('Status', _purchaseStatusLabel(p)),
+            if ((p['credit_error']?.toString() ?? '').isNotEmpty)
+              _kv('Credit error', p['credit_error'].toString()),
           ]),
         ),
-        if (needsAction) ...[
-          IconButton(
-            icon: const Icon(Icons.close_rounded, color: Colors.redAccent),
-            tooltip: 'Reject',
-            onPressed: () => _processPurchase(id, false, verifying: isVerifying),
-          ),
-          IconButton(
-            icon: const Icon(Icons.check_rounded, color: Colors.green),
-            tooltip: isVerifying ? 'Credit (verified)' : 'Approve',
-            onPressed: () => _processPurchase(id, true, verifying: isVerifying),
-          ),
-        ] else
-          _statusPill(col, status.toUpperCase(),
-              status == 'approved' ? Colors.green : Colors.blueGrey),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Close')),
+        ],
+      ),
+    );
+  }
+
+  Widget _kv(String k, String v) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        SizedBox(
+            width: 130,
+            child: Text(k,
+                style: GoogleFonts.dmSans(
+                    fontSize: 11.5, color: Colors.grey))),
+        Expanded(
+            child: SelectableText(v,
+                style: GoogleFonts.dmSans(fontSize: 11.5))),
       ]),
     );
   }
 
-  Future<void> _processPurchase(String id, bool approve,
-      {bool verifying = false}) async {
+  Future<void> _processPurchase(String id, String action) async {
     try {
-      if (verifying) {
-        // Revision 1 — store purchases with a submitted purchase token go
-        // through the live-verification pipeline.
-        await _sb.rpc(
-            approve
-                ? 'admin_credit_store_purchase'
-                : 'admin_fail_store_purchase',
-            params: {
-              'p_purchase_id': id,
-              if (!approve) 'p_reason': 'Rejected by admin',
-            });
-        _toast(approve
-            ? 'Verified purchase credited — coins added'
-            : 'Purchase rejected');
-      } else {
-        await _sb.rpc(
-            approve ? 'admin_approve_coin_purchase' : 'admin_reject_coin_purchase',
-            params: {'p_purchase_id': id});
-        _toast(approve
-            ? 'Purchase approved — coins credited'
-            : 'Purchase rejected');
+      switch (action) {
+        case 'retry':
+          // Automatic crediting retry — server re-checks the verified payment.
+          await _sb.rpc('admin_credit_store_purchase',
+              params: {'p_purchase_id': id});
+          _toast('Verified payment credited — coins added');
+          break;
+        case 'approve':
+          // Manual approval — only possible for SERVER-VERIFIED payments.
+          await _sb.rpc('admin_approve_coin_purchase',
+              params: {'p_purchase_id': id});
+          _toast('Verified payment approved manually — coins added');
+          break;
+        case 'fail':
+          await _sb.rpc('admin_fail_store_purchase', params: {
+            'p_purchase_id': id,
+            'p_reason': 'Marked failed by admin',
+          });
+          _toast('Purchase marked failed');
+          break;
       }
+      _loadPurchases();
       _load();
     } catch (e) {
       _toast('Action failed: $e', error: true);

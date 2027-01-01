@@ -10,6 +10,18 @@
 -dontwarn im.zego.**
 -dontwarn com.zego.**
 
+# Rev 26 — Shabdika's own Kotlin components (MainActivity,
+# CallKeepAliveService). Referenced from the manifest (auto-kept) but their
+# members/callbacks are also reached from native code paths — keep all.
+-keep class com.example.shabdka_app.** { *; }
+
+# Rev 26 — Flutter embedding + generated plugin registry (defensive: R8
+# with -optimize can strip classes that plugins bind to reflectively; this
+# is the release-only difference that most often breaks Zego login in
+# minified builds).
+-keep class io.flutter.embedding.** { *; }
+-keep class io.flutter.plugins.** { *; }
+
 # flutter_callkit_incoming (WhatsApp-style incoming call UI)
 -keep class com.hiennv.** { *; }
 -dontwarn com.hiennv.**

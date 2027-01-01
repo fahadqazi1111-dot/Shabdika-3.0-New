@@ -326,8 +326,15 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
     }).catchError((e) {
       debugPrint('startEngine: $e');
       if (!mounted || _finished) return;
+      // Rev 26 — surface the Zego error code (if any) so a release-build
+      // failure can be diagnosed from a single screenshot.
+      final msg = e?.toString() ?? '';
+      final code =
+          RegExp(r'loginRoom failed: (\d+)').firstMatch(msg)?.group(1);
       setState(() {
-        _statusLine = 'The call couldn\'t connect. Please try again.';
+        _statusLine = code == null
+            ? 'The call couldn\'t connect. Please try again.'
+            : 'The call couldn\'t connect (error $code). Please try again.';
         _connecting = false;
       });
       _endCallOnServer(VoiceCallService.reasonEnded);
@@ -531,11 +538,27 @@ class _VoiceCallScreenState extends State<VoiceCallScreen>
 
     _assignZegoHandlers();
 
-    final login = await ZegoExpressEngine.instance.loginRoom(
+    // Rev 26 — loginRoom with retry: transient room-server / network
+    // failures self-heal instead of killing the call, and the real Zego
+    // error code reaches the status line (release builds have no debugPrint
+    // logs to diagnose from).
+    var login = await ZegoExpressEngine.instance.loginRoom(
       _call.roomId,
       ZegoUser(myZegoId, _myName),
       config: ZegoRoomConfig.defaultConfig(), // isUserStatusNotify = false
     );
+    for (var attempt = 1; login.errorCode != 0 && attempt <= 2; attempt++) {
+      if (_abandoned) return;
+      debugPrint('loginRoom attempt $attempt failed: '
+          '${login.errorCode} — retrying');
+      await Future.delayed(Duration(milliseconds: 1200 * attempt));
+      if (_abandoned) return;
+      login = await ZegoExpressEngine.instance.loginRoom(
+        _call.roomId,
+        ZegoUser(myZegoId, _myName),
+        config: ZegoRoomConfig.defaultConfig(),
+      );
+    }
     if (login.errorCode != 0) {
       throw Exception('loginRoom failed: ${login.errorCode}');
     }

@@ -77,6 +77,8 @@ class StoreIapService {
   bool get available => _available;
 
   /// Idempotent init: store availability check + purchase stream listener.
+  /// After init, retries any purchases that were verified-but-never-credited
+  /// (e.g. the app was killed before the server answered) — issue #2.
   Future<bool> ensureInit() async {
     if (_inited) return _available;
     _inited = true;
@@ -93,7 +95,45 @@ class StoreIapService {
       debugPrint('StoreIapService.init: $e');
       _available = false;
     }
+    // fire-and-forget: re-run server verification for unfinished purchases
+    retryUnfinishedPurchases();
     return _available;
+  }
+
+  /// Asks the server to re-verify purchases stuck in 'verifying' (token
+  /// submitted but the verify call never completed). Safe to call often —
+  /// the server side is idempotent and already-credited rows short-circuit.
+  Future<void> retryUnfinishedPurchases() async {
+    try {
+      final rows = await _sb
+          .from('coin_purchases')
+          .select('id,product_id,purchase_token')
+          .eq('status', 'verifying')
+          .order('created_at', ascending: false)
+          .limit(10);
+      for (final r in rows.cast<Map<String, dynamic>>()) {
+        final id = r['id']?.toString() ?? '';
+        final token = r['purchase_token']?.toString() ?? '';
+        final productId = r['product_id']?.toString() ?? '';
+        if (id.isEmpty || token.isEmpty || productId.isEmpty) continue;
+        debugPrint('StoreIapService.retry: re-verifying $id ($productId)');
+        try {
+          final res = await _sb.functions.invoke('coin-iap-verify', body: {
+            'purchaseId': id,
+            'purchaseToken': token,
+            'productId': productId,
+            'platform': Platform.isIOS ? 'ios' : 'android',
+          });
+          final ok = (res.data is Map) && (res.data as Map)['ok'] == true;
+          debugPrint('StoreIapService.retry $id -> '
+              '${ok ? 'credited' : (res.data as Map)['error']}');
+        } catch (e) {
+          debugPrint('StoreIapService.retry $id failed: $e');
+        }
+      }
+    } catch (e) {
+      debugPrint('StoreIapService.retryUnfinished: $e');
+    }
   }
 
   /// Queries the store for [productIds] and returns the ones the store
@@ -186,7 +226,11 @@ class StoreIapService {
           break;
 
         case PurchaseStatus.error:
-          debugPrint('StoreIapService error: ${p.error?.message}');
+          // rev 2 — log the REAL billing error (code + message) so support
+          // can diagnose 'Could not start the purchase' reports.
+          debugPrint('StoreIapService billing error: '
+              'code=${p.error?.code} message=${p.error?.message} '
+              'details=${p.error?.details}');
           completer?.complete(IapResult(
             ok: false,
             error: _friendlyStoreError(p.error?.message),
@@ -292,6 +336,14 @@ class StoreIapService {
             pendingVerification: true,
           );
         }
+        if (err.contains('PAYMENT_PENDING')) {
+          return const IapResult(
+            ok: false,
+            pendingVerification: true,
+            error: 'Your payment is pending at the store — coins will '
+                'appear once it is approved.',
+          );
+        }
         return IapResult(ok: false, error: _friendlyVerifyError(err));
       }
       // Non-JSON response — treat as submitted-but-unverified.
@@ -320,6 +372,16 @@ class StoreIapService {
   }
 
   String _friendlyVerifyError(String raw) {
+    if (raw.contains('PURCHASE_CANCELED')) return 'Purchase canceled';
+    if (raw.contains('PURCHASE_INVALID')) {
+      return 'The purchase could not be verified — contact support';
+    }
+    if (raw.contains('PRODUCT_MISMATCH')) {
+      return 'The receipt did not match this pack — contact support';
+    }
+    if (raw.contains('CREDIT_FAILED')) {
+      return 'Payment verified — coins will be credited shortly';
+    }
     if (raw.contains('Receipt does not contain')) {
       return 'The receipt did not match this pack — contact support';
     }

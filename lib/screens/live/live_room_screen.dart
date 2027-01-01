@@ -761,15 +761,32 @@ class _LiveRoomScreenState extends State<LiveRoomScreen> {
     _assignZegoHandlers();
 
     final myName = AuthService.instance.currentProfile?.name ?? 'Writer';
-    final login = await ZegoExpressEngine.instance.loginRoom(
+    // Rev 26 — loginRoom with retry: transient room-server / network
+    // failures self-heal instead of blocking the host/audience, and the
+    // real Zego error code is shown in the hint (release builds have no
+    // debugPrint logs to diagnose from).
+    var login = await ZegoExpressEngine.instance.loginRoom(
       LiveService.roomForSession(_session.id),
       ZegoUser(myZegoId, myName),
       config: ZegoRoomConfig.defaultConfig(),
     );
+    for (var attempt = 1; login.errorCode != 0 && attempt <= 2; attempt++) {
+      if (!mounted || _ended) return;
+      debugPrint('loginRoom attempt $attempt failed: '
+          '${login.errorCode} — retrying');
+      await Future.delayed(Duration(milliseconds: 1200 * attempt));
+      if (!mounted || _ended) return;
+      login = await ZegoExpressEngine.instance.loginRoom(
+        LiveService.roomForSession(_session.id),
+        ZegoUser(myZegoId, myName),
+        config: ZegoRoomConfig.defaultConfig(),
+      );
+    }
     if (login.errorCode != 0) {
       debugPrint('loginRoom failed: ${login.errorCode}');
       if (mounted) {
-        setState(() => _cameraHint = 'Could not connect to the live stream.');
+        setState(() => _cameraHint =
+            'Could not connect to the live stream. (error ${login.errorCode})');
       }
       return;
     }
