@@ -329,6 +329,8 @@ class _UserDetailSheet extends StatelessWidget {
     final ledger = (data['ledger'] as List?)?.cast<Map<String, dynamic>>() ?? [];
     final purchases =
         (data['purchases'] as List?)?.cast<Map<String, dynamic>>() ?? [];
+    final spendBreakdown =
+        (data['spend_breakdown'] as List?)?.cast<Map<String, dynamic>>() ?? [];
 
     String fmt(String? iso) {
       if (iso == null || iso.isEmpty) return '—';
@@ -383,6 +385,40 @@ class _UserDetailSheet extends StatelessWidget {
                 ),
                 const Divider(height: 24),
 
+                // ── Active balance ──
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  margin: const EdgeInsets.only(bottom: 6),
+                  decoration: BoxDecoration(
+                    color: col.gold.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: col.gold.withValues(alpha: 0.4)),
+                  ),
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('ACTIVE BALANCE',
+                            style: TextStyle(
+                                color: col.muted,
+                                fontSize: 10,
+                                letterSpacing: 1)),
+                        const SizedBox(height: 4),
+                        Text(
+                            '${(wallet['coins'] as num?)?.toInt() ?? 0} coins',
+                            style: GoogleFonts.playfairDisplay(
+                                fontSize: 26,
+                                fontWeight: FontWeight.bold,
+                                color: col.text)),
+                        if (((wallet['demo_coins'] as num?)?.toInt() ?? 0) > 0)
+                          Text(
+                              'Demo coins: ${(wallet['demo_coins'] as num?)?.toInt() ?? 0}',
+                              style: TextStyle(
+                                  color: col.subtext, fontSize: 11)),
+                      ]),
+                ),
+                const Divider(height: 24),
+
                 // ── Wallet ──
                 _sectionTitle('Wallet'),
                 Wrap(spacing: 8, runSpacing: 6, children: [
@@ -414,6 +450,48 @@ class _UserDetailSheet extends StatelessWidget {
                   _stat(col, 'Verified (real) payments',
                       '${(stats['paid_purchases_count'] as num?)?.toInt() ?? 0}'),
                 ]),
+                const Divider(height: 24),
+
+                // ── Spending breakdown ──
+                _sectionTitle(
+                    'Spending breakdown — total ${(stats['spent_total'] as num?)?.toInt() ?? 0} coins'),
+                if (spendBreakdown.isEmpty)
+                  Text('No spending yet.',
+                      style: TextStyle(color: col.muted, fontSize: 12))
+                else
+                  ...spendBreakdown.map((b) {
+                    final total = (b['total'] as num?)?.toInt() ?? 0;
+                    final lastAt = b['last_at']?.toString();
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: col.muted.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(children: [
+                          const Icon(Icons.south_west_rounded,
+                              size: 14, color: Colors.redAccent),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '${_kindLabel(b['kind']?.toString() ?? '')}'
+                              '  •  ${(b['count'] as num?)?.toInt() ?? 0} transactions'
+                              '${lastAt != null && lastAt.isNotEmpty ? '  •  last: ${fmt(lastAt)}' : ''}',
+                              style: TextStyle(
+                                  color: col.subtext, fontSize: 11.5),
+                            ),
+                          ),
+                          Text('-$total',
+                              style: const TextStyle(
+                                  color: Colors.redAccent,
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 12.5)),
+                        ]),
+                      ),
+                    );
+                  }),
                 const Divider(height: 24),
 
                 // ── Purchases ──
@@ -542,6 +620,34 @@ class _UserDetailSheet extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  String _kindLabel(String k) {
+    switch (k) {
+      case 'gift_sent':
+        return 'Gifts (live)';
+      case 'gift_received':
+        return 'Gifts received';
+      case 'blue_tick':
+        return 'Blue Tick';
+      case 'boost':
+        return 'Boosts';
+      case 'boost_ads':
+        return 'Boost ads';
+      case 'shop_purchase':
+        return 'Shop';
+      case 'room_entry':
+      case 'live_entry':
+        return 'Live room entry';
+      case 'purchase':
+        return 'Store purchase';
+      case 'admin_credit':
+        return 'Admin credit';
+      case 'recharge':
+        return 'Recharge';
+      default:
+        return k.isEmpty ? 'Other' : k;
+    }
   }
 
   Widget _statusPill(String status) {
