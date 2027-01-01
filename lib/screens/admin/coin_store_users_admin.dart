@@ -589,6 +589,7 @@ class _UserDetailSheet extends StatelessWidget {
           ),
         ],
       ),
+      ),
     );
   }
 

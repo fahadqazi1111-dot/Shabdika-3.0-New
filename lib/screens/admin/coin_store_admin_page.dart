@@ -55,7 +55,10 @@ class _CoinStoreAdminPageState extends State<CoinStoreAdminPage>
 
   Future<void> _load() async {
     try {
-      final rows = await Future.wait([
+      // Explicit <dynamic> — the list mixes select() and rpc() builders whose
+      // future-value types don't unify, so inference collapses to List<Object>
+      // and Future.wait fails to compile (same fix as live_admin_page.dart).
+      final rows = await Future.wait<dynamic>([
         _sb.from('gifts').select().order('sort', ascending: true),
         _sb.from('coin_packs').select().order('sort', ascending: true),
         // rev 2 — verified purchases via admin_list_store_purchases (adds
@@ -147,7 +150,9 @@ class _CoinStoreAdminPageState extends State<CoinStoreAdminPage>
                   _buildPacksTab(col),
                   _buildSettingsTab(col),
                   _buildPurchasesTab(col),
-                  const CoinStoreUsersTab(col: col),
+                  // col is a runtime value — a const constructor call here
+                  // is "not a constant expression" and breaks the release build.
+                  CoinStoreUsersTab(col: col),
                 ],
               ),
       ),
