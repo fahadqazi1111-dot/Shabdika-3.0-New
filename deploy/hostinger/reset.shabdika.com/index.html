@@ -277,7 +277,10 @@
     });
 
     // No usable token in the URL → opened without a reset link.
+    // Show ONLY the invalid state — hide the form completely.
     if (!tokenHash || !/^(recovery|signup|invite|magiclink|email_change)$/.test(type)) {
+      formState.classList.add("hidden");
+      successState.classList.add("hidden");
       show(invalidState);
     }
 
